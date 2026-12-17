@@ -63,7 +63,7 @@ pub fn check(story: &Story, evidence: &[Evidence]) -> LintReport {
         let is_code = b.kind == "code";
         let is_table = b.kind == "table";
 
-        if !is_table && b.text.trim().is_empty() {
+        if (!is_table && b.text.trim().is_empty()) || (is_table && b.rows.is_empty()) {
             report.blocking.push(LintIssue {
                 block: Some(idx),
                 severity: "blocking".into(),

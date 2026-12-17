@@ -16,8 +16,7 @@ fn autonomous_edition_without_likes() {
             .collect::<Vec<_>>()
     };
     let ideas = json!({"regular":group("main",8,&[4]),"current":group("news",5,&[4]),"personal":group("hypothesis",4,&[0,1]),"discoveries":group("outside",3,&[2,3])}).to_string();
-    let one = r#"{"title":"Очерк","lead":"Введение","blocks":[{"text":"А","heading":"","refs":[1]},{"text":"Б","heading":"","refs":[1]},{"text":"В","heading":"","refs":[1]}]}"#.to_owned();
-    let two = one.replacen("[1]", "[2]", 1);
+    let story = r#"{"title":"Очерк","lead":"Введение","blocks":[{"text":"А","heading":"","refs":[1]},{"text":"Б","heading":"","refs":[2]},{"text":"В","heading":"","refs":[1]}]}"#.to_owned();
     let llm = MockLlm::start(move |prompt| {
         if prompt.contains("отбор 20") {
             Ok(ideas.clone())
@@ -26,23 +25,22 @@ fn autonomous_edition_without_likes() {
         } else if prompt.contains("главный редактор") && prompt.contains("hypothesis0")
         {
             Ok(r#"{"title":"Номер","letter":"Лид","stories":[{"section":"Наука","thread":"Тема","angle":"Угол","ids":["base"]}]}"#.into())
-        } else if prompt.contains("Исследуй задание") && prompt.contains("\"base\"")
+        } else if prompt.contains("полевой корреспондент") && prompt.contains("\"base\"")
         {
-            Ok(r#"{"outline":"Ход","counterargument":"Вопрос","open_questions":[],"evidence":[{"line":0,"claim":"A"}]}"#.into())
-        } else if prompt.contains("Исследуй задание") {
-            Ok(r#"{"outline":"Ход","counterargument":"Вопрос","open_questions":[],"evidence":[{"line":0,"claim":"A"},{"line":1,"claim":"B"}]}"#.into())
-        } else if prompt.contains("автор PORF") && prompt.contains("\"base\"") {
-            Ok(one.clone())
-        } else if prompt.contains("фактчекер") && prompt.contains("\"base\"") {
-            Ok(format!(
-                r#"{{"story":{one},"critique":"Готово","approved":true}}"#
-            ))
+            Ok(r#"{"viable":true,"reject_reason":"","findings":[{"claim":"A","kind":"fact","source_id":"base","quote":"Evidence example without separators","caveat":""},{"claim":"B","kind":"fact","source_id":"base","quote":"example without separators Evidence","caveat":""}]}"#.into())
+        } else if prompt.contains("полевой корреспондент") && prompt.contains("\"a\"")
+        {
+            Ok(r#"{"viable":true,"reject_reason":"","findings":[{"claim":"A","kind":"fact","source_id":"a","quote":"Evidence example without separators","caveat":""},{"claim":"B","kind":"fact","source_id":"b","quote":"Evidence example without separators","caveat":""}]}"#.into())
+        } else if prompt.contains("полевой корреспондент") {
+            Ok(r#"{"viable":true,"reject_reason":"","findings":[{"claim":"C","kind":"fact","source_id":"c","quote":"Evidence example without separators","caveat":""},{"claim":"D","kind":"fact","source_id":"d","quote":"Evidence example without separators","caveat":""}]}"#.into())
+        } else if prompt.contains("драматург") {
+            Ok(r#"{"hook":"Вход","conflict":"Конфликт","beats":[],"cut_list":[]}"#.into())
         } else if prompt.contains("автор PORF") {
-            Ok(two.clone())
+            Ok(story.clone())
         } else if prompt.contains("фактчекер") {
-            Ok(format!(
-                r#"{{"story":{two},"critique":"Готово","approved":true}}"#
-            ))
+            Ok(r#"{"approved":true,"summary":"Готово","blocking_issues":[]}"#.into())
+        } else if prompt.contains("выпускающий редактор издания") {
+            Ok(r#"{"title":"Очерк","lead":"Введение"}"#.into())
         } else {
             Err(400)
         }

@@ -23,7 +23,7 @@ const STEPS: [(&str, &str, &[&str]); 7] = [
     ),
     (
         "write",
-        "По каждому сюжету: дочитать источники, собрать досье, написать и вычитать статью",
+        "По каждому сюжету провести расследование, написать и проверить статью",
         &[],
     ),
     (
@@ -102,25 +102,39 @@ impl Edition {
             let permits = permits.clone();
             jobs.spawn(journal::carry(async move {
                 let _token = permits.acquire().await?;
-                if index < c.investigate {
-                    match investigated(&b, &docs, index, &date).await {
-                        Ok(a) => return Ok((index, a)),
-                        Err(e) => warn!(
-                            "desk",
-                            "Расследование «{}» не удалось, пишет обычный автор: {e:#}", b.angle
-                        ),
-                    }
+                let brief = story_brief(&c, &b.section);
+                let res = newsroom::article_for_issue(
+                    &c,
+                    newsroom::Assignment {
+                        run_id: format!("issue-{date}-story{index}"),
+                        topic: &b.angle,
+                        thread: &b.thread,
+                        section: &b.section,
+                        brief: &brief,
+                        words: story_words(&c, &b.section, index),
+                        date: &date,
+                        docs: &docs,
+                        min_sources: 1,
+                    },
+                )
+                .await?;
+                if res.is_none() {
+                    warn!(
+                        "desk",
+                        "Сюжет «{}» отклонён проверкой и не пойдёт в номер", b.angle
+                    );
                 }
-                Ok::<_, anyhow::Error>((index, article(&c, &b, docs, index, &date).await?))
+                Ok::<_, anyhow::Error>((index, res))
             }));
         }
         let mut articles = BTreeMap::new();
         let mut failure = None;
         while let Some(done) = jobs.join_next().await {
             match done? {
-                Ok((i, a)) => {
+                Ok((i, Some(a))) => {
                     articles.insert(i, a);
                 }
+                Ok((_, None)) => {}
                 Err(e) => {
                     warn!("desk", "{e:#}");
                     failure = Some(e)
@@ -129,27 +143,12 @@ impl Edition {
         }
         match failure {
             Some(e) => Err(e),
-            None => Ok(articles.into_values().collect()),
+            None => {
+                ensure!(!articles.is_empty(), "Ни один сюжет не прошёл проверку");
+                Ok(articles.into_values().collect())
+            }
         }
     }
-}
-/// Сюжет номера через граф расследования: корреспондент сам добирает источники,
-/// фактчекер сверяет цитаты, редактор принимает или возвращает.
-async fn investigated(b: &Brief, docs: &[Source], index: usize, date: &str) -> Result<Article> {
-    let urls = docs
-        .iter()
-        .map(|s| s.url.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut a = newsroom::article_for_issue(
-        format!("issue-{date}-story{index}"),
-        &b.angle,
-        &urls,
-        &b.section,
-    )
-    .await?;
-    a.thread = b.thread.clone();
-    Ok(a)
 }
 type Extras = (Vec<Article>, Vec<String>);
 fn made<T: serde::de::DeserializeOwned>(ctx: &NodeCtx, step: &str, file: &str) -> Result<T> {

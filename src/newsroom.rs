@@ -16,7 +16,8 @@ use crate::factory::runtime::{
 };
 use crate::tools::{self, VaultDossier, VerifiedFinding};
 use crate::{
-    Article, Config, Issue, Story, config, cut, db, desk, digest, linter, memory, ops, voice,
+    Article, Config, Issue, Source, Story, config, cut, db, desk, digest, linter, memory, ops,
+    voice,
 };
 use crate::{NAME, READER, STYLE};
 use anyhow::{Context, Result, ensure};
@@ -24,16 +25,34 @@ use chrono::Local;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Builds the statically verifiable DarkFactory Newsroom graph for an investigative feature.
+/// Задание для графа расследования при сборке номера.
+pub struct Assignment<'a> {
+    pub run_id: String,
+    pub topic: &'a str,
+    pub thread: &'a str,
+    pub section: &'a str,
+    pub brief: &'a str,
+    pub words: usize,
+    pub date: &'a str,
+    pub docs: &'a [Source],
+    pub min_sources: usize,
+}
+
+/// Строит верифицируемый граф редакции для расследования и написания статьи.
 pub fn investigation_graph() -> FactoryGraph {
     FactoryGraph::new("porf-newsroom", "ingest")
         .input("topic", true, "Тема расследования или вопрос")
         .input("section", false, "Рубрика публикации")
+        .input("thread", false, "Сквозной сюжет в архиве")
+        .input("brief", false, "Жанровое задание рубрики")
+        .input("date", false, "Дата номера или публикации")
         .input("words", false, "Целевой объём статьи в словах")
+        .input("min_sources", false, "Минимум разных источников в цитатах")
         .input("urls", false, "Список стартовых HTTPS URL через перенос строки")
         .state(
             "ingest",
@@ -67,13 +86,18 @@ pub fn investigation_graph() -> FactoryGraph {
                 handler: "verify_vault".into(),
                 contract: "Проверить жизнеспособность темы (Kill Switch) и дословность всех цитат в Source Vault".into(),
                 next: "viable_check".into(),
-                writes: vec!["viable".into(), "evidence_count".into(), "reject_reason".into()],
+                writes: vec![
+                    "viable".into(),
+                    "evidence_count".into(),
+                    "source_count".into(),
+                    "reject_reason".into(),
+                ],
             },
         )
         .state(
             "viable_check",
             StateKind::Check {
-                expr: "data.viable && data.evidence_count >= 2".into(),
+                expr: "data.viable && data.evidence_count >= 2 && data.source_count >= config.min_sources".into(),
                 on_true: "beat_sheet".into(),
                 on_false: "rejected".into(),
             },
@@ -266,13 +290,23 @@ impl FactoryExecutor for NewsroomExecutor {
                         .unwrap_or_default()
                         .to_owned();
                     let mut seed_count = 0i64;
+                    let seed_path = ctx.work_root.join("seed_docs.json");
+                    if seed_path.is_file() {
+                        let docs: Vec<Source> = read_stage_json(&ctx.work_root, "seed_docs.json")?;
+                        let mut dossier = VaultDossier::load(&ctx.work_root);
+                        for src in docs {
+                            dossier.add_source(src);
+                            seed_count += 1;
+                        }
+                        dossier.save(&ctx.work_root)?;
+                    }
                     for line in raw_urls.lines().map(str::trim).filter(|l| !l.is_empty()) {
                         ctx.emit("fetch", format!("Загрузка стартового источника {line}"));
                         if tools::fetch_source(&ctx.work_root, line).await.is_ok() {
                             seed_count += 1;
                         }
                     }
-                    // If no explicit URLs, pre-seed top 3 web/HN/paper hits automatically.
+                    // If no explicit URLs or pre-fetched docs, pre-seed top 3 web/HN/paper hits.
                     if seed_count == 0
                         && let Ok(found) = tools::search_web(&topic, "all", 5).await
                         && let Some(arr) = found["results"].as_array()
@@ -296,9 +330,23 @@ impl FactoryExecutor for NewsroomExecutor {
                 }
                 "verify_vault" => {
                     let dossier = VaultDossier::load(&ctx.work_root);
+                    let min_sources = ctx
+                        .bus
+                        .config
+                        .get("min_sources")
+                        .and_then(|s| s.as_f64().ok())
+                        .map(|x| x.max(1.0) as usize)
+                        .unwrap_or(1);
+                    let distinct_sources: HashSet<&str> = dossier
+                        .findings
+                        .iter()
+                        .map(|f| f.source_id.as_str())
+                        .collect();
                     ctx.bus.set_data("viable", Scalar::Bool(dossier.viable));
                     ctx.bus
                         .set_data("evidence_count", Scalar::Int(dossier.findings.len() as i64));
+                    ctx.bus
+                        .set_data("source_count", Scalar::Int(distinct_sources.len() as i64));
                     if !dossier.viable {
                         ctx.bus
                             .set_data("reject_reason", Scalar::Str(dossier.reject_reason.clone()));
@@ -310,6 +358,13 @@ impl FactoryExecutor for NewsroomExecutor {
                                     .into(),
                             ),
                         );
+                    } else if distinct_sources.len() < min_sources {
+                        ctx.bus.set_data(
+                            "reject_reason",
+                            Scalar::Str(format!(
+                                "Нужны подтверждённые цитаты минимум из {min_sources} разных источников"
+                            )),
+                        );
                     }
                     write_stage_json(&ctx.out_dir(), "verified.json", &dossier)?;
                     Ok(())
@@ -318,7 +373,33 @@ impl FactoryExecutor for NewsroomExecutor {
                     let dossier = VaultDossier::load(&ctx.work_root);
                     let story = self.latest_story(ctx)?;
                     let ev = dossier.to_evidence();
-                    let report = linter::check(&story, &ev);
+                    let mut report = linter::check(&story, &ev);
+                    let min_sources = ctx
+                        .bus
+                        .config
+                        .get("min_sources")
+                        .and_then(|s| s.as_f64().ok())
+                        .map(|x| x.max(1.0) as usize)
+                        .unwrap_or(1);
+                    if min_sources > 1 {
+                        let cited: HashSet<&str> = story
+                            .blocks
+                            .iter()
+                            .flat_map(|b| &b.refs)
+                            .filter_map(|idx| ev.get(idx.wrapping_sub(1)))
+                            .map(|e| e.source.as_str())
+                            .collect();
+                        if cited.len() < min_sources {
+                            report.blocking.push(linter::LintIssue {
+                                block: None,
+                                severity: "blocking".into(),
+                                rule: "min_sources".into(),
+                                detail: format!(
+                                    "Используй подтверждения хотя бы из {min_sources} разных источников"
+                                ),
+                            });
+                        }
+                    }
                     ctx.bus
                         .set_data("lint_blocking", Scalar::Int(report.blocking.len() as i64));
                     write_stage_json(&ctx.out_dir(), "lint.json", &report)?;
@@ -391,11 +472,25 @@ impl FactoryExecutor for NewsroomExecutor {
                             story.lead = pol.lead;
                         }
                     }
-                    let date = Local::now().date_naive().to_string();
+                    let date = ctx
+                        .bus
+                        .config
+                        .get("date")
+                        .and_then(Scalar::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map_or_else(|| Local::now().date_naive().to_string(), str::to_owned);
+                    let thread = ctx
+                        .bus
+                        .config
+                        .get("thread")
+                        .and_then(Scalar::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&topic)
+                        .to_owned();
                     let article = Article {
                         id: digest(&format!("factory:{}:{date}:{topic}", ctx.run_id)),
                         section,
-                        thread: topic.clone(),
+                        thread,
                         story,
                         // Источником статьи считается только тот, из которого взята цитата.
                         sources: dossier
@@ -450,6 +545,25 @@ impl FactoryExecutor for NewsroomExecutor {
                 .and_then(|s| s.as_f64().ok())
                 .map(|x| x as usize)
                 .unwrap_or(self.cfg.feature_words);
+            let brief = ctx
+                .bus
+                .config
+                .get("brief")
+                .and_then(Scalar::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let date = ctx
+                .bus
+                .config
+                .get("date")
+                .and_then(Scalar::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| Local::now().date_naive().to_string(), str::to_owned);
+            let brief_line = if brief.is_empty() {
+                String::new()
+            } else {
+                format!("Жанр и подача: {brief}\n")
+            };
 
             let mcp_servers = if !tools_list.is_empty()
                 && self
@@ -579,7 +693,8 @@ impl FactoryExecutor for NewsroomExecutor {
                 "beat_sheet" => {
                     let dossier = VaultDossier::load(&ctx.work_root);
                     let prompt = format!(
-                        "Ты шеф-редактор и драматург издания «{NAME}», стилевой ориентир — {STYLE}. Тема: «{topic}». Объём: ~{words} слов.\n\
+                        "Ты шеф-редактор и драматург издания «{NAME}», стилевой ориентир — {STYLE}. Тема: «{topic}». Дата номера: {date}. Объём: ~{words} слов.\n\
+                         {brief_line}\
                          Построй не оглавление Википедии, а драматургическую карту (Beat Sheet) в JSON:\n\
                          {{\"hook\":\"конкретная сцена/аномалия для входа\",\"conflict\":\"главная ставка и противоречие\",\"beats\":[{{\"heading\":\"живой подзаголовок без двоеточия\",\"turn\":\"что читатель ожидает -> какой факт это ломает -> механика под капотом\",\"block_hint\":\"prose|info|warning|code|table\",\"refs\":[1,2]}}],\"cut_list\":[\"что из досье сознательно НЕ тащить в текст\"]}}\n\
                          Досье (номера evidence с 1): {}",
@@ -617,11 +732,19 @@ impl FactoryExecutor for NewsroomExecutor {
                         })
                         .unwrap_or(json!({}));
                     let style = voice::guide(&self.cfg.voice);
+                    let dates = json!(
+                        dossier
+                            .sources
+                            .iter()
+                            .map(|s| (&s.title, &s.date))
+                            .collect::<Vec<_>>()
+                    );
                     let prompt = format!(
-                        "Ты автор {NAME}. Напиши цельный лонгрид для читателя ({READER}), стилевой ориентир — {STYLE}, по Beat Sheet и Досье.\n\
+                        "Ты автор {NAME}. Напиши цельный материал для читателя ({READER}), стилевой ориентир — {STYLE}, по Beat Sheet и Досье.\n\
                          {style}\n\
-                         Тема: «{topic}». Целевой объём: около {words} слов.\n\
-                         Факты и цифры строго из Досье. Без точки с запятой в прозе. Каждый блок обязан содержать refs (номера evidence с 1).\n\
+                         {brief_line}\
+                         Тема: «{topic}». Дата номера: {date}. Даты источников: {dates}. Целевой объём: около {words} слов.\n\
+                         Факты и цифры строго из Досье. Без точки с запятой в прозе. Избегай одинаковых конструкций в начале абзацев. Не называй сгенерированные фрагменты выходами. Один подзаголовок на 3–5 абзацев. Не пиши номера ссылок в тексте. Каждый блок обязан содержать refs (номера evidence с 1).\n\
                          Поддерживаются богатые типы блоков (поле kind):\n\
                          - \"prose\" (обычный абзац)\n\
                          - \"info\" или \"warning\" или \"tldr\" (фирменная врезка)\n\
@@ -724,6 +847,7 @@ impl FactoryExecutor for NewsroomExecutor {
                     let prompt = format!(
                         "Ты литредактор издания «{NAME}». Исправь ТОЛЬКО те блоки статьи, на которые указал ОТК (линтер и фактчекер). Удачные блоки НЕ переписывай — сохрани их живой язык и ритм.\n\
                          {style}\n\
+                         {brief_line}\
                          Верни полную исправленную статью в том же JSON-формате Story.\n\
                          Замечания ОТК: {gate}\n\
                          Досье: {}\n\
@@ -836,52 +960,101 @@ fn publish_into_magazine(date: &str, article: Article) -> Result<String> {
     Ok(article_id)
 }
 
-/// Runs the full compiled DarkFactory Newsroom investigation for a topic and optional seed URLs.
+/// Запускает самостоятельное расследование и публикует его в журнал.
 pub async fn run_investigation(topic: &str, urls: &str, section: &str) -> Result<RunResult> {
+    let cfg = config()?;
+    let date = Local::now().date_naive().to_string();
     let run_id = format!(
         "inv-{}-{}",
         Local::now().format("%Y%m%d-%H%M%S"),
         &digest(&format!("{topic}{urls}"))[..6]
     );
-    investigate(run_id, topic, urls, section, false).await
+    let words = cfg.feature_words;
+    investigate(
+        cfg, run_id, topic, topic, urls, section, "", words, &date, 1, false,
+    )
+    .await
 }
-/// Продолжает прерванное расследование с шага, на котором оно остановилось:
-/// тема и накопленные данные берутся из записи прогона.
+
+/// Продолжает прерванное расследование с шага, на котором оно остановилось.
 pub async fn resume(run_id: &str) -> Result<RunResult> {
-    investigate(run_id.to_owned(), run_id, "", "", false).await
+    let cfg = config()?;
+    let words = cfg.feature_words;
+    investigate(
+        cfg,
+        run_id.to_owned(),
+        run_id,
+        run_id,
+        "",
+        "",
+        "",
+        words,
+        "",
+        1,
+        false,
+    )
+    .await
 }
-/// Расследование для номера: статья не публикуется сама, её забирает сборка.
-/// Прогон с тем же `run_id` продолжается с места остановки.
-pub async fn article_for_issue(
-    run_id: String,
-    topic: &str,
-    urls: &str,
-    section: &str,
-) -> Result<Article> {
-    let done = investigate(run_id, topic, urls, section, true).await?;
-    ensure!(
-        done.final_state == "done",
-        "Расследование остановилось на шаге {}",
-        done.final_state
-    );
-    read_stage_json(&done.work_root, "article.json")
+
+/// Пишет статью для номера через граф расследования: статья не публикуется сама,
+/// а возвращается сборке номера. Если сюжет отклонён проверкой (Kill Switch или ОТК),
+/// возвращает `Ok(None)` — в номер он не идёт.
+pub async fn article_for_issue(cfg: &Config, a: Assignment<'_>) -> Result<Option<Article>> {
+    let work_root = PathBuf::from("var/factory").join(&a.run_id);
+    if crate::factory::runtime::is_done(&db()?, &a.run_id)?
+        && let Ok(art) = read_stage_json::<Article>(&work_root, "article.json")
+    {
+        return Ok(Some(art));
+    }
+    if !a.docs.is_empty() {
+        write_stage_json(&work_root, "seed_docs.json", &a.docs)?;
+    }
+    let done = investigate(
+        cfg.clone(),
+        a.run_id,
+        a.topic,
+        a.thread,
+        "",
+        a.section,
+        a.brief,
+        a.words,
+        a.date,
+        a.min_sources,
+        true,
+    )
+    .await?;
+    if !done.success {
+        return Ok(None);
+    }
+    Ok(Some(read_stage_json(&done.work_root, "article.json")?))
 }
+
+#[allow(clippy::too_many_arguments)]
 async fn investigate(
+    cfg: Config,
     run_id: String,
     topic: &str,
+    thread: &str,
     urls: &str,
     section: &str,
+    brief: &str,
+    words: usize,
+    date: &str,
+    min_sources: usize,
     hold: bool,
 ) -> Result<RunResult> {
-    let cfg = config()?;
     let graph = Arc::new(investigation_graph());
     let mut bus = ScalarBus::default();
     if hold {
         bus.set_config("hold", Scalar::Bool(true));
     }
     bus.set_config("topic", Scalar::Str(topic.to_owned()));
+    bus.set_config("thread", Scalar::Str(thread.to_owned()));
     bus.set_config("section", Scalar::Str(section.to_owned()));
-    bus.set_config("words", Scalar::Int(cfg.feature_words as i64));
+    bus.set_config("brief", Scalar::Str(brief.to_owned()));
+    bus.set_config("date", Scalar::Str(date.to_owned()));
+    bus.set_config("words", Scalar::Int(words as i64));
+    bus.set_config("min_sources", Scalar::Int(min_sources.max(1) as i64));
     bus.set_config("urls", Scalar::Str(urls.to_owned()));
 
     let work_root = PathBuf::from("var/factory").join(&run_id);

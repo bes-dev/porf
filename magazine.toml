@@ -34,9 +34,6 @@ pages = [
   "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents"
 ]
 searches = ["LLM agent harness evaluation", "swarm intelligence multi agent language models", "open weight LLM inference serving", "AI agents privacy access control"]
-deep = true
-# Сколько первых сюжетов номера пишет агентная редакция (корреспондент, фактчекер, редактор).
-investigate = 1
 
 # New author posts in the last seven days. Set to 0 for manual translation.
 daily_translations = 2

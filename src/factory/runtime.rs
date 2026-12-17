@@ -218,6 +218,18 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub fn is_done(conn: &Connection, run_id: &str) -> Result<bool> {
+    ensure_schema(conn)?;
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM factory_runs WHERE run_id=?",
+            [run_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(status.as_deref() == Some("done"))
+}
+
 pub fn list_runs(conn: &Connection, limit: usize) -> Result<Vec<RunSummary>> {
     ensure_schema(conn)?;
     let mut stmt = conn.prepare(

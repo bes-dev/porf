@@ -342,21 +342,42 @@ pub(super) async fn write(c: &Config, date: &str, board: &Board) -> Result<Vec<A
             );
             docs.push(s)
         }
-        let b = Brief {
-            section,
-            angle: format!("{} {}", p.question, p.why),
-            thread: p.question.clone(),
-            ids: docs.iter().map(|s| s.id.clone()).collect(),
-        };
+        let topic = format!("{} {}", p.question, p.why);
+        let thread = p.question.clone();
+        let brief = story_brief(c, &section);
+        let words = story_words(c, &section, 2);
         let date = date.to_owned();
         let c = c.clone();
         jobs.spawn(journal::carry(async move {
-            article(&c, &b, docs, 2, &date).await
+            let res = newsroom::article_for_issue(
+                &c,
+                newsroom::Assignment {
+                    run_id: format!("issue-{date}-idea-{}", digest(&thread)),
+                    topic: &topic,
+                    thread: &thread,
+                    section: &section,
+                    brief: &brief,
+                    words,
+                    date: &date,
+                    docs: &docs,
+                    min_sources: 2,
+                },
+            )
+            .await?;
+            if res.is_none() {
+                warn!(
+                    "desk",
+                    "Сюжет «{thread}» отклонён проверкой и не пойдёт в номер"
+                );
+            }
+            Ok::<_, anyhow::Error>(res)
         }));
     }
     let mut out = vec![];
     while let Some(done) = jobs.join_next().await {
-        out.push(done??)
+        if let Some(a) = done?? {
+            out.push(a);
+        }
     }
     let lead = personal();
     out.sort_by_key(|a| a.section != lead);

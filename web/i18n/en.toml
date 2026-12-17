@@ -428,7 +428,7 @@
 "ОТК: {1#} ошибок линтера, {2#} замечаний фактчекера {3}" = "QA: {1} linter errors, {2} fact-checker issues {3}"
 "Отклонено ОТК" = "Rejected by QA"
 "Недостаточно подтверждённых цитат в Source Vault (нужно >= 2)" = "Not enough verified quotes in the Source Vault (need at least 2)"
-"Расследование «{1}» не удалось, пишет обычный автор: {2}" = "Investigation “{1}” failed, a regular writer takes over: {2}"
+"Сюжет «{1}» отклонён проверкой и не пойдёт в номер" = "Story “{1}” was rejected by QA and will not enter the issue"
 "Номер остановился на шаге {1}" = "The issue stopped at step {1}"
 "Выпуск готов" = "Issue ready"
 "Выпуск уже готов" = "Issue already built"

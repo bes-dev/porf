@@ -97,11 +97,6 @@ struct Config {
     feature_words: usize,
     #[serde(default)]
     searches: Vec<String>,
-    #[serde(default)]
-    deep: bool,
-    /// Сколько первых сюжетов номера пишет агентная редакция с фактчеком.
-    #[serde(default)]
-    investigate: usize,
     feeds: Vec<String>,
     pages: Vec<String>,
     weekday: u32,

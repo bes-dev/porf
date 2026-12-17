@@ -235,9 +235,6 @@ pub async fn model_role(c: &Config, role: &str, prompt: &str) -> Result<String> 
 }
 fn role_for_stage(label: &str) -> &'static str {
     match label {
-        "write" => "writer",
-        "review" => "factchecker",
-        "research" | "peer" => "reporter",
         "plan" | "cover" | "column" | "ideas" | "pitch" => "editor",
         "brief" | "headlines" | "translate" | "news" | "science" | "repos" | "finds" => "fast",
         _ => "writer",
@@ -385,13 +382,6 @@ async fn plan(
  Ok(())}).await?;
     Ok((p, available))
 }
-#[derive(Serialize, Deserialize)]
-struct Dossier {
-    outline: String,
-    counterargument: String,
-    open_questions: Vec<String>,
-    evidence: Vec<Evidence>,
-}
 pub fn audit(i: &Issue) -> Result<()> {
     ensure!(!i.articles.is_empty(), "Пустой выпуск");
     if !i.ideas.is_empty() {
@@ -409,9 +399,6 @@ pub fn audit(i: &Issue) -> Result<()> {
     Ok(())
 }
 
-fn verify(d: &Dossier, docs: &[Source]) -> Result<()> {
-    check_quotes(&d.evidence, docs)
-}
 fn check_quotes(evidence: &[Evidence], docs: &[Source]) -> Result<()> {
     for e in evidence {
         let src = docs
@@ -449,38 +436,21 @@ fn validate(s: &Story, n: usize) -> Result<()> {
     }
     Ok(())
 }
-#[derive(Serialize, Deserialize)]
-struct Review {
-    critique: String,
-    approved: bool,
-    story: Story,
-}
-async fn article(
-    c: &Config,
-    b: &Brief,
-    docs: Vec<Source>,
-    index: usize,
-    date: &str,
-) -> Result<Article> {
-    let words = match index {
-        _ if b.section == ideas::personal() => 1200,
-        _ if b.section == ideas::discovery() => 850,
-        _ if c.topics.iter().any(|t| t.name == b.section) => c.feature_words,
+
+fn story_words(c: &Config, section: &str, index: usize) -> usize {
+    match index {
+        _ if section == ideas::personal() => 1200,
+        _ if section == ideas::discovery() => 850,
+        _ if c.topics.iter().any(|t| t.name == section) => c.feature_words,
         0 => c.feature_words,
         1 => 800,
         3 => 400,
         _ => 600,
-    };
-    let brief = json!(b);
-    let data = docs
-        .iter()
-        .map(|s| json!([s.id, s.title, cut(&s.text, 12000)]))
-        .collect::<Vec<_>>();
-    let mut d = research(c, &docs, &brief, words).await?;
-    if (index == 0 || c.topics.iter().any(|t| t.name == b.section)) && c.deep {
-        deepen(c, &mut d, &brief, &data).await?;
     }
-    let register = match b.section.as_str() {
+}
+
+fn story_brief(c: &Config, section: &str) -> String {
+    match section {
         s if s == ideas::personal() => format!(
             "Личный исследовательский очерк от первого лица, автор — {PERSONA}. Начни с зацепившей тебя конкретной странности, дай честную первоначальную догадку, испытай её возражением из второго источника. Покажи, где ты мог ошибиться. Не приписывай себе выполненных экспериментов. Заверши проверяемым вопросом."
         ),
@@ -493,51 +463,7 @@ async fn article(
             .map(|r| r.brief.clone())
             .filter(|brief| !brief.is_empty())
             .unwrap_or_else(|| "Выбери жанр по материалу.".into()),
-    };
-    let dates = json!(docs.iter().map(|s| (&s.title, &s.date)).collect::<Vec<_>>());
-    let style = voice::guide(&c.voice);
-    let rules = format!(
-        r#"{style}
-{register} Даты публикации {dates}. Дата номера {date}. Задание: {brief}. Объём около {words} слов. Факты только из досье. Избегай одинаковых конструкций в начале абзацев. Не используй точку с запятой в прозе. Не называй сгенерированные фрагменты выходами. В каждом блоке refs — номера свидетельств evidence по порядку от 1, укажи все подтверждающие. Не пиши номера в тексте. Поддерживаются богатые журнальные блоки (поле kind): "prose" (обычный абзац), "info" / "warning" / "tldr" (врезка), "code" (реальный фрагмент кода/команды из досье + поле lang), "table" (таблица сравнения в поле rows: массив строк). Формат статьи {{"title":"заголовок","lead":"одно предложение до 25 слов, главное наблюдение простыми словами","blocks":[{{"kind":"prose","heading":"подзаголовок или пустая строка","text":"один абзац","refs":[1]}}]}}. Один подзаголовок на 3–5 абзацев, 1–2 врезки или таблица там, где это помогает читателю. Досье: {}"#,
-        json!(d)
-    );
-    let check = |s: &Story| -> Result<()> {
-        validate(s, d.evidence.len())?;
-        if [ideas::personal(), ideas::discovery()].contains(&b.section) {
-            let cited = s
-                .blocks
-                .iter()
-                .flat_map(|block| &block.refs)
-                .map(|id| &d.evidence[*id - 1].source)
-                .collect::<HashSet<_>>();
-            ensure!(
-                cited.len() >= 2,
-                "Используй подтверждения хотя бы из двух разных источников"
-            );
-        }
-        Ok(())
-    };
-    let draft = stage(
-        c,
-        "write",
-        format!("Ты автор {NAME}. Верни статью целиком. {rules}"),
-        check,
-    )
-    .await?;
-    let review=stage(c,"review",format!(r#"Ты независимый фактчекер и литературный редактор. Сверь каждую деталь и ссылку с цитатами и оригиналами, убери домыслы, повторы и штампы. Выполни литературную вычитку по памятке редакции. В critique назови конкретное слабое место и как изменил его. Сохрани авторский ритм. Исправь текст целиком. approved=true только если исправленный материал годится в печать. Верни {{"critique":"ошибки и правки","approved":true,"story":СТАТЬЯ}}. {rules} Оригиналы: {}. Черновик: {}"#,json!(data),json!(draft)),|r:&Review|check(&r.story)).await?;
-    ensure!(
-        review.approved,
-        "Редактор отклонил материал: {}",
-        review.critique
-    );
-    Ok(Article {
-        id: digest(&format!("{date}{brief}")),
-        section: b.section.clone(),
-        thread: b.thread.clone(),
-        story: review.story,
-        evidence: d.evidence,
-        sources: docs,
-    })
+    }
 }
 // Feed order and article summaries change when full texts arrive. Pin the
 // selected issue so a retry can reuse the same research and writing jobs.
@@ -598,67 +524,6 @@ pub async fn issue_for(date: &str) -> Result<()> {
         return Ok(());
     }
     edition::run(c, &date).await
-}
-#[derive(Serialize, Deserialize)]
-struct Pick {
-    line: usize,
-    claim: String,
-}
-#[derive(Serialize, Deserialize)]
-struct Research {
-    outline: String,
-    counterargument: String,
-    open_questions: Vec<String>,
-    evidence: Vec<Pick>,
-}
-fn passages(docs: &[Source]) -> Vec<(&str, String)> {
-    let mut lines = Vec::new();
-    for s in docs {
-        for p in cut(&s.text, 12000).lines() {
-            for sentence in p.split_inclusive(". ") {
-                let quote = clean(sentence);
-                if quote.chars().count() >= 16 {
-                    lines.push((s.id.as_str(), quote))
-                }
-            }
-        }
-    }
-    lines
-}
-async fn research(
-    c: &Config,
-    docs: &[Source],
-    brief: &serde_json::Value,
-    words: usize,
-) -> Result<Dossier> {
-    let lines = passages(docs);
-    let data = lines
-        .iter()
-        .enumerate()
-        .map(|(i, (id, q))| format!("{i}: {id} {q}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let r=stage(c,"research",format!(r#"Исследуй задание {brief} для статьи на {words} слов. Обсуди с позиций исследователя, скептика и практика. Предложи сюжетную дугу. Отделяй выводы авторов от фактов. Верни {{"outline":"план","counterargument":"сильное возражение","open_questions":["вопрос"],"evidence":[{{"line":0,"claim":"конкретный тезис {IN_LANGUAGE}, подкреплённый только этой строкой"}}]}}. По 3–5 свидетельств из каждого источника. line — номер строки перед двоеточием. Источники:\n{data}"#),|r:&Research|{
- let mut used=HashSet::new();
- for e in &r.evidence{ensure!(e.line<lines.len()&&used.insert(e.line),"Неверная или повторная строка {}",e.line)}
- for s in docs{ensure!(r.evidence.iter().any(|e|lines[e.line].0==s.id),"Нет строки из {}",s.id)}
- Ok(())}).await?;
-    let dossier = Dossier {
-        outline: r.outline,
-        counterargument: r.counterargument,
-        open_questions: r.open_questions,
-        evidence: r
-            .evidence
-            .into_iter()
-            .map(|e| Evidence {
-                source: lines[e.line].0.into(),
-                quote: lines[e.line].1.clone(),
-                claim: e.claim,
-            })
-            .collect(),
-    };
-    verify(&dossier, docs)?;
-    Ok(dossier)
 }
 
 #[derive(Deserialize)]
@@ -721,31 +586,6 @@ pub async fn search(term: &str) -> Result<Vec<Source>> {
     ensure!(!docs.is_empty(), "Нет научных аннотаций по запросу {term}");
     Ok(docs)
 }
-#[derive(Deserialize, Serialize)]
-struct Peer {
-    objection: String,
-    question: String,
-    refs: Vec<usize>,
-}
-async fn deepen(
-    c: &Config,
-    d: &mut Dossier,
-    brief: &serde_json::Value,
-    data: &[serde_json::Value],
-) -> Result<()> {
-    let mut debate = Vec::new();
-    for role in ["Специалист по методологии", "Практик из отрасли"]
-    {
-        let p:Peer=stage(c,"peer",format!(r#"{role}. Разбери выводы исследователя и возражения других участников. Найди ограничение или конфликт интерпретаций. Ссылайся только на номера evidence (от 1). JSON {{"objection":"аргумент","question":"проверяемый вопрос","refs":[1]}}. Тема {brief}. Досье {}. Участники {}. Источники {}"#,json!(d),json!(debate),json!(data)),|p:&Peer|{ensure!(!p.refs.is_empty()&&p.refs.iter().all(|n|(1..=d.evidence.len()).contains(n)),"Проверь номера свидетельств"); Ok(())}).await?;
-        debate.push(p)
-    }
-    for p in debate {
-        d.counterargument
-            .push_str(&format!("\n{} {:?}", p.objection, p.refs));
-        d.open_questions.push(p.question);
-    }
-    Ok(())
-}
 
 async fn from_likes(
     c: &Config,
@@ -778,13 +618,30 @@ async fn from_likes(
         }
         docs.push(s)
     }
-    let b = Brief {
-        section: profile::get().likes_section,
-        thread: p.topic,
-        angle: p.angle,
-        ids: docs.iter().map(|s| s.id.clone()).collect(),
+    let section = profile::get().likes_section;
+    let brief = story_brief(c, &section);
+    let Some(a) = newsroom::article_for_issue(
+        c,
+        newsroom::Assignment {
+            run_id: format!("issue-{date}-likes"),
+            topic: &p.angle,
+            thread: &p.topic,
+            section: &section,
+            brief: &brief,
+            words: story_words(c, &section, 1),
+            date,
+            docs: &docs,
+            min_sources: 1,
+        },
+    )
+    .await?
+    else {
+        warn!(
+            "likes",
+            "Разбор по лайкам отклонён проверкой и не пойдёт в номер"
+        );
+        return Ok(None);
     };
-    let a = article(c, &b, docs, 1, date).await?;
     for id in &p.liked {
         if !a
             .story
@@ -829,21 +686,16 @@ mod tests {
             title: "test".into(),
             text: "A long and verifiable quotation. Another independent sentence.".into(),
         }];
-        let mut d = Dossier {
-            outline: String::new(),
-            counterargument: String::new(),
-            open_questions: vec![],
-            evidence: vec![Evidence {
-                source: "s".into(),
-                claim: String::new(),
-                quote: passages(&docs)[0].1.clone(),
-            }],
-        };
-        assert!(verify(&d, &docs).is_ok());
-        d.evidence[0].quote.push('!');
-        assert!(verify(&d, &docs).is_err());
-        d.evidence[0].source = "unknown".into();
-        assert!(verify(&d, &docs).is_err());
+        let mut ev = vec![Evidence {
+            source: "s".into(),
+            claim: String::new(),
+            quote: "A long and verifiable quotation.".into(),
+        }];
+        assert!(check_quotes(&ev, &docs).is_ok());
+        ev[0].quote.push('!');
+        assert!(check_quotes(&ev, &docs).is_err());
+        ev[0].source = "unknown".into();
+        assert!(check_quotes(&ev, &docs).is_err());
     }
     #[test]
     fn abstract_in_order() {

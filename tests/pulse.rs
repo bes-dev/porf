@@ -10,7 +10,7 @@ fn liked_story_is_published_once_with_evidence() {
     let root = std::env::temp_dir().join(format!("porf-wire-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let story = r#"{"title":"Разбор","lead":"Лид","blocks":[{"text":"Первый","heading":"","refs":[1]},{"text":"Средний","heading":"","refs":[1]},{"text":"Конец","heading":"","refs":[1]}]}"#.to_owned();
+    let story = r#"{"title":"Разбор","lead":"Лид","blocks":[{"text":"Первый","heading":"","refs":[1]},{"text":"Средний","heading":"","refs":[2]},{"text":"Конец","heading":"","refs":[1]}]}"#.to_owned();
     let llm = MockLlm::start(move |prompt| {
         if prompt.contains("читательских лайков") {
             Ok(
@@ -19,17 +19,19 @@ fn liked_story_is_published_once_with_evidence() {
             )
         } else if prompt.contains("главный редактор") {
             Ok(r#"{"title":"Номер","letter":"Редактор","stories":[{"section":"Наука","thread":"Тема","angle":"Угол","ids":["base"]}]}"#.into())
-        } else if prompt.contains("Исследуй задание") && prompt.contains("\"liked\"")
+        } else if prompt.contains("полевой корреспондент") && prompt.contains("\"liked\"")
         {
-            Ok(r#"{"outline":"Ход","counterargument":"Вопрос","open_questions":[],"evidence":[{"line":0,"claim":"A"},{"line":1,"claim":"B"}]}"#.into())
-        } else if prompt.contains("Исследуй задание") {
-            Ok(r#"{"outline":"Ход","counterargument":"Вопрос","open_questions":[],"evidence":[{"line":0,"claim":"Тезис"}]}"#.into())
+            Ok(r#"{"viable":true,"reject_reason":"","findings":[{"claim":"A","kind":"fact","source_id":"liked","quote":"Evidence from this paper Evidence","caveat":""},{"claim":"B","kind":"fact","source_id":"other","quote":"Evidence from this paper Evidence","caveat":""}]}"#.into())
+        } else if prompt.contains("полевой корреспондент") {
+            Ok(r#"{"viable":true,"reject_reason":"","findings":[{"claim":"Тезис 1","kind":"fact","source_id":"base","quote":"A passage from the source. A passage","caveat":""},{"claim":"Тезис 2","kind":"fact","source_id":"base","quote":"from the source. A passage from the","caveat":""}]}"#.into())
+        } else if prompt.contains("драматург") {
+            Ok(r#"{"hook":"Вход","conflict":"Конфликт","beats":[],"cut_list":[]}"#.into())
         } else if prompt.contains("автор PORF") {
             Ok(story.clone())
         } else if prompt.contains("фактчекер") {
-            Ok(format!(
-                r#"{{"story":{story},"critique":"Готово","approved":true}}"#
-            ))
+            Ok(r#"{"approved":true,"summary":"Готово","blocking_issues":[]}"#.into())
+        } else if prompt.contains("выпускающий редактор издания") {
+            Ok(r#"{"title":"Разбор","lead":"Лид"}"#.into())
         } else {
             Err(400)
         }
