@@ -19,7 +19,7 @@ pub fn init(preset: &str, force: bool) -> Result<()> {
         bail!("Файл magazine.toml уже существует. Используйте --force для перезаписи.");
     }
     let (toml_text, voice_text, examples_text) = render(name);
-    crate::parse(&toml_text)?;
+    crate::config::parse(&toml_text)?;
     fs::create_dir_all("docs")?;
     fs::write(toml_path, toml_text)?;
     let voice_path = Path::new("docs/voice.md");
@@ -376,9 +376,9 @@ mod tests {
         for name in PRESETS {
             let (toml, voice, examples) = render(name);
             assert!(
-                crate::parse(&toml).is_ok(),
+                crate::config::parse(&toml).is_ok(),
                 "Пресет {name} не прошёл валидацию: {:?}",
-                crate::parse(&toml).err()
+                crate::config::parse(&toml).err()
             );
             assert!(!voice.trim().is_empty());
             assert!(!examples.trim().is_empty());

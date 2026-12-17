@@ -70,6 +70,7 @@ cargo build --release --locked
 | `porf diff RUN_A RUN_B` | Сравнить два прогона по SHA-256 хешам артефактов, длительности шагов, токенам и скалярам |
 | `porf graph ID [dot\|mermaid]` | Экспортировать DAG-граф (`porf-newsroom`, `porf-edition`, `porf-scout`) в Mermaid или Graphviz DOT |
 | `porf mcp-pulse [DIR]` | Запустить read-only MCP stdio сервер для доступа внешних агентов к Пульсу |
+| `porf mcp-publish [DIR]` | Запустить Publishing MCP сервер (Headless AI-CMS — также доступен на `POST /mcp/publish`) для внешнего оркестратора [Millwright](https://github.com/bes-dev/millwright) (`packs/porf-editorial`) |
 | `porf proof` / `porf audit` / `porf export` | Перевычитка обложки, аудит цитат и автономный HTML/JSON экспорт |
 | `porf run` / `porf serve` | Сайт с планировщиком (`run`) или без (`serve`) |
 | `porf pause` / `porf resume` / `porf tick` | Управление планировщиком |

@@ -2,8 +2,8 @@
 //! - Pure-Rust EPUB3 generator (Store ZIP + IEEE CRC32, zero external crates).
 //! - Two-way Telegram Bot (broadcasts Pulse briefs & Issues, ingests forwarded URLs/topics).
 
+use crate::profile::{LANG, NAME, PERSONA};
 use crate::{Article, Config, Issue, cut, desk, digest, esc, pulse};
-use crate::{LANG, NAME, PERSONA};
 use anyhow::{Result, ensure};
 use chrono::Local;
 use serde::{Deserialize, Serialize};

@@ -1,6 +1,6 @@
 //! Сюжеты Пульса: гибридная кластеризация (URL + LLM-связи + инвертированный индекс токенов
 //! + опциональные эмбеддинги), ранги источников, Blindspot-анализ и сущности.
-use super::*;
+use crate::prelude::*;
 use pulse::Item;
 use std::collections::{HashMap, HashSet};
 

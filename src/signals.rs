@@ -1,7 +1,7 @@
 //! Сигналы Пульса v2: watchlist (critical), convergence, velocity (3ч ускорение),
 //! суточные всплески тем (spike) и автообнаружение новых тем (novelty).
 //! Новые сигналы пишутся в SQLite/журнал и уходят в Telegram, webhook и ntfy.
-use super::*;
+use crate::prelude::*;
 use std::collections::{HashMap, HashSet};
 use stories::Story;
 

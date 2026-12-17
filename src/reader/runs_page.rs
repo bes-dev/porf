@@ -515,6 +515,23 @@ pub(super) fn body_fragment(run_id: &str) -> Result<String> {
         String::new()
     };
 
+    let graph_diag_html = graph_opt
+        .as_ref()
+        .map(|g| {
+            let mm = factory::check::export_mermaid(g);
+            format!(
+                r#"<details class="cab-card cab-details">
+    <summary><b>Схема графа Millwright ({})</b> · <a href="/api/graphs/{}/mermaid" target="_blank">Mermaid ↗</a> · <a href="/api/graphs/{}/dot" target="_blank">DOT ↗</a></summary>
+    <pre class="live-log">{}</pre>
+  </details>"#,
+                esc(&g.id),
+                esc(&g.id),
+                esc(&g.id),
+                esc(&mm)
+            )
+        })
+        .unwrap_or_default();
+
     Ok(format!(
         r#"<header class="mc-head">
     <div class="mc-head-left">
@@ -541,6 +558,7 @@ pub(super) fn body_fragment(run_id: &str) -> Result<String> {
     <div class="cab-card-head"><h3>Хронология шагов</h3><small>всего записей: {}</small></div>
     <div class="jn-scroll"><table class="jn-table"><thead><tr><th>Время</th><th>Этап</th><th>Круг</th><th>Время</th><th>Статус</th><th>Результат</th><th></th></tr></thead><tbody>{step_rows}</tbody></table></div>
   </section>
+  {graph_diag_html}
   <details class="cab-card cab-details">
     <summary><b>Технические артефакты и шина скаляров (для отладки)</b></summary>
     <details class="cab-details"><summary><b>ScalarBus (config / data / retries)</b></summary><pre class="live-log">{}</pre></details>

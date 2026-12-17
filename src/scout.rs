@@ -1,7 +1,7 @@
 //! Разведка источников: фабрика, которая сама находит ленты по теме издания,
 //! проверяет каждую на живость и релевантность и подключает прошедшие в Пульс.
 //!   audit -> search (агент) -> probe -> found? -> connect -> done | idle
-use super::*;
+use crate::prelude::*;
 use factory::guard::{Scalar, ScalarBus};
 use factory::ir::{FactoryGraph, StateKind};
 use factory::router::{self, CallOptions};

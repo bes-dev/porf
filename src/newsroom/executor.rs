@@ -1,273 +1,9 @@
-//! Граф редакции PORF (единственный конвейер написания статей):
-//!   ingest -> field_report (ACP+MCP или разбор Source Vault) -> verify_vault -> viable_check
-//!   -> beat_sheet -> draft (few-shot + журнальные блоки)
-//!   -> qa_loop (до 4 кругов: Rust-линтер + кросс-модельный фактчекер + точечная правка)
-//!   -> final_route -> polish (заголовок и лид в конце) -> publish -> done!
+//! Исполнитель узлов `Code` и `Agent` для графа `porf-newsroom`.
 
-use crate::factory::acp::McpServerSpec;
-use crate::factory::guard::{Scalar, ScalarBus};
-use crate::factory::ir::{FactoryGraph, NodePolicy, StateKind, SwitchBranch};
-use crate::factory::router::{self, CallOptions};
-use crate::factory::runtime::{
-    AgentOutcome, BoxFuture, FactoryExecutor, NodeCtx, RunResult, read_stage_json, run_graph,
-    write_stage_json,
-};
-use crate::tools::{self, VaultDossier, VerifiedFinding};
-use crate::{
-    Article, Config, Issue, Source, Story, config, cut, db, digest, linter, memory, ops, voice,
-};
-use crate::{NAME, READER, STYLE};
-use anyhow::{Context, Result};
-use chrono::Local;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
-use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
-
-/// Задание для графа расследования при сборке номера.
-pub struct Assignment<'a> {
-    pub run_id: String,
-    pub topic: &'a str,
-    pub thread: &'a str,
-    pub section: &'a str,
-    pub brief: &'a str,
-    pub words: usize,
-    pub date: &'a str,
-    pub docs: &'a [Source],
-    pub min_sources: usize,
-}
-
-/// Строит верифицируемый граф редакции для расследования и написания статьи.
-pub fn investigation_graph() -> FactoryGraph {
-    FactoryGraph::new("porf-newsroom", "ingest")
-        .version(2)
-        .input("topic", true, "Тема расследования или вопрос")
-        .input("section", false, "Рубрика публикации")
-        .input("thread", false, "Сквозной сюжет в архиве")
-        .input("brief", false, "Жанровое задание рубрики")
-        .input("date", false, "Дата номера или публикации")
-        .input("words", false, "Целевой объём статьи в словах")
-        .input("min_sources", false, "Минимум разных источников в цитатах")
-        .input("urls", false, "Список стартовых HTTPS URL через перенос строки")
-        .input("require_approval", false, "Требовать ручное утверждение перед публикацией")
-        .state(
-            "ingest",
-            StateKind::Code {
-                handler: "ingest".into(),
-                contract: "Загрузить стартовые ссылки, память архива и инициализировать Source Vault".into(),
-                next: "field_report".into(),
-                writes: vec!["seed_count".into()],
-            },
-        )
-        .state(
-            "field_report",
-            StateKind::Agent {
-                role: "reporter".into(),
-                contract: "Провести агентную разведку по первоисточникам (встроенный поиск агента + MCP Source Vault) и собрать верифицированное Досье".into(),
-                tools: vec![
-                    "porf_search_web".into(),
-                    "porf_fetch_source".into(),
-                    "porf_read_source".into(),
-                    "porf_search_archive".into(),
-                    "porf_record_evidence".into(),
-                    "porf_reject_pitch".into(),
-                ],
-                max_steps: 12,
-                next: "verify_vault".into(),
-            },
-        )
-        .state(
-            "verify_vault",
-            StateKind::Code {
-                handler: "verify_vault".into(),
-                contract: "Проверить жизнеспособность темы (Kill Switch) и дословность всех цитат в Source Vault".into(),
-                next: "viable_check".into(),
-                writes: vec![
-                    "viable".into(),
-                    "evidence_count".into(),
-                    "source_count".into(),
-                    "reject_reason".into(),
-                ],
-            },
-        )
-        .state(
-            "viable_check",
-            StateKind::Check {
-                expr: "data.viable && data.evidence_count >= 2 && data.source_count >= config.min_sources".into(),
-                on_true: "beat_sheet".into(),
-                on_false: "rejected".into(),
-            },
-        )
-        .state(
-            "beat_sheet",
-            StateKind::Agent {
-                role: "editor".into(),
-                contract: "Построить драматургическую карту (hook, 3–5 поворотов мысли, места под врезки INFO/таблицы/код, что выкинуть)".into(),
-                tools: vec![],
-                max_steps: 1,
-                next: "draft".into(),
-            },
-        )
-        .state(
-            "draft",
-            StateKind::Agent {
-                role: "writer".into(),
-                contract: "Написать цельный лонгрид в стиле издания с богатыми блоками (prose, info, warning, tldr, code, table) строго по Verified Dossier".into(),
-                tools: vec![],
-                max_steps: 1,
-                next: "qa_loop".into(),
-            },
-        )
-        .state(
-            "qa_loop",
-            StateKind::Loop {
-                body_entry: "lint_check".into(),
-                // Проверка, затем правка: правку последнего круга уже никто не сверит,
-                // поэтому кругов четыре — три правки и итоговая проверка.
-                max_iters: 4,
-                exit_guard: Some("data.blocking == 0".into()),
-                next: "final_route".into(),
-            },
-        )
-        .state(
-            "lint_check",
-            StateKind::Code {
-                handler: "lint_check".into(),
-                contract: "Прогнать детерминированный анти-слоп и цитатный линтер Rust".into(),
-                next: "factcheck".into(),
-                writes: vec!["lint_blocking".into()],
-            },
-        )
-        .state(
-            "factcheck",
-            StateKind::Agent {
-                role: "factchecker".into(),
-                contract: "Кросс-модельный фактчекинг причинности, субъектов, цифр и оговорок по Source Vault".into(),
-                tools: vec![],
-                max_steps: 1,
-                next: "qa_gate".into(),
-            },
-        )
-        .state(
-            "qa_gate",
-            StateKind::Code {
-                handler: "qa_gate".into(),
-                contract: "Свести замечания линтера и фактчекера в единый скаляр data.blocking".into(),
-                next: "qa_route".into(),
-                writes: vec!["blocking".into(), "reject_reason".into()],
-            },
-        )
-        .state(
-            "qa_route",
-            StateKind::Check {
-                expr: "data.blocking == 0".into(),
-                on_true: "qa_iter_done".into(),
-                on_false: "surgical_fix".into(),
-            },
-        )
-        .state(
-            "surgical_fix",
-            StateKind::Agent {
-                role: "writer".into(),
-                contract: "Точечная правка только отмеченных блоков без переписывания удачных фрагментов".into(),
-                tools: vec![],
-                max_steps: 1,
-                next: "qa_iter_done".into(),
-            },
-        )
-        .state("qa_iter_done", StateKind::Final { success: true })
-        .state(
-            "final_route",
-            StateKind::Switch {
-                branches: vec![
-                    SwitchBranch {
-                        guard: Some("data.blocking == 0".into()),
-                        target: "polish".into(),
-                    },
-                    SwitchBranch {
-                        guard: None,
-                        target: "rejected".into(),
-                    },
-                ],
-            },
-        )
-        .state(
-            "polish",
-            StateKind::Agent {
-                role: "editor".into(),
-                contract: "Журналистский финал: заголовок, лид и концовка после прочтения всего текста".into(),
-                tools: vec![],
-                max_steps: 1,
-                next: "approval_check".into(),
-            },
-        )
-        .state(
-            "approval_check",
-            StateKind::Check {
-                expr: "config.require_approval".into(),
-                on_true: "human_review".into(),
-                on_false: "publish".into(),
-            },
-        )
-        .state(
-            "human_review",
-            StateKind::WaitHuman {
-                prompt: "Проверьте готовый материал и нажмите «Утвердить» для публикации".into(),
-                next: "publish".into(),
-            },
-        )
-        .state(
-            "publish",
-            StateKind::Code {
-                handler: "publish".into(),
-                contract: "Проверить аудит цитат, записать статью в журнал SQLite, обновить FTS5 и Editorial Memory".into(),
-                next: "done".into(),
-                writes: vec!["published_id".into()],
-            },
-        )
-        .state("done", StateKind::Final { success: true })
-        .state("rejected", StateKind::Final { success: false })
-        .policy(
-            "ingest",
-            NodePolicy {
-                required_files: vec!["archive.json".into()],
-                ..Default::default()
-            },
-        )
-        .policy(
-            "verify_vault",
-            NodePolicy {
-                required_files: vec!["verified.json".into()],
-                ..Default::default()
-            },
-        )
-        .policy(
-            "beat_sheet",
-            NodePolicy {
-                required_files: vec!["beat_sheet.json".into()],
-                ..Default::default()
-            },
-        )
-        .policy(
-            "draft",
-            NodePolicy {
-                required_json_keys: vec!["story.json:blocks".into()],
-                ..Default::default()
-            },
-        )
-        .policy(
-            "polish",
-            NodePolicy {
-                required_json_keys: vec!["polish.json:title".into(), "polish.json:lead".into()],
-                ..Default::default()
-            },
-        )
-}
+use super::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct FactcheckVerdict {
+pub(super) struct FactcheckVerdict {
     approved: bool,
     #[serde(default)]
     blocking_issues: Vec<BlockIssue>,
@@ -276,20 +12,20 @@ struct FactcheckVerdict {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct BlockIssue {
+pub(super) struct BlockIssue {
     block: Option<usize>,
     issue: String,
     fix_hint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct PolishResult {
+pub(super) struct PolishResult {
     title: String,
     lead: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct ReporterFallbackOutput {
+pub(super) struct ReporterFallbackOutput {
     #[serde(default = "default_true")]
     viable: bool,
     #[serde(default)]
@@ -298,12 +34,12 @@ struct ReporterFallbackOutput {
     findings: Vec<VerifiedFinding>,
 }
 
-fn default_true() -> bool {
+pub(super) fn default_true() -> bool {
     true
 }
 
-struct NewsroomExecutor {
-    cfg: Config,
+pub(super) struct NewsroomExecutor {
+    pub(super) cfg: Config,
 }
 
 impl NewsroomExecutor {
@@ -972,163 +708,5 @@ impl FactoryExecutor for NewsroomExecutor {
                 other => anyhow::bail!("Неизвестный agent-узел newsroom: {other}"),
             }
         })
-    }
-}
-
-/// Добавляет статью в последний выпуск (или создаёт новый) и обновляет индекс и память.
-fn publish_into_magazine(date: &str, article: Article) -> Result<String> {
-    let article_id = article.id.clone();
-    if let Some((num, mut issue)) = crate::archive()?.into_iter().next() {
-        let old = serde_json::to_string(&issue)?;
-        issue.articles.retain(|a| a.id != article_id);
-        issue.articles.push(article.clone());
-        crate::replace_issue(num, &old, &issue)?;
-        let _ = memory::record_article(date, &article);
-    } else {
-        let issue = Issue {
-            date: date.to_owned(),
-            title: article.story.title.clone(),
-            letter: article.story.lead.clone(),
-            articles: vec![article.clone()],
-            ideas: Vec::new(),
-        };
-        crate::publish(&issue, &[])?;
-        let _ = ops::export(&issue);
-    }
-    let _ = ops::event("factory_publish", &article.story.title);
-    Ok(article_id)
-}
-
-/// Запускает самостоятельное расследование и публикует его в журнал.
-pub async fn run_investigation(topic: &str, urls: &str, section: &str) -> Result<RunResult> {
-    let cfg = config()?;
-    let date = Local::now().date_naive().to_string();
-    let run_id = format!(
-        "inv-{}-{}",
-        Local::now().format("%Y%m%d-%H%M%S"),
-        &digest(&format!("{topic}{urls}"))[..6]
-    );
-    let words = cfg.feature_words;
-    investigate(
-        cfg, run_id, topic, topic, urls, section, "", words, &date, 1, false,
-    )
-    .await
-}
-
-/// Продолжает прерванное расследование с шага, на котором оно остановилось.
-pub async fn resume(run_id: &str) -> Result<RunResult> {
-    let cfg = config()?;
-    let words = cfg.feature_words;
-    investigate(
-        cfg,
-        run_id.to_owned(),
-        run_id,
-        run_id,
-        "",
-        "",
-        "",
-        words,
-        "",
-        1,
-        false,
-    )
-    .await
-}
-
-/// Пишет статью для номера через граф расследования: статья не публикуется сама,
-/// а возвращается сборке номера. Если сюжет отклонён проверкой (Kill Switch или ОТК),
-/// возвращает `Ok(None)` — в номер он не идёт.
-pub async fn article_for_issue(cfg: &Config, a: Assignment<'_>) -> Result<Option<Article>> {
-    let work_root = PathBuf::from("var/factory").join(&a.run_id);
-    if crate::factory::runtime::is_done(&db()?, &a.run_id)?
-        && let Ok(art) = read_stage_json::<Article>(&work_root, "article.json")
-    {
-        return Ok(Some(art));
-    }
-    if !a.docs.is_empty() {
-        write_stage_json(&work_root, "seed_docs.json", &a.docs)?;
-    }
-    let done = investigate(
-        cfg.clone(),
-        a.run_id,
-        a.topic,
-        a.thread,
-        "",
-        a.section,
-        a.brief,
-        a.words,
-        a.date,
-        a.min_sources,
-        true,
-    )
-    .await?;
-    if !done.success {
-        return Ok(None);
-    }
-    Ok(Some(read_stage_json(&done.work_root, "article.json")?))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn investigate(
-    cfg: Config,
-    run_id: String,
-    topic: &str,
-    thread: &str,
-    urls: &str,
-    section: &str,
-    brief: &str,
-    words: usize,
-    date: &str,
-    min_sources: usize,
-    hold: bool,
-) -> Result<RunResult> {
-    let graph = Arc::new(investigation_graph());
-    let mut bus = ScalarBus::default();
-    if hold {
-        bus.set_config("hold", Scalar::Bool(true));
-    }
-    bus.set_config("topic", Scalar::Str(topic.to_owned()));
-    bus.set_config("thread", Scalar::Str(thread.to_owned()));
-    bus.set_config("section", Scalar::Str(section.to_owned()));
-    bus.set_config("brief", Scalar::Str(brief.to_owned()));
-    bus.set_config("date", Scalar::Str(date.to_owned()));
-    bus.set_config("words", Scalar::Int(words as i64));
-    bus.set_config("min_sources", Scalar::Int(min_sources.max(1) as i64));
-    bus.set_config("urls", Scalar::Str(urls.to_owned()));
-    bus.set_config(
-        "require_approval",
-        Scalar::Bool(!hold && cfg.require_approval),
-    );
-
-    let work_root = PathBuf::from("var/factory").join(&run_id);
-    let db_path = PathBuf::from("var/porf.sqlite");
-    let executor = Arc::new(NewsroomExecutor { cfg });
-
-    run_graph(
-        graph,
-        executor,
-        run_id,
-        topic.to_owned(),
-        bus,
-        work_root,
-        db_path,
-    )
-    .await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::factory::check;
-
-    #[test]
-    fn newsroom_graph_passes_static_analysis() {
-        let g = investigation_graph();
-        let report = check::analyze(&g).expect("newsroom graph must pass static verification");
-        assert!(report.finals.contains("done"));
-        assert!(report.finals.contains("rejected"));
-        assert!(report.reachable.contains("field_report"));
-        assert!(report.reachable.contains("qa_loop"));
-        assert!(report.reachable.contains("surgical_fix"));
     }
 }

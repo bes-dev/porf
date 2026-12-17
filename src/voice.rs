@@ -1,6 +1,6 @@
 // Final read across the issue. Reading positions, citations, article bodies
 // and reference numbering remain stable even on an explicit second pass.
-use super::*;
+use crate::prelude::*;
 use std::collections::HashSet;
 #[derive(Deserialize, Serialize)]
 struct Cover {

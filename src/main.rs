@@ -1,16 +1,7 @@
 //! Точка входа CLI для **PORF** — Personal Observatory for Research & Features.
 
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{Datelike, Local, Timelike};
-use profile::{
-    IN_LANGUAGE, LANG, NAME, PERSONA, PERSONA_OF, POLICY, READER, STYLE, TAGLINE, TAGLINE_LINES,
-    TO_LANGUAGE,
-};
-use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
-use serde_json::json;
-use sha2::{Digest, Sha256};
-use std::{fs, time::Duration};
+use std::fs;
 
 #[macro_use]
 mod journal;
@@ -31,6 +22,7 @@ mod memory;
 mod newsroom;
 mod og;
 mod ops;
+mod prelude;
 mod presets;
 mod profile;
 mod pulse;
@@ -44,10 +36,11 @@ mod topics;
 mod voice;
 
 pub use config::{AlertsConfig, ServerConfig};
-pub(crate) use config::{Config, config, default_bind, invalidate_config_cache, parse};
+pub(crate) use config::{Config, config};
+pub(crate) use profile::{NAME, READER, STYLE};
 pub(crate) use store::{
-    Article, Block, Correction, Evidence, Issue, Source, Story, archive, cut, db, digest,
-    find_article, get_issue, graph_for_id, publish, record_pageview, replace_issue,
+    Article, Block, Evidence, Issue, Source, Story, archive, cut, db, digest, graph_for_id,
+    publish, replace_issue,
 };
 pub use store::{esc, flush_pageviews};
 
@@ -128,6 +121,12 @@ async fn main() -> Result<()> {
                 std::env::set_current_dir(home)?;
             }
             mcp::serve_pulse_stdio().await?;
+        }
+        "mcp-publish" => {
+            if let Some(home) = args.get(1) {
+                std::env::set_current_dir(home)?;
+            }
+            mcp::serve_publish_stdio().await?;
         }
         "graph" => {
             let gid = args.get(1).map(String::as_str).unwrap_or("porf-newsroom");
@@ -243,7 +242,7 @@ async fn main() -> Result<()> {
             reader::export(&i)?
         }
         _ => bail!(
-            "porf [init [PRESET]|check|eval [--json] [--live TOPIC]|graph ID [dot|mermaid]|fork SRC DST STATE|diff A B|audit|pause|resume|tick|retry RUN|replay RUN STATE|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|mcp-pulse|search QUERY|research TOPIC]"
+            "porf [init [PRESET]|check|eval [--json] [--live TOPIC]|graph ID [dot|mermaid]|fork SRC DST STATE|diff A B|audit|pause|resume|tick|retry RUN|replay RUN STATE|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|mcp-pulse|mcp-publish|search QUERY|research TOPIC]"
         ),
     }
     Ok(())

@@ -531,3 +531,11 @@ pub(super) async fn api_diff_runs(Query(q): Query<DiffRunsQuery>) -> Response {
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
+
+/// HTTP-шлюз Publishing MCP (`POST /mcp/publish`, защищён админ-авторизацией).
+pub(super) async fn api_mcp_publish(axum::Json(msg): axum::Json<serde_json::Value>) -> Response {
+    match crate::mcp::handle_publish_rpc(&msg).await {
+        Some(reply) => axum::Json(reply).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}

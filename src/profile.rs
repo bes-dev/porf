@@ -1,6 +1,6 @@
 //! Профиль издания: имя, персона и редакционные правила. Подставляются в задания моделям
 //! и в интерфейс, так что тему и голос задаёт magazine.toml, а не код.
-use super::*;
+use crate::prelude::*;
 use std::{collections::BTreeMap, fmt, sync::RwLock};
 
 #[derive(Clone, Deserialize)]

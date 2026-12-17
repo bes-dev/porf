@@ -1,5 +1,5 @@
 //! Журнал: всё, что делает сервер, — в SQLite и на stderr.
-use super::*;
+use crate::prelude::*;
 use serde_json::Value;
 use std::sync::{
     Mutex, OnceLock,

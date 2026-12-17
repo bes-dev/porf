@@ -20,7 +20,7 @@ pub(crate) use html::render_chart_svg;
 use html::*;
 use public::*;
 
-use super::*;
+use crate::prelude::*;
 use axum::{
     Router,
     extract::{Form, Path as Route, Query},
@@ -146,6 +146,7 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/api/graphs/{id}/mermaid", get(api_graph_mermaid))
         .route("/api/runs/diff", get(api_diff_runs))
         .route("/api/runs/{id}/fork", post(api_fork_run))
+        .route("/mcp/publish", post(api_mcp_publish))
         .route(
             "/api/pulse",
             get(|| async {

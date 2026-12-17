@@ -1,4 +1,4 @@
-use super::*;
+use crate::prelude::*;
 use desk::{canonical, clean, client, load, stage};
 use reqwest::{Client, Url};
 use scraper::{Html, Selector};

@@ -401,7 +401,7 @@ fn exec_surface(c: &Config) -> Vec<(String, String, Vec<String>)> {
 
 /// Сохраняет magazine.toml после проверки; прежняя версия остаётся в var/backups (с редакцией секретов).
 pub(super) async fn save_config(Form(f): Form<ConfigForm>) -> Response {
-    let saved = crate::parse(&f.toml).and_then(|new_cfg| {
+    let saved = crate::config::parse(&f.toml).and_then(|new_cfg| {
         if let Ok(cur_cfg) = crate::config()
             && cur_cfg.server.is_exec_config_locked()
         {
@@ -440,7 +440,7 @@ pub(super) async fn save_config(Form(f): Form<ConfigForm>) -> Response {
     });
     match saved {
         Ok(()) => {
-            crate::invalidate_config_cache();
+            crate::config::invalidate_config_cache();
             let _ = crate::config();
             info!("config", "magazine.toml сохранён из Центра управления");
             "Сохранено. Действует со следующей задачи; адрес сервера — после перезапуска."

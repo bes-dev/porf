@@ -1,5 +1,5 @@
 //! Реестр источников Пульса: что подключено сверх magazine.toml, кем и почему.
-use super::*;
+use crate::prelude::*;
 
 #[derive(Serialize)]
 pub struct Channel {

@@ -1,4 +1,4 @@
-use super::*;
+use crate::prelude::*;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Topic {

@@ -388,3 +388,274 @@ fn dispatch_pulse_tool(name: &str, args: &Value) -> Result<Value> {
         _ => anyhow::bail!("Неизвестный инструмент Pulse MCP: {name}"),
     }
 }
+
+/// Publishing MCP (Headless AI-CMS): позволяет внешнему оркестратору Millwright (или
+/// Foreman ACP-агенту) читать выпуски/Пульс и публиковать проверенные статьи в PORF.
+pub fn publish_tool_definitions() -> Value {
+    json!([
+        {
+            "name": "porf_list_issues",
+            "description": "Список выпусков издания и их статей (номер, дата, заголовок, рубрики).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "default": 10 }
+                }
+            }
+        },
+        {
+            "name": "porf_get_article",
+            "description": "Получить полный JSON статьи, источников, цитат и журнала исправлений по id.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "type": "string" } }
+            }
+        },
+        {
+            "name": "porf_publish_article",
+            "description": "Опубликовать новую (или обновить существующую) статью в последний выпуск через строгий desk::audit и FTS5-индекс.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["article"],
+                "properties": {
+                    "date": { "type": "string", "description": "Дата выпуска YYYY-MM-DD (по умолчанию сегодня)" },
+                    "article": { "type": "object", "description": "Полный JSON-объект Article (id, section, thread, story, evidence, sources)" }
+                }
+            }
+        },
+        {
+            "name": "porf_add_correction",
+            "description": "Обновить заголовок/лид статьи и записать прозрачную пометку в журнал исправлений (corrections).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id", "note"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "lead": { "type": "string" },
+                    "note": { "type": "string", "description": "Причина исправления для читателя" }
+                }
+            }
+        },
+        {
+            "name": "porf_pulse_snapshot",
+            "description": "Свежие сюжеты и открытые сигналы Пульса для планирования новых материалов.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "default": 15 } }
+            }
+        },
+        {
+            "name": "porf_factory_status",
+            "description": "Список последних прогонов фабрик PORF (статусы, этапы, токены, расход USD).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "default": 15 } }
+            }
+        }
+    ])
+}
+
+fn dispatch_publish_tool(name: &str, args: &Value) -> Result<Value> {
+    match name {
+        "porf_list_issues" => {
+            let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 50) as usize;
+            let list: Vec<Value> = crate::archive()?
+                .into_iter()
+                .take(limit)
+                .map(|(num, i)| {
+                    json!({
+                        "num": num,
+                        "date": i.date,
+                        "title": i.title,
+                        "articles": i.articles.iter().map(|a| json!({
+                            "id": a.id,
+                            "section": a.section,
+                            "title": a.story.title,
+                            "updated_at": a.updated_at,
+                            "corrections": a.corrections.len()
+                        })).collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            Ok(json!({ "count": list.len(), "issues": list }))
+        }
+        "porf_get_article" => {
+            let id = args["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите id статьи"))?;
+            let (num, _, article) = crate::store::find_article(id)?
+                .ok_or_else(|| anyhow::anyhow!("Статья '{id}' не найдена"))?;
+            Ok(json!({ "issue_num": num, "article": article }))
+        }
+        "porf_publish_article" => {
+            let date = args["date"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| chrono::Local::now().date_naive().to_string());
+            let article: crate::Article = serde_json::from_value(args["article"].clone())
+                .map_err(|e| anyhow::anyhow!("Некорректный JSON статьи: {e}"))?;
+            let id = crate::newsroom::publish_article(&date, article)?;
+            Ok(json!({ "published": true, "article_id": id, "date": date }))
+        }
+        "porf_add_correction" => {
+            let id = args["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите id статьи"))?;
+            let note = args["note"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите note (причину исправления)"))?;
+            let (num, mut issue, _) = crate::store::find_article(id)?
+                .ok_or_else(|| anyhow::anyhow!("Статья '{id}' не найдена"))?;
+            let old = serde_json::to_string(&issue)?;
+            let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+            let art = issue
+                .articles
+                .iter_mut()
+                .find(|a| a.id == id)
+                .ok_or_else(|| anyhow::anyhow!("Статья '{id}' не найдена в выпуске #{num}"))?;
+            if let Some(t) = args["title"].as_str().filter(|s| !s.trim().is_empty()) {
+                art.story.title = t.trim().to_owned();
+            }
+            if let Some(l) = args["lead"].as_str().filter(|s| !s.trim().is_empty()) {
+                art.story.lead = l.trim().to_owned();
+            }
+            art.updated_at = now.clone();
+            art.corrections.push(crate::store::Correction {
+                at: now,
+                note: note.to_owned(),
+            });
+            crate::replace_issue(num, &old, &issue)?;
+            Ok(json!({ "updated": true, "article_id": id, "issue_num": num }))
+        }
+        "porf_pulse_snapshot" => {
+            let limit = args["limit"].as_u64().unwrap_or(15).clamp(1, 50) as usize;
+            let signals = crate::signals::recent_filtered(limit, false).unwrap_or_default();
+            let now = crate::pulse::now();
+            let items: Vec<_> = crate::pulse::items(now - 48 * 3600, now + 60)
+                .unwrap_or_default()
+                .into_iter()
+                .take(limit)
+                .collect();
+            Ok(json!({ "signals": signals, "items": items }))
+        }
+        "porf_factory_status" => {
+            let limit = args["limit"].as_u64().unwrap_or(15).clamp(1, 50) as usize;
+            let d = crate::db()?;
+            let runs = crate::factory::runtime::list_runs(&d, limit)?;
+            Ok(json!({ "count": runs.len(), "runs": runs }))
+        }
+        _ => anyhow::bail!("Неизвестный инструмент Publishing MCP: {name}"),
+    }
+}
+
+/// Единый JSON-RPC 2.0 обработчик Publishing MCP (используется и `porf mcp-publish`, и `POST /mcp/publish`).
+pub async fn handle_publish_rpc(msg: &Value) -> Option<Value> {
+    let id = msg.get("id")?.clone();
+    let method = msg
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let reply = match method {
+        "initialize" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "porf-publish-mcp", "version": env!("CARGO_PKG_VERSION") }
+            }
+        }),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "tools": publish_tool_definitions() }
+        }),
+        "tools/call" => {
+            let name = msg["params"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let args = msg["params"]["arguments"].clone();
+            let res = tokio::task::spawn_blocking(move || dispatch_publish_tool(&name, &args))
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("task failed: {e}")));
+            match res {
+                Ok(val) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "content": [{ "type": "text", "text": val.to_string() }] }
+                }),
+                Err(e) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "isError": true,
+                        "content": [{ "type": "text", "text": format!("Ошибка: {e:#}") }]
+                    }
+                }),
+            }
+        }
+        _ => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": format!("Method not supported: {method}") }
+        }),
+    };
+    Some(reply)
+}
+
+/// Запускает Publishing MCP JSON-RPC 2.0 сервер over stdin/stdout (`porf mcp-publish`).
+pub async fn serve_publish_stdio() -> Result<()> {
+    let stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+    let mut lines = BufReader::new(stdin).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if let Some(reply) = handle_publish_rpc(&msg).await {
+            let mut out = reply.to_string();
+            out.push('\n');
+            stdout.write_all(out.as_bytes()).await?;
+            stdout.flush().await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn publish_mcp_lists_tools_and_rejects_unknown() {
+        let init = handle_publish_rpc(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
+            .await
+            .unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "porf-publish-mcp");
+        let list = handle_publish_rpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .await
+            .unwrap();
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["name"] == "porf_publish_article"));
+        assert!(tools.iter().any(|t| t["name"] == "porf_add_correction"));
+        let bad = handle_publish_rpc(&json!({
+            "jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{"name":"nonexistent","arguments":{}}
+        }))
+        .await
+        .unwrap();
+        assert_eq!(bad["result"]["isError"], true);
+    }
+}
