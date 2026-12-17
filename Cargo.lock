@@ -392,7 +392,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1141,6 +1141,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "scraper",
+ "seismograph-core",
  "serde",
  "serde_json",
  "sha2",
@@ -1235,7 +1236,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1479,6 +1480,20 @@ dependencies = [
  "precomputed-hash",
  "selectors",
  "tendril",
+]
+
+[[package]]
+name = "seismograph-core"
+version = "0.1.0"
+source = "git+ssh://git@github.com/bes-dev/seismograph.git?branch=main#847fab26f3782ecca24789a030a81fede1ff4598"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

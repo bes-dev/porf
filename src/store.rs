@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
+    ops::{Deref, DerefMut},
     path::PathBuf,
     sync::{Mutex, OnceLock},
     time::Duration,
@@ -142,11 +143,61 @@ pub fn esc(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-pub(crate) fn db() -> Result<Connection> {
+/// Пул прогретых SQLite WAL-соединений (без внешних крейтов, с привязкой к рабочему каталогу
+/// для полной изоляции тестов). При `Drop` чистое соединение возвращается в пул.
+pub(crate) struct PooledConn {
+    key: PathBuf,
+    conn: Option<Connection>,
+}
+
+impl Deref for PooledConn {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("pooled connection taken")
+    }
+}
+
+impl DerefMut for PooledConn {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.conn.as_mut().expect("pooled connection taken")
+    }
+}
+
+fn conn_pool() -> &'static Mutex<HashMap<PathBuf, Vec<Connection>>> {
+    static POOL: OnceLock<Mutex<HashMap<PathBuf, Vec<Connection>>>> = OnceLock::new();
+    POOL.get_or_init(Default::default)
+}
+
+impl Drop for PooledConn {
+    fn drop(&mut self) {
+        if let Some(c) = self.conn.take()
+            && c.is_autocommit()
+        {
+            let mut map = conn_pool().lock().unwrap_or_else(|e| e.into_inner());
+            let bucket = map.entry(self.key.clone()).or_default();
+            if bucket.len() < 8 {
+                bucket.push(c);
+            }
+        }
+    }
+}
+
+pub(crate) fn db() -> Result<PooledConn> {
     static INIT: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
     let key = std::env::current_dir().unwrap_or_default();
-    let db = Connection::open("var/porf.sqlite")?;
-    db.busy_timeout(Duration::from_secs(5))?;
+    let db = {
+        let mut map = conn_pool().lock().unwrap_or_else(|e| e.into_inner());
+        map.get_mut(&key).and_then(Vec::pop)
+    };
+    let db = match db {
+        Some(c) => c,
+        None => {
+            let c = Connection::open("var/porf.sqlite")?;
+            c.busy_timeout(Duration::from_secs(5))?;
+            let _ = c.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;");
+            c
+        }
+    };
     let mut done = INIT
         .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
@@ -200,9 +251,12 @@ pub(crate) fn db() -> Result<Connection> {
         memory::ensure_schema(&db)?;
         crate::cms::ensure_schema(&db)?;
         backfill_articles(&db)?;
-        done.insert(key);
+        done.insert(key.clone());
     }
-    Ok(db)
+    Ok(PooledConn {
+        key,
+        conn: Some(db),
+    })
 }
 
 type PageviewMap = HashMap<(String, String), (String, i64)>;
@@ -291,7 +345,19 @@ fn backfill_articles(d: &Connection) -> Result<()> {
 }
 
 fn sync_articles_table(tx: &Connection, num: i64, i: &Issue) -> Result<()> {
-    tx.execute("DELETE FROM articles WHERE issue_num=?", [num])?;
+    let keep_ids: HashSet<&str> = i.articles.iter().map(|a| a.id.as_str()).collect();
+    let existing: Vec<String> = {
+        let mut st = tx.prepare("SELECT id FROM articles WHERE issue_num=?")?;
+        let rows: Vec<String> = st
+            .query_map([num], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for old_id in existing {
+        if !keep_ids.contains(old_id.as_str()) {
+            tx.execute("DELETE FROM articles WHERE id=?", [&old_id])?;
+        }
+    }
     for (pos, a) in i.articles.iter().enumerate() {
         let slug = if a.slug.trim().is_empty() {
             crate::cms::unique_article_slug(tx, &a.id, &a.story.title)
@@ -303,8 +369,24 @@ fn sync_articles_table(tx: &Connection, num: i64, i: &Issue) -> Result<()> {
         stored.slug = slug.clone();
         stored.status = status.to_owned();
         tx.execute(
-            "INSERT OR REPLACE INTO articles(id,issue_num,issue_day,pos,section,thread,title,lead,updated_at,doc,slug,status,publish_at,hero_media,seo_title,seo_description)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            "INSERT INTO articles(id,issue_num,issue_day,pos,section,thread,title,lead,updated_at,doc,slug,status,publish_at,hero_media,seo_title,seo_description)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+             ON CONFLICT(id) DO UPDATE SET
+               issue_num=excluded.issue_num,
+               issue_day=excluded.issue_day,
+               pos=excluded.pos,
+               section=excluded.section,
+               thread=excluded.thread,
+               title=excluded.title,
+               lead=excluded.lead,
+               updated_at=excluded.updated_at,
+               doc=excluded.doc,
+               slug=excluded.slug,
+               status=excluded.status,
+               publish_at=excluded.publish_at,
+               hero_media=excluded.hero_media,
+               seo_title=excluded.seo_title,
+               seo_description=excluded.seo_description",
             params![
                 a.id,
                 num,
@@ -436,6 +518,35 @@ pub(crate) fn replace_issue(num: i64, old: &str, i: &Issue) -> Result<()> {
     index_articles(&tx, i)?;
     tx.commit()?;
     ops::export(i)
+}
+
+/// Retry-safe обновление отдельной статьи внутри выпуска (защита от конкурентных правок агентов/редакторов).
+pub(crate) fn update_article<F, T>(article_id: &str, mut f: F) -> Result<(i64, T)>
+where
+    F: FnMut(i64, &mut Article) -> Result<T>,
+{
+    let mut last_err = None;
+    for _ in 0..4 {
+        let (num, mut issue, _) = find_article(article_id)?
+            .with_context(|| format!("Статья '{article_id}' не найдена"))?;
+        let old = serde_json::to_string(&issue)?;
+        let art = issue
+            .articles
+            .iter_mut()
+            .find(|a| a.id == article_id)
+            .with_context(|| format!("Статья '{article_id}' не найдена в выпуске #{num}"))?;
+        let out = f(num, art)?;
+        match replace_issue(num, &old, &issue) {
+            Ok(()) => return Ok((num, out)),
+            Err(e) if e.to_string().contains("изменился во время обновления") =>
+            {
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Конфликт конкурентного обновления статьи")))
 }
 
 fn index_articles(tx: &Connection, i: &Issue) -> Result<()> {

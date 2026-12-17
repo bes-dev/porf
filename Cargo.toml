@@ -14,6 +14,7 @@ feed-rs = "2"
 futures-core = "0.3"
 millwright-core = { git = "ssh://git@github.com/bes-dev/millwright.git", branch = "main" }
 millwright-drivers = { git = "ssh://git@github.com/bes-dev/millwright.git", branch = "main" }
+seismograph-core = { git = "ssh://git@github.com/bes-dev/seismograph.git", branch = "main" }
 reqwest = {version="0.12",default-features=false,features=["rustls-tls","gzip","json"]}
 rusqlite = {version="0.32",features=["bundled"]}
 scraper = "0.24"

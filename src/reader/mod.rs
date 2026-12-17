@@ -2,10 +2,13 @@
 //! Кабинет (Mission Control), SSE-мониторинг, фиды/SEO и API фабрик Millwright.
 
 mod actions;
+mod article_page;
+mod assets;
 mod auth;
 mod cms_admin;
 mod cms_pages;
 mod desk_page;
+mod editor_page;
 mod feeds;
 mod front;
 mod html;
@@ -13,14 +16,18 @@ mod journal_page;
 mod public;
 mod pulse_page;
 mod runs_page;
+mod taxonomy_pages;
 
 use actions::*;
+use article_page::*;
+use assets::*;
 use auth::*;
 use feeds::*;
 pub use html::export;
 pub(crate) use html::render_chart_svg;
 use html::*;
 use public::*;
+use taxonomy_pages::*;
 
 use crate::prelude::*;
 use axum::{
@@ -87,11 +94,11 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route(
             "/desk/edit/{id}",
             get(|Route(id): Route<String>| async move {
-                blocking_render(move || desk_page::edit_article_page(&id)).await
+                blocking_render(move || editor_page::edit_article_page(&id)).await
             })
-            .post(desk_page::save_article_edit),
+            .post(editor_page::save_article_edit),
         )
-        .route("/desk/unpublish/{id}", post(desk_page::unpublish_article))
+        .route("/desk/unpublish/{id}", post(editor_page::unpublish_article))
         .route(
             "/desk/feedback/delete/{id}",
             post(desk_page::delete_feedback),

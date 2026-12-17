@@ -9,7 +9,6 @@ pub use millwright_core::atomic;
 
 mod channels;
 mod cms;
-mod cms_ext;
 mod config;
 mod delivery;
 mod desk;

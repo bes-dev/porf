@@ -139,30 +139,9 @@ pub fn extract(
         }
     }
 
-    // 2. CVE identifiers & tickers ($TICKER)
-    for raw in full.split(|c: char| {
-        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | ':' | '"' | '\'')
-    }) {
-        let tok = raw.trim_matches(|c: char| matches!(c, '.' | '!' | '?'));
-        let upper = tok.to_ascii_uppercase();
-        if upper.starts_with("CVE-") {
-            let parts: Vec<&str> = upper.split('-').collect();
-            if parts.len() == 3
-                && parts[1].len() == 4
-                && parts[1].chars().all(|c| c.is_ascii_digit())
-                && parts[2].len() >= 4
-                && parts[2].chars().all(|c| c.is_ascii_digit())
-            {
-                push(upper);
-                continue;
-            }
-        }
-        if let Some(ticker) = tok.strip_prefix('$')
-            && (2..=5).contains(&ticker.len())
-            && ticker.chars().all(|c| c.is_ascii_uppercase())
-        {
-            push(format!("${ticker}"));
-        }
+    // 2. Delegate CVE, $TICKER, and strategic geo-chokepoint NER to seismograph-core
+    for ent in seismograph_core::extract_entities(&full, &[]) {
+        push(ent);
     }
 
     // 3. Capitalized multi-word proper names in title (e.g., "Federal Reserve", "OpenAI Codex")

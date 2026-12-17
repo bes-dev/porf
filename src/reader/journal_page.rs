@@ -201,7 +201,7 @@ fn models_card(since: i64) -> Result<String> {
 }
 fn eval_card() -> Result<String> {
     let month = Local::now().timestamp() - 30 * 86400;
-    let st = factory::runtime::eval_stats(&db()?, month)?;
+    let st = factory::runtime::eval_stats(&*db()?, month)?;
     let first_pass = if st.newsroom_done > 0 {
         format!(
             "{:.0}% ({}/{})",

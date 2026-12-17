@@ -114,7 +114,7 @@ pub async fn resume(run_id: &str) -> Result<RunResult> {
 /// возвращает `Ok(None)` — в номер он не идёт.
 pub async fn article_for_issue(cfg: &Config, a: Assignment<'_>) -> Result<Option<Article>> {
     let work_root = PathBuf::from("var/factory").join(&a.run_id);
-    if crate::factory::runtime::is_done(&db()?, &a.run_id)?
+    if crate::factory::runtime::is_done(&*db()?, &a.run_id)?
         && let Ok(art) = read_stage_json::<Article>(&work_root, "article.json")
     {
         return Ok(Some(art));

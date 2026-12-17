@@ -135,7 +135,7 @@ pub struct Item {
     pub at: i64,
     pub kind: String,
 }
-pub fn store() -> Result<Connection> {
+pub(crate) fn store() -> Result<crate::store::PooledConn> {
     db()
 }
 pub fn now() -> i64 {
