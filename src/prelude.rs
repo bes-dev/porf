@@ -4,8 +4,9 @@ pub(crate) use crate::atomic;
 pub(crate) use crate::config::{Config, ServerConfig, config, default_bind};
 pub(crate) use crate::profile::{LANG, NAME, PERSONA, PERSONA_OF, TAGLINE, TAGLINE_LINES};
 pub(crate) use crate::store::{
-    Article, Block, Correction, Evidence, Issue, Source, Story, archive, cut, db, digest, esc,
-    find_article, find_article_by_slug, flush_pageviews, get_issue, record_pageview, replace_issue,
+    Article, Block, Correction, Evidence, Issue, Perspective, Source, Story, StoryUpdate, archive,
+    cut, db, digest, esc, find_article, find_article_by_slug, flush_pageviews, get_issue,
+    record_pageview, replace_issue,
 };
 pub(crate) use crate::{
     cms, delivery, essays, i18n, journal, memory, net, og, ops, profile, pulse, reader, topics,

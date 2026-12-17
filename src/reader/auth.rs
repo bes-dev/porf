@@ -127,6 +127,8 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
             | "/search"
             | "/tags"
             | "/authors"
+            | "/entities"
+            | "/digests"
             | "/feed.xml"
             | "/feed.json"
             | "/opml.xml"
@@ -146,6 +148,7 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
         || path.starts_with("/media/")
         || path.starts_with("/preview/")
         || path.starts_with("/entity/")
+        || path.starts_with("/digest/")
         || path.starts_with("/tag/")
         || path.starts_with("/series/")
         || path.starts_with("/author/")
@@ -299,6 +302,7 @@ pub(super) async fn access_guard(
         .map(str::to_owned);
     let is_login = path == "/login";
     let is_subscribe = path == "/subscribe" && method == "POST";
+    let is_story_ask = path.starts_with("/a/") && path.ends_with("/ask") && method == "POST";
     let is_unsub_post = path.starts_with("/unsubscribe/") && method == "POST";
     let is_public_get = srv.public && method == "GET" && is_public_read_path(&path);
     let auth_identity = resolve_auth(req.headers(), &srv);
@@ -316,11 +320,11 @@ pub(super) async fn access_guard(
         )
             .into_response();
     }
-    if is_subscribe && !rate_limit_ok(&format!("sub:{ip}"), 10) {
+    if (is_subscribe || is_story_ask) && !rate_limit_ok(&format!("sub:{ip}"), 10) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             [("retry-after", "60")],
-            "Слишком много запросов подписки. Попробуйте позже.",
+            "Слишком много запросов. Попробуйте позже.",
         )
             .into_response();
     }
@@ -333,7 +337,8 @@ pub(super) async fn access_guard(
             .into_response();
     }
 
-    if (is_login && method == "POST" || is_subscribe) && !origin_matches_host(&req) {
+    if (is_login && method == "POST" || is_subscribe || is_story_ask) && !origin_matches_host(&req)
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
 
@@ -342,7 +347,10 @@ pub(super) async fn access_guard(
         if host != Some(srv.bind.as_str()) || (method == "POST" && !origin_matches_host(&req)) {
             return StatusCode::FORBIDDEN.into_response();
         }
-    } else if !is_login && !is_public_get && !(srv.public && (is_subscribe || is_unsub_post)) {
+    } else if !is_login
+        && !is_public_get
+        && !(srv.public && (is_subscribe || is_story_ask || is_unsub_post))
+    {
         let Some((_, ref role, is_bearer)) = auth_identity else {
             let wants_html = req
                 .headers()

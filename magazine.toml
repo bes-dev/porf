@@ -167,6 +167,16 @@ effort = "low"
 # base_url = "http://127.0.0.1:1234/v1"
 # model = "qwen4-35b-a3b"
 
+[domain]
+niche = "AI Engineering, Agent Harnesses, Multi-Agent Systems & AI Security"
+audience = "Инженеры, архитекторы агентных систем и исследователи, которые сами собирают и ломают ИИ-системы"
+out_of_scope = ["крипто-спекуляции", "общий хайп без бенчмарков и кода", "корпоративный PR без первоисточников"]
+tracked_entities = ["OpenAI", "Anthropic", "Google DeepMind", "vLLM", "llama.cpp", "MCP", "ACP", "Qwen", "DeepSeek"]
+primary_sources = ["GitHub Releases", "arXiv cs.AI/cs.MA/cs.SE", "Engineering Postmortems", "Vendor Changelogs", "Security Advisories"]
+signal_threshold = 6.5
+deep_threshold = 8.0
+breaking_threshold = 8.5
+
 [server]
 bind = "127.0.0.1:47853"
 # Задайте token и bind = "0.0.0.0:47853" (или ваш Tailscale IP), чтобы читать PORF с телефона/iPad:

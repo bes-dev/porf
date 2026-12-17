@@ -62,7 +62,8 @@ impl Default for ServerConfig {
     }
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, serde::Serialize)]
+#[serde(default)]
 pub struct AlertsConfig {
     #[serde(default)]
     pub webhook_url: String,
@@ -70,10 +71,55 @@ pub struct AlertsConfig {
     pub ntfy_url: String,
 }
 
+fn default_signal_threshold() -> f64 {
+    6.5
+}
+fn default_deep_threshold() -> f64 {
+    8.0
+}
+fn default_breaking_threshold() -> f64 {
+    8.5
+}
+
+/// Доменная хартия специализированного микро-СМИ (`[domain]` в `magazine.toml`).
+/// Определяет узкую нишу, границы отсечения шума и пороги маршрутизации для Seismograph и Millwright.
+#[derive(Clone, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct DomainCharter {
+    pub niche: String,
+    pub audience: String,
+    pub out_of_scope: Vec<String>,
+    pub tracked_entities: Vec<String>,
+    pub primary_sources: Vec<String>,
+    #[serde(default = "default_signal_threshold")]
+    pub signal_threshold: f64,
+    #[serde(default = "default_deep_threshold")]
+    pub deep_threshold: f64,
+    #[serde(default = "default_breaking_threshold")]
+    pub breaking_threshold: f64,
+}
+
+impl Default for DomainCharter {
+    fn default() -> Self {
+        Self {
+            niche: String::new(),
+            audience: String::new(),
+            out_of_scope: Vec::new(),
+            tracked_entities: Vec::new(),
+            primary_sources: Vec::new(),
+            signal_threshold: default_signal_threshold(),
+            deep_threshold: default_deep_threshold(),
+            breaking_threshold: default_breaking_threshold(),
+        }
+    }
+}
+
 #[derive(Clone, Deserialize)]
 pub(crate) struct Config {
     #[serde(default)]
     pub publication: profile::Publication,
+    #[serde(default)]
+    pub domain: DomainCharter,
     #[serde(default)]
     pub section_rules: std::collections::BTreeMap<String, profile::SectionRule>,
     #[serde(default)]

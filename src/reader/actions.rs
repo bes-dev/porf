@@ -98,6 +98,58 @@ pub(super) async fn update(Route(id): Route<String>, Form(a): Form<Action>) -> R
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct StoryQuestionForm {
+    question: String,
+}
+
+/// Публичный вопрос читателя по сюжету (`POST /a/{slug}/ask`):
+/// сохраняет вопрос в `notes` и отправляет webhook `article.question` внешнему агенту `reader-qa`.
+pub(super) async fn ask_story_question(
+    Route(slug): Route<String>,
+    Form(f): Form<StoryQuestionForm>,
+) -> Response {
+    let q = f.question.trim().to_owned();
+    if q.is_empty() || q.chars().count() > 600 {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Задайте вопрос длиной от 1 до 600 символов",
+        )
+            .into_response();
+    }
+    let res = tokio::task::spawn_blocking(move || -> Result<(String, i64, String)> {
+        let Some((_, _, art)) = find_article_by_slug(&slug)? else {
+            bail!("Сюжет не найден");
+        };
+        ensure!(art.is_public(), "Сюжет не найден");
+        let d = db()?;
+        d.execute(
+            "INSERT INTO notes(id,quote,note,answer) VALUES(?1,'',?2,'')",
+            params![art.id, q],
+        )?;
+        let note_id = d.last_insert_rowid();
+        Ok((art.id, note_id, q))
+    })
+    .await;
+    match res {
+        Ok(Ok((article_id, note_id, question))) => {
+            cms::fire_webhook_event(
+                "article.question",
+                json!({
+                    "article_id": article_id,
+                    "note_id": note_id,
+                    "question": question,
+                }),
+            );
+            "Вопрос принят и отправлен агенту по первоисточникам — ответ появится здесь после проверки."
+                .into_response()
+        }
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// Запрос сборки выпуска внешним оркестраторам (Millwright / агенты) через исходящий webhook `edition.requested`.
 pub(super) async fn build() -> Response {
     let section = profile::get().special_section.clone();

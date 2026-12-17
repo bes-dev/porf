@@ -193,7 +193,7 @@ pub(super) fn shell_meta(meta: PageMeta<'_>, body: String) -> Html<String> {
     let cv = css_ver();
     let jv = js_ver();
     Html(i18n::page(format!(
-        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta property="og:image" content="{og_img_esc}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{og_img_esc}">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav">{sub_form}{page_links}<a href="/pulse">Пульс</a><a href="/notebook">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/news-sitemap.xml">News Sitemap</a><a href="/opml.xml">OPML</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
+        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta property="og:image" content="{og_img_esc}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{og_img_esc}">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/pulse">Пульс</a><a href="/archive">Архив</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav">{sub_form}{page_links}<a href="/pulse">Пульс</a><a href="/notebook">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/news-sitemap.xml">News Sitemap</a><a href="/opml.xml">OPML</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
         title_esc = esc(meta.title),
         desc_esc = esc(&desc),
         og_type = esc(meta.og_type),
@@ -351,6 +351,26 @@ pub(super) fn prose(a: &Article) -> String {
             .unwrap();
         }
         match b.kind.as_str() {
+            "news" | "view" | "opposite" | "doubt" | "update" => {
+                let (label, cls) = match b.kind.as_str() {
+                    "news" => ("ЧТО ПРОИЗОШЛО · ФАКТЫ", "sf-news"),
+                    "view" => ("АНАЛИЗ РЕДАКЦИИ", "sf-view"),
+                    "opposite" => ("ДРУГОЙ РАКУРС · OPPOSITE SIDES", "sf-opposite"),
+                    "doubt" => ("ЗОНА СОМНЕНИЙ", "sf-doubt"),
+                    _ => ("ОБНОВЛЕНИЕ СЮЖЕТА", "sf-update"),
+                };
+                let stamp = if b.lang.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(r#" <time class="sf-time">{}</time>"#, esc(b.lang.trim()))
+                };
+                write!(
+                    s,
+                    r#"<section class="semaform-box {cls}"><div class="sf-head"><label>{label}</label>{stamp}</div><p>{}{refs_html}</p></section>"#,
+                    esc(&b.text)
+                )
+                .unwrap();
+            }
             "info" | "warning" | "tldr" => {
                 let label = match b.kind.as_str() {
                     "warning" => "WARNING",
@@ -441,13 +461,191 @@ pub(super) fn prose(a: &Article) -> String {
         let Some(src) = a.sources.iter().find(|x| x.id == e.source) else {
             continue;
         };
-        write!(s,r#"<details id="e{}-{}"><summary>{} · {}</summary><blockquote>{}</blockquote><a href="{}" target="_blank" rel="noreferrer">{} ↗</a></details>"#,a.id,j+1,j+1,esc(&e.claim),esc(&e.quote),esc(&src.url),esc(&src.title)).unwrap();
+        write!(
+            s,
+            r#"<details id="e{}-{}"><summary>{} · {}</summary><blockquote>{}</blockquote><a href="{}" target="_blank" rel="noreferrer">{} ↗</a></details>"#,
+            a.id,
+            j + 1,
+            j + 1,
+            esc(&e.claim),
+            esc(&e.quote),
+            esc(&src.url),
+            esc(&src.title)
+        )
+        .unwrap();
     }
     s
 }
-pub(super) fn heading(a: &Article) -> String {
+
+/// Liquid Content рендеринг сюжета (Particle × Semafor):
+/// 3 мгновенных уровня глубины (`⚡ 30 секунд` / `📐 Разбор` / `🔍 Источники`) + таймлайн Living Story + Opposite Sides.
+pub(super) fn render_liquid_article(a: &Article) -> String {
+    let bullets: Vec<String> = if !a.tldr.is_empty() {
+        a.tldr.clone()
+    } else if !a.evidence.is_empty() {
+        a.evidence.iter().take(4).map(|e| e.claim.clone()).collect()
+    } else {
+        a.story
+            .blocks
+            .iter()
+            .filter(|b| !b.text.trim().is_empty())
+            .take(3)
+            .map(|b| cut(b.text.trim(), 190))
+            .collect()
+    };
+
+    let mut brief_html = String::from(r#"<div class="liquid-pane" data-depth="brief" hidden>"#);
+    if !a.blindspot.trim().is_empty() {
+        let _ = write!(
+            brief_html,
+            r#"<div class="box warning"><label>BLINDSPOT · СЛЕПАЯ ЗОНА</label><p>{}</p></div>"#,
+            esc(&a.blindspot)
+        );
+    }
+    brief_html.push_str(
+        r#"<div class="box tldr"><label>⚡ ГЛАВНОЕ ЗА 30 СЕКУНД</label><ul class="tldr-list">"#,
+    );
+    for b in &bullets {
+        let _ = write!(brief_html, "<li>{}</li>", esc(b));
+    }
+    brief_html.push_str("</ul></div>");
+    if let Some(latest) = a.updates.first() {
+        let _ = write!(
+            brief_html,
+            r#"<div class="box info"><label>ПОСЛЕДНЕЕ ОБНОВЛЕНИЕ · {}</label><p><b>{}</b> — {}</p></div>"#,
+            esc(&latest.at),
+            esc(&latest.headline),
+            esc(&latest.body)
+        );
+    }
+    brief_html.push_str("</div>");
+
+    let mut full_html = String::from(r#"<div class="liquid-pane" data-depth="full">"#);
+    if !a.updates.is_empty() {
+        full_html.push_str(r#"<section class="story-timeline"><div class="st-head"><label>● ХРОНОЛОГИЯ ЖИВОГО СЮЖЕТА</label><span>"#);
+        let _ = write!(
+            full_html,
+            "{}</span></div>",
+            i18n::plural(a.updates.len(), ["обновление", "обновления", "обновлений"])
+        );
+        for u in &a.updates {
+            let link = if u.source_url.trim().is_empty() {
+                String::new()
+            } else {
+                format!(
+                    r#" <a href="{}" target="_blank" rel="noreferrer">Источник ↗</a>"#,
+                    esc(u.source_url.trim())
+                )
+            };
+            let _ = write!(
+                full_html,
+                r#"<div class="st-item"><time>{}</time><div><b>{}</b><p>{}{link}</p></div></div>"#,
+                esc(&u.at),
+                esc(&u.headline),
+                esc(&u.body)
+            );
+        }
+        full_html.push_str("</section>");
+    }
+    full_html.push_str(&prose(a));
+    if !a.perspectives.is_empty() {
+        full_html.push_str(r#"<section class="opposite-wrap"><h3>Другие ракурсы · Opposite Sides</h3><div class="opposite-grid">"#);
+        for p in &a.perspectives {
+            let src_link = if p.url.trim().is_empty() {
+                esc(&p.source)
+            } else {
+                format!(
+                    r#"<a href="{}" target="_blank" rel="noreferrer">{} ↗</a>"#,
+                    esc(p.url.trim()),
+                    esc(if p.source.trim().is_empty() {
+                        "Источник"
+                    } else {
+                        p.source.trim()
+                    })
+                )
+            };
+            let _ = write!(
+                full_html,
+                r#"<div class="opp-card"><label>{}</label><p>{}</p><small>{src_link}</small></div>"#,
+                esc(&p.side),
+                esc(&p.view)
+            );
+        }
+        full_html.push_str("</div></section>");
+    }
+    full_html.push_str("</div>");
+
+    let mut src_html = String::from(r#"<div class="liquid-pane" data-depth="sources" hidden>"#);
+    if !a.evidence.is_empty() {
+        src_html.push_str("<h3>Верифицированные цитаты (Evidence)</h3>");
+        for (j, e) in a.evidence.iter().enumerate() {
+            let src_link = a
+                .sources
+                .iter()
+                .find(|x| x.id == e.source)
+                .map(|src| {
+                    format!(
+                        r#"<a href="{}" target="_blank" rel="noreferrer">{} ↗</a>"#,
+                        esc(&src.url),
+                        esc(&src.title)
+                    )
+                })
+                .unwrap_or_else(|| esc(&e.source));
+            let _ = write!(
+                src_html,
+                r#"<div class="box"><label>ТЕЗИС #{}</label><p><b>{}</b></p><blockquote>{}</blockquote><small>{src_link}</small></div>"#,
+                j + 1,
+                esc(&e.claim),
+                esc(&e.quote)
+            );
+        }
+    }
+    if !a.sources.is_empty() {
+        src_html.push_str("<h3>Первоисточники</h3><ul class=\"src-list\">");
+        for src in &a.sources {
+            let _ = write!(
+                src_html,
+                r#"<li><a href="{}" target="_blank" rel="noreferrer">{} ↗</a> <small>{}</small></li>"#,
+                esc(&src.url),
+                esc(&src.title),
+                esc(&src.date)
+            );
+        }
+        src_html.push_str("</ul>");
+    }
+    src_html.push_str("</div>");
+
+    let src_cnt = a.sources.len().max(a.evidence.len());
     format!(
-        "<label>{} &nbsp; / &nbsp; {} мин &nbsp; / &nbsp; {}</label><h1>{}</h1><p class=lead>{}</p>",
+        r#"<div class="liquid-wrap" data-liquid>
+  <div class="liquid-bar" role="tablist" aria-label="Глубина чтения">
+    <button type="button" class="liq-btn" data-depth-btn="brief" aria-pressed="false">⚡ 30 секунд</button>
+    <button type="button" class="liq-btn" data-depth-btn="full" aria-pressed="true">📐 Разбор</button>
+    <button type="button" class="liq-btn" data-depth-btn="sources" aria-pressed="false">🔍 Источники ({src_cnt})</button>
+  </div>
+  {brief_html}{full_html}{src_html}
+</div>"#
+    )
+}
+
+pub(super) fn heading(a: &Article) -> String {
+    let fmt = a.effective_format();
+    let fmt_lbl = cms::format_label_ru(fmt);
+    let sig_badge = if a.significance > 0.0 {
+        format!(r#"<span class="sig-badge">M {:.1}</span>"#, a.significance)
+    } else {
+        String::new()
+    };
+    let upd_badge = if !a.updates.is_empty() {
+        format!(
+            r#"<span class="upd-badge">↻ {}</span>"#,
+            i18n::plural(a.updates.len(), ["обн.", "обн.", "обн."])
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<div class="story-kicker"><span class="fmt-pill fmt-{fmt}">{fmt_lbl}</span>{sig_badge}{upd_badge}<label>{} &nbsp; / &nbsp; {} мин &nbsp; / &nbsp; {}</label></div><h1>{}</h1><p class="lead">{}</p>"#,
         esc(&a.section),
         minutes(a),
         i18n::plural(a.sources.len(), ["источник", "источника", "источников"]),

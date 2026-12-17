@@ -346,7 +346,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
       <section class="cab-card" style="margin-top:16px">
         <div class="cab-card-head"><h3>Agent-Native шлюзы и доставка</h3></div>
         <dl class="sys-dl">
-          <dt>Publishing MCP</dt><dd><code>POST /mcp/publish</code> (27 инструментов, JSON-RPC 2.0) · <code>porf mcp-publish</code> (stdio)</dd>
+          <dt>Publishing MCP</dt><dd><code>POST /mcp/publish</code> (31 инструмент, JSON-RPC 2.0) · <code>porf mcp-publish</code> (stdio)</dd>
           <dt>Publisher ACP</dt><dd><code>porf acp</code> (Agent Client Protocol v1)</dd>
           <dt>REST &amp; OpenAPI</dt><dd><a href="/api/v1/openapi.json">/api/v1/openapi.json ↗</a> · <a href="/api/v1/context">/api/v1/context ↗</a></dd>
           <dt>AI-индексы</dt><dd><a href="/llms.txt">/llms.txt ↗</a> · <a href="/llms-full.txt">/llms-full.txt ↗</a> · <code>/a/{{slug}}.md</code></dd>

@@ -147,6 +147,18 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             "/api/v1/articles/{id}/blocks",
             post(agent_api::api_v1_patch_block),
         )
+        .route(
+            "/api/v1/articles/{id}/updates",
+            post(agent_api::api_v1_append_update),
+        )
+        .route(
+            "/api/v1/entities",
+            get(agent_api::api_v1_list_entities).post(agent_api::api_v1_upsert_entity),
+        )
+        .route(
+            "/api/v1/digests",
+            get(agent_api::api_v1_list_digests).post(agent_api::api_v1_build_digest),
+        )
         .route("/api/v1/lint", post(agent_api::api_v1_lint))
         .route(
             "/api/v1/webhooks",
@@ -202,6 +214,27 @@ pub async fn serve(scheduled: bool) -> Result<()> {
                     blocking_render(move || reading_by_slug(&slug, admin)).await
                 },
             ),
+        )
+        .route("/a/{slug}/ask", post(ask_story_question))
+        .route(
+            "/entities",
+            get(|| async { blocking_render(entities_index_page).await }),
+        )
+        .route(
+            "/entity/{slug}",
+            get(|Route(slug): Route<String>| async move {
+                blocking_render(move || entity_page(&slug)).await
+            }),
+        )
+        .route(
+            "/digests",
+            get(|| async { blocking_render(digests_index_page).await }),
+        )
+        .route(
+            "/digest/{slug}",
+            get(|Route(slug): Route<String>| async move {
+                blocking_render(move || digest_page(&slug)).await
+            }),
         )
         .route(
             "/preview/{id}/{sig}",

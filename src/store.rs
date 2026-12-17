@@ -63,26 +63,62 @@ pub(crate) struct Evidence {
     pub quote: String,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub(crate) struct Story {
     pub title: String,
     pub lead: String,
     pub blocks: Vec<Block>,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub(crate) struct Correction {
     pub at: String,
     pub note: String,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub(crate) struct Perspective {
+    pub side: String,
+    pub view: String,
+    pub source: String,
+    pub url: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub(crate) struct StoryUpdate {
+    pub at: String,
+    pub headline: String,
+    pub body: String,
+    pub source_url: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub(crate) struct Article {
     pub id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub slug: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub status: String,
+    /// Формат материала: `"signal"` (быстрый сигнал), `"story"` (живой сюжет), `"deep"` (глубокий разбор).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
+    /// Индекс структурной значимости `0.0..10.0` (NewsMinimalist / Seismograph Magnitude).
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub significance: f64,
+    /// Краткая выжимка (3–5 буллитов) для режима Liquid Content «⚡ 30 секунд».
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tldr: Vec<String>,
+    /// Противоположные ракурсы и позиции сторон (Particle Opposite Sides / Semafor).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub perspectives: Vec<Perspective>,
+    /// Хронологический таймлайн обновлений Живого Сюжета (новые сверху).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub updates: Vec<StoryUpdate>,
+    /// Индикатор «слепой зоны» освещения (Blindspot).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub blindspot: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub publish_at: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -102,7 +138,15 @@ pub(crate) struct Article {
     pub corrections: Vec<Correction>,
 }
 
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+
 impl Article {
+    pub fn effective_format(&self) -> &'static str {
+        crate::cms::normalize_format(&self.format, !self.updates.is_empty())
+    }
+
     pub fn effective_slug(&self) -> String {
         if !self.slug.trim().is_empty() {
             self.slug.clone()
@@ -358,12 +402,26 @@ fn sync_articles_table(tx: &Connection, num: i64, i: &Issue) -> Result<()> {
             a.slug.clone()
         };
         let status = crate::cms::normalize_status(&a.status);
+        let fmt = a.effective_format();
+        let updated_ts = if a.updated_at.trim().is_empty() {
+            chrono::NaiveDate::parse_from_str(&i.date, "%F")
+                .ok()
+                .and_then(|d| d.and_hms_opt(12, 0, 0))
+                .map(|dt| dt.and_utc().timestamp())
+                .unwrap_or_else(|| Local::now().timestamp())
+        } else {
+            chrono::NaiveDateTime::parse_from_str(a.updated_at.trim(), "%Y-%m-%d %H:%M")
+                .ok()
+                .map(|dt| dt.and_utc().timestamp())
+                .unwrap_or_else(|| Local::now().timestamp())
+        };
         let mut stored = a.clone();
         stored.slug = slug.clone();
         stored.status = status.to_owned();
+        stored.format = fmt.to_owned();
         tx.execute(
-            "INSERT INTO articles(id,issue_num,issue_day,pos,section,thread,title,lead,updated_at,doc,slug,status,publish_at,hero_media,seo_title,seo_description)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+            "INSERT INTO articles(id,issue_num,issue_day,pos,section,thread,title,lead,updated_at,doc,slug,status,publish_at,hero_media,seo_title,seo_description,format,significance,updated_ts)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
              ON CONFLICT(id) DO UPDATE SET
                issue_num=excluded.issue_num,
                issue_day=excluded.issue_day,
@@ -379,7 +437,10 @@ fn sync_articles_table(tx: &Connection, num: i64, i: &Issue) -> Result<()> {
                publish_at=excluded.publish_at,
                hero_media=excluded.hero_media,
                seo_title=excluded.seo_title,
-               seo_description=excluded.seo_description",
+               seo_description=excluded.seo_description,
+               format=excluded.format,
+               significance=excluded.significance,
+               updated_ts=excluded.updated_ts",
             params![
                 a.id,
                 num,
@@ -397,6 +458,9 @@ fn sync_articles_table(tx: &Connection, num: i64, i: &Issue) -> Result<()> {
                 a.hero_media,
                 a.seo_title,
                 a.seo_description,
+                fmt,
+                a.significance,
+                updated_ts,
             ],
         )?;
     }

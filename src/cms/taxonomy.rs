@@ -558,19 +558,6 @@ pub fn article_summary_by_id(id: &str) -> Result<Option<ArticleSummary>> {
     Ok(raw.and_then(|(s, st)| is_public_status(&st).then_some(s)))
 }
 
-pub fn pinned_articles(limit: usize) -> Result<Vec<ArticleSummary>> {
-    let d = db()?;
-    let mut st = d.prepare(
-        "SELECT id,slug,issue_num,date,section,author_slug,doc,series_slug,pinned
-         FROM articles WHERE pinned=1 AND status='published'
-         ORDER BY issue_num DESC, pos ASC LIMIT ?",
-    )?;
-    let rows = st
-        .query_map([limit as i64], row_to_summary)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
-}
-
 /// Подбирает до `limit` похожих опубликованных материалов: сначала по общим тегам,
 /// затем из той же серии и рубрики.
 pub fn related_articles(

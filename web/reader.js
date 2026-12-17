@@ -585,6 +585,32 @@ if($('#jn-rows')){
  setInterval(refreshPanels,10000);
 }
 
+// 7b. Liquid Content depth switcher & Story Q&A form
+for(const wrap of document.querySelectorAll('[data-liquid]')){
+ const btns=[...wrap.querySelectorAll('[data-depth-btn]')];
+ const panes=[...wrap.querySelectorAll('[data-depth]')];
+ btns.forEach(b=>b.onclick=()=>{
+  const d=b.dataset.depthBtn;
+  btns.forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  panes.forEach(p=>p.hidden=p.dataset.depth!==d);
+ });
+}
+const askForm=$('#story-ask-form');
+if(askForm){
+ askForm.onsubmit=async e=>{
+  e.preventDefault();
+  const btn=askForm.querySelector('button'), out=askForm.querySelector('output');
+  if(btn)btn.disabled=true;
+  if(out)out.textContent='Отправляем вопрос агенту…';
+  try{
+   const r=await fetch(askForm.action,{method:'POST',body:new URLSearchParams(new FormData(askForm))});
+   if(out)out.textContent=await r.text();
+   if(r.ok)askForm.reset();
+  }catch{if(out)out.textContent='Сервер недоступен'}
+  finally{if(btn)btn.disabled=false}
+ };
+}
+
 // 8. Язык интерфейса: подписи, которые скрипт вставляет на лету, переводятся тем же словарём,
 // что и страница на сервере (src/i18n.rs): целая подпись, шаблон с местами {1}, части через « · ».
 const rules=(L.patterns||[]).map(([k,v])=>[new RegExp('^'+k.replace(/[.*+?^$()|[\]\\]/g,'\\$&').replace(/\{\d#\}/g,'([\\d.,:/ \u00a0-]+)').replace(/\{\d\}/g,'(.+?)')+'$'),v]);

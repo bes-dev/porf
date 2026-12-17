@@ -322,6 +322,7 @@ mod tests {
                 sources: vec![],
                 updated_at: String::new(),
                 corrections: vec![],
+                ..Default::default()
             }],
             ideas: vec![],
         };

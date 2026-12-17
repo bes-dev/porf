@@ -58,7 +58,7 @@ pub(super) async fn api_v1_openapi() -> Response {
         "info": {
             "title": format!("{} · PorfCMS Agent Publishing API", profile::get().name),
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "Agent-Native Publishing API (mirroring the 27-tool Publishing MCP at POST /mcp/publish). Authenticate with Authorization: Bearer <scoped_token>."
+            "description": "Agent-Native Publishing API (mirroring the 31-tool Publishing MCP at POST /mcp/publish). Authenticate with Authorization: Bearer <scoped_token>."
         },
         "servers": [{ "url": base }],
         "components": {
@@ -71,9 +71,18 @@ pub(super) async fn api_v1_openapi() -> Response {
             "/llms.txt": { "get": { "summary": "AI-readable publication directory (Markdown)" } },
             "/llms-full.txt": { "get": { "summary": "AI-readable full text of recent published articles" } },
             "/a/{slug}.md": { "get": { "summary": "Pure Markdown article with YAML frontmatter and verbatim sources" } },
-            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (27 tools, RBAC enforced)" } },
+            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (31 tools, RBAC enforced)" } },
             "/api/seismograph/signal": { "post": { "summary": "Ingest cross-domain signal from Seismograph" } },
             "/api/v1/breaking": { "post": { "summary": "Update or clear breaking news banner (seismograph/editor/admin)" } },
+            "/api/v1/articles/{id}/updates": { "post": { "summary": "Append chronological update to a Living Story in place" } },
+            "/api/v1/entities": {
+                "get": { "summary": "List vertical domain entities with story counts" },
+                "post": { "summary": "Create or update a domain entity (/entity/{slug})" }
+            },
+            "/api/v1/digests": {
+                "get": { "summary": "List assembled daily/weekly digests" },
+                "post": { "summary": "Assemble a zero-LLM daily/weekly digest from published Living Stories" }
+            },
             "/api/v1/context": { "get": { "summary": "Full editorial onboarding context (voice, rules, lessons, tags, recent titles)" } },
             "/api/v1/search": { "get": { "summary": "FTS5 BM25 archive search (?q=...&limit=15)" } },
             "/api/v1/analytics": { "get": { "summary": "Privacy-first readership analytics (?days=7)" } },
@@ -309,6 +318,124 @@ pub(super) async fn api_v1_set_breaking(axum::Json(b): axum::Json<V1BreakingBody
         .await
     {
         Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1StoryUpdateBody {
+    headline: String,
+    body: String,
+    source_url: String,
+    significance: Option<f64>,
+    tldr: Option<Vec<String>>,
+    expected_version: Option<i64>,
+}
+
+pub(super) async fn api_v1_append_update(
+    Route(id): Route<String>,
+    axum::Json(b): axum::Json<V1StoryUpdateBody>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        cms::append_story_update(
+            &id,
+            &b.headline,
+            &b.body,
+            &b.source_url,
+            b.significance,
+            b.tldr,
+            b.expected_version,
+        )
+    })
+    .await
+    {
+        Ok(Ok(res)) => axum::Json(res).into_response(),
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            let code = if msg.contains("Конфликт версий") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, msg).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn api_v1_list_entities() -> Response {
+    match tokio::task::spawn_blocking(|| cms::list_entities(100)).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1EntityBody {
+    slug: String,
+    name: String,
+    kind: String,
+    summary: String,
+}
+
+pub(super) async fn api_v1_upsert_entity(axum::Json(b): axum::Json<V1EntityBody>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        cms::upsert_entity(&b.slug, &b.name, &b.kind, &b.summary)
+    })
+    .await
+    {
+        Ok(Ok(v)) => (StatusCode::CREATED, axum::Json(v)).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn api_v1_list_digests() -> Response {
+    match tokio::task::spawn_blocking(|| cms::list_digests(30)).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1DigestBody {
+    kind: String,
+    hours: Option<i64>,
+    min_significance: Option<f64>,
+    title: String,
+    intro: String,
+}
+
+pub(super) async fn api_v1_build_digest(
+    headers: axum::http::HeaderMap,
+    axum::Json(b): axum::Json<V1DigestBody>,
+) -> Response {
+    let role = caller_role(&headers);
+    if !cms::role_can_publish(&role) {
+        return (
+            StatusCode::FORBIDDEN,
+            format!("Роль '{role}' не может публиковать дайджесты"),
+        )
+            .into_response();
+    }
+    let base = public_base();
+    match tokio::task::spawn_blocking(move || {
+        cms::build_digest(
+            if b.kind.is_empty() { "daily" } else { &b.kind },
+            b.hours.unwrap_or(24),
+            b.min_significance.unwrap_or(0.0),
+            &b.title,
+            &b.intro,
+            &base,
+        )
+    })
+    .await
+    {
+        Ok(Ok(v)) => (StatusCode::CREATED, axum::Json(v)).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }

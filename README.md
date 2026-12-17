@@ -18,14 +18,24 @@
 
 [Эксплуатация и серверный деплой (Docker / Caddy / systemd)](deploy/DEPLOY.md) · [Хостинг и бэкапы](docs/hosting.md) · [Пульс и сигналы](docs/pulse.md) · [Голос редакции](docs/porfiry.md) · [Эталоны стиля](docs/xakep_examples.md)
 
-## Возможности PorfCMS v0.2.0
+## Возможности PorfCMS v0.3.0 (Vertical Living Intelligence Micro-Media Engine)
 
-### 1. Agent-Native Publishing Layer
-- **27-инструментный Publishing MCP** (`porf mcp-publish` по stdio и `POST /mcp/publish` по JSON-RPC 2.0): контекст редакции (`porf_editorial_context` со стайлгайдом, правилами рубрик, уроками стиля и сюжетными линиями), идемпотентное создание черновиков (`idempotency_key`), оптимистичные блокировки (`expected_version` → `409 Conflict`), хирургическая правка блоков (`replace|insert|append|delete`), Quality Gate анти-слоп линтер как сервис (`porf_lint_draft`), таксономия (теги/серии/авторы), витрина главной и плашка срочных новостей, медиатека, статические страницы, редиректы, ответы на заметки читателей (`porf_list_notes` / `porf_reply_note`), кросспостинг (`porf_crosspost`), аналитика и управление вебхуками.
+PorfCMS спроектирована для **узкоспециализированных микро-СМИ** (AI Engineering, Biotech, FinTech, Cyber, Geopolitics), объединяя лучшие продуктовые практики **Particle News** (Живые сюжеты, Liquid Content, Entity Pages), **RuntimeWire** (24/7 первоисточники и 2–3% фильтр значимости) и **Semafor** (модульный формат Semaform и быстрые сигналы).
+
+### 1. Формат «Живое вертикальное микро-СМИ»
+- **Доменная хартия (`[domain]` в `magazine.toml`)**: задаёт узкую нишу, целевую аудиторию практиков, жёсткий `out_of_scope`, приоритетные первоисточники, ключевые сущности и пороги значимости (`signal_threshold`, `deep_threshold`, `breaking_threshold`). Автоматически отдаётся всем агентам через `porf_editorial_context`.
+- **Живые сюжеты (`Living Stories`) + 3 формата (`signal` | `story` | `deep`)**: витрина `/` больше не привязана к «воскресным номерам». Сюжеты обновляются на месте хронологическими апдейтами (`porf_append_story_update` / `POST /api/v1/articles/{id}/updates`) с ревизиями и вебхуком `story.updated`.
+- **Liquid Content + Semaform**: на каждой странице материала — мгновенный переключатель глубины **`⚡ 30 секунд` / `📐 Разбор` / `🔍 Источники`**, типизированные Semaform-блоки (`news`, `view`, `opposite`, `doubt`, `update`), карточки противоположных ракурсов (`perspectives` / Opposite Sides) и индекс значимости `M 0.0–10.0`.
+- **Страницы сущностей (`/entities`, `/entity/{slug}`)**: автоматический граф компаний, моделей, протоколов, репо и регуляторов (`porf_upsert_entity`, `porf_link_entities`) со связанными сюжетами и свежими сигналами Пульса.
+- **Авто-дайджесты (`/digests`, `/digest/{slug}`)**: сборка утреннего брифинга или среза недели из *уже опубликованных* Живых Сюжетов и Сигналов (`porf_build_digest` / `POST /api/v1/digests`) без лишних LLM-запросов.
+- **Интерактивный Q&A по сюжету (`POST /a/{slug}/ask`)**: читатель задаёт вопрос по первоисточникам → PorfCMS шлёт HMAC-webhook `article.question` внешнему агенту `reader-qa` → проверенный ответ сохраняется под сюжетом.
+
+### 2. Agent-Native Publishing Layer
+- **31-инструментный Publishing MCP** (`porf mcp-publish` по stdio и `POST /mcp/publish` по JSON-RPC 2.0): контекст редакции + `[domain]`, идемпотентное создание черновиков (`idempotency_key`), оптимистичные блокировки (`expected_version` → `409 Conflict`), хирургическая правка блоков (`replace|insert|append|delete`), обновление Живых Сюжетов (`porf_append_story_update`), сущности (`porf_upsert_entity`, `porf_link_entities`), авто-дайджесты (`porf_build_digest`), Quality Gate анти-слоп линтер (`porf_lint_draft`), таксономия, витрина, медиатека, страницы, редиректы, Q&A (`porf_list_notes` / `porf_reply_note`), кросспостинг, аналитика и вебхуки.
 - **Publisher ACP v1** (`porf acp`) — стандартный Agent Client Protocol v1 over stdio поверх Publishing MCP.
-- **Зеркальный REST JSON API (`/api/v1/*`) + OpenAPI 3.1** (`/api/v1/openapi.json`): `/api/v1/context`, `/api/v1/search`, `/api/v1/analytics`, `/api/v1/articles`, `/api/v1/articles/{id}`, `/api/v1/articles/{id}/blocks`, `/api/v1/lint`, `/api/v1/breaking`, `/api/v1/webhooks`.
-- **AI-Readable Web Surface**: `/llms.txt`, `/llms-full.txt`, чистый Markdown с YAML frontmatter и первоисточниками по `/a/{slug}.md` (и content negotiation `Accept: text/markdown`).
-- **Исходящие HMAC-SHA256 Webhooks (`/desk/webhooks`)**: подписанные заголовком `X-Porf-Signature: sha256=...` и `X-Porf-Event` события `article.created`, `article.updated`, `article.status_changed`, `article.published`, `article.commented`, `signal.received`, `signal.liked`, `investigation.requested`, `edition.requested`.
+- **Зеркальный REST JSON API (`/api/v1/*`) + OpenAPI 3.1** (`/api/v1/openapi.json`): `/api/v1/context`, `/api/v1/search`, `/api/v1/analytics`, `/api/v1/articles`, `/api/v1/articles/{id}`, `/api/v1/articles/{id}/blocks`, `/api/v1/articles/{id}/updates`, `/api/v1/entities`, `/api/v1/digests`, `/api/v1/lint`, `/api/v1/breaking`, `/api/v1/webhooks`.
+- **AI-Readable Web Surface**: `/llms.txt`, `/llms-full.txt`, чистый Markdown с YAML frontmatter (включая `format`, `significance`, `tldr`, `updates`, `perspectives`, `entities`) по `/a/{slug}.md` и `Accept: text/markdown`.
+- **Исходящие HMAC-SHA256 Webhooks (`/desk/webhooks`)**: подписанные заголовком `X-Porf-Signature: sha256=...` события `article.*`, `story.updated`, `article.question`, `digest.built`, `signal.received`, `signal.liked`, `investigation.requested`, `edition.requested`.
 
 ### 2. Multi-Producer RBAC и аудит (`/desk/access`)
 Каждый человек, агент или внешний сервис получает собственный scoped Bearer-токен (в БД хранится только SHA-256) с жёсткой изоляцией прав:

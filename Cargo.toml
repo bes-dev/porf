@@ -1,10 +1,10 @@
 [package]
 name = "porf"
 default-run = "porf"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "PorfCMS — Pure Agent-Native Publishing Platform & Headless AI-CMS in Rust"
+description = "PorfCMS — Vertical Living Intelligence Micro-Media Engine & Agent-Native CMS in Rust"
 
 [dependencies]
 anyhow = "1"

@@ -54,6 +54,20 @@ pub struct CreateArticleInput {
     pub lead: String,
     pub blocks: Vec<Block>,
     pub status: String,
+    /// `"signal"` | `"story"` | `"deep"` (default `"deep"`, or `"story"` if `updates` non-empty).
+    pub format: String,
+    /// Индекс значимости 0.0..10.0.
+    pub significance: f64,
+    /// Выжимка для режима «⚡ 30 секунд».
+    pub tldr: Vec<String>,
+    /// Противоположные ракурсы (Opposite Sides).
+    pub perspectives: Vec<Perspective>,
+    /// Хронология обновлений Живого Сюжета.
+    pub updates: Vec<StoryUpdate>,
+    /// Индикатор слепой зоны (Blindspot).
+    pub blindspot: String,
+    /// Сущности домена для автоматической привязки к `/entity/{slug}`.
+    pub entities: Vec<String>,
     pub slug: String,
     pub publish_at: String,
     pub hero_media: String,
@@ -165,10 +179,17 @@ pub fn create_article_idempotent(input: CreateArticleInput) -> Result<ArticleMut
     } else {
         input.sources
     };
+    let fmt = normalize_format(&input.format, !input.updates.is_empty());
     let article = Article {
         id: id.clone(),
         slug: slug.clone(),
         status: status.to_owned(),
+        format: fmt.to_owned(),
+        significance: input.significance.clamp(0.0, 10.0),
+        tldr: input.tldr,
+        perspectives: input.perspectives,
+        updates: input.updates,
+        blindspot: input.blindspot.trim().to_owned(),
         publish_at: input.publish_at.trim().to_owned(),
         hero_media: input.hero_media.trim().to_owned(),
         seo_title: input.seo_title.trim().to_owned(),
@@ -225,6 +246,9 @@ pub fn create_article_idempotent(input: CreateArticleInput) -> Result<ArticleMut
             &input.tags_csv,
         );
     }
+    if !input.entities.is_empty() {
+        let _ = link_article_entities(&id, &input.entities);
+    }
     record_audit("agent", "api_agent", "article.created", &id, status);
     let res = ArticleMutationResult {
         created: true,
@@ -252,6 +276,10 @@ pub fn create_article_idempotent(input: CreateArticleInput) -> Result<ArticleMut
     Ok(res)
 }
 
+pub(super) fn save_issue_for_cms(num: i64, old: Option<&str>, issue: &Issue) -> Result<i64> {
+    save_issue_relaxed(num, old, issue)
+}
+
 /// Внутренняя запись выпуска, разрешающая агентам сохранять `draft`/`review` статьи до финального аудита цитат.
 fn save_issue_relaxed(num: i64, old: Option<&str>, issue: &Issue) -> Result<i64> {
     let mut d = db()?;
@@ -272,6 +300,7 @@ fn save_issue_relaxed(num: i64, old: Option<&str>, issue: &Issue) -> Result<i64>
         )?;
         tx.last_insert_rowid()
     };
+    let now_ts = Local::now().timestamp();
     for (pos, a) in issue.articles.iter().enumerate() {
         let slug = if a.slug.trim().is_empty() {
             unique_article_slug(&tx, &a.id, &a.story.title)
@@ -279,19 +308,22 @@ fn save_issue_relaxed(num: i64, old: Option<&str>, issue: &Issue) -> Result<i64>
             a.slug.clone()
         };
         let status = normalize_status(&a.status);
+        let fmt = a.effective_format();
         let mut stored = a.clone();
         stored.slug = slug.clone();
         stored.status = status.to_owned();
+        stored.format = fmt.to_owned();
         tx.execute(
-            "INSERT INTO articles(id,issue_num,issue_day,pos,section,thread,title,lead,updated_at,doc,slug,status,publish_at,hero_media,seo_title,seo_description)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+            "INSERT INTO articles(id,issue_num,issue_day,pos,section,thread,title,lead,updated_at,doc,slug,status,publish_at,hero_media,seo_title,seo_description,format,significance,updated_ts)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
              ON CONFLICT(id) DO UPDATE SET
                issue_num=excluded.issue_num, issue_day=excluded.issue_day, pos=excluded.pos,
                section=excluded.section, thread=excluded.thread, title=excluded.title,
                lead=excluded.lead, updated_at=excluded.updated_at, doc=excluded.doc,
                slug=excluded.slug, status=excluded.status, publish_at=excluded.publish_at,
                hero_media=excluded.hero_media, seo_title=excluded.seo_title,
-               seo_description=excluded.seo_description",
+               seo_description=excluded.seo_description, format=excluded.format,
+               significance=excluded.significance, updated_ts=excluded.updated_ts",
             params![
                 a.id,
                 target_num,
@@ -309,6 +341,9 @@ fn save_issue_relaxed(num: i64, old: Option<&str>, issue: &Issue) -> Result<i64>
                 a.hero_media,
                 a.seo_title,
                 a.seo_description,
+                fmt,
+                a.significance,
+                now_ts,
             ],
         )?;
         tx.execute("DELETE FROM search WHERE id=?", [&a.id])?;
@@ -341,6 +376,12 @@ pub struct UpdateArticlePatch {
     pub section: Option<String>,
     pub slug: Option<String>,
     pub status: Option<String>,
+    pub format: Option<String>,
+    pub significance: Option<f64>,
+    pub tldr: Option<Vec<String>>,
+    pub perspectives: Option<Vec<Perspective>>,
+    pub blindspot: Option<String>,
+    pub entities: Option<Vec<String>>,
     pub publish_at: Option<String>,
     pub hero_media: Option<String>,
     pub seo_title: Option<String>,
@@ -388,6 +429,21 @@ pub fn update_article_versioned(
             new_status = normalize_status(&st).to_owned();
             a.status = new_status.clone();
         }
+        if let Some(fmt) = patch.format {
+            a.format = normalize_format(&fmt, !a.updates.is_empty()).to_owned();
+        }
+        if let Some(sig) = patch.significance {
+            a.significance = sig.clamp(0.0, 10.0);
+        }
+        if let Some(tldr) = patch.tldr {
+            a.tldr = tldr;
+        }
+        if let Some(persp) = patch.perspectives {
+            a.perspectives = persp;
+        }
+        if let Some(bs) = patch.blindspot {
+            a.blindspot = bs.trim().to_owned();
+        }
         if let Some(pa) = patch.publish_at {
             a.publish_at = pa.trim().to_owned();
         }
@@ -412,6 +468,9 @@ pub fn update_article_versioned(
         "UPDATE articles SET version=?1 WHERE id=?2",
         params![next_ver, article_id],
     );
+    if let Some(ents) = patch.entities {
+        let _ = link_article_entities(article_id, &ents);
+    }
     if !old_slug.is_empty() && old_slug != new_slug {
         let _ = add_redirect(
             &format!("/a/{old_slug}"),
@@ -661,6 +720,9 @@ pub fn editorial_context_json() -> Result<serde_json::Value> {
             "lang": p.lang,
             "policy": p.policy,
         },
+        "domain": c.domain,
+        "formats": VALID_FORMATS,
+        "semaform_block_kinds": ["news", "view", "opposite", "doubt", "update", "prose", "info", "warning", "tldr", "code", "table", "chart", "image"],
         "voice": c.voice,
         "style_guide": voice::style_guide_text(),
         "interests": c.interests,
@@ -669,10 +731,12 @@ pub fn editorial_context_json() -> Result<serde_json::Value> {
         "editorial_lessons": lessons,
         "storylines": storylines,
         "frontpage": get_frontpage_config()?,
+        "entities": list_entities(50)?,
         "tags": list_tags_with_counts()?,
         "series": list_series()?,
         "authors": list_authors()?,
         "recent_articles": recent_titles,
+        "recent_digests": list_digests(5)?,
     }))
 }
 
@@ -781,10 +845,17 @@ pub fn render_article_markdown(base_url: &str, date: &str, a: &Article) -> Strin
         profile::get().persona
     };
     let tags: Vec<&str> = tax.tags.iter().map(|t| t.name.as_str()).collect();
+    let ents: Vec<String> = get_article_entities(&a.id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
     let mut md = format!(
-        "---\ntitle: \"{}\"\nslug: \"{}\"\nsection: \"{}\"\ndate: \"{}\"\nauthor: \"{}\"\nversion: {}\ncanonical_url: \"{base_url}{}\"\ntags: [{}]\n---\n\n# {}\n\n> {}\n\n",
+        "---\ntitle: \"{}\"\nslug: \"{}\"\nformat: \"{}\"\nsignificance: {:.1}\nsection: \"{}\"\ndate: \"{}\"\nauthor: \"{}\"\nversion: {}\ncanonical_url: \"{base_url}{}\"\ntags: [{}]\nentities: [{}]\n---\n\n# {}\n\n> {}\n\n",
         a.story.title.replace('"', "'"),
         a.effective_slug(),
+        a.effective_format(),
+        a.significance,
         a.section.replace('"', "'"),
         date,
         author.replace('"', "'"),
@@ -794,14 +865,46 @@ pub fn render_article_markdown(base_url: &str, date: &str, a: &Article) -> Strin
             .map(|t| format!("\"{}\"", t.replace('"', "'")))
             .collect::<Vec<_>>()
             .join(", "),
+        ents.iter()
+            .map(|e| format!("\"{}\"", e.replace('"', "'")))
+            .collect::<Vec<_>>()
+            .join(", "),
         a.story.title,
         a.story.lead,
     );
+    if !a.tldr.is_empty() {
+        md.push_str("## TL;DR (30 seconds)\n\n");
+        for bullet in &a.tldr {
+            let _ = writeln!(md, "- {bullet}");
+        }
+        md.push('\n');
+    }
+    if !a.updates.is_empty() {
+        md.push_str("## Living Story Updates\n\n");
+        for u in &a.updates {
+            let _ = writeln!(
+                md,
+                "- **{}** — **{}**: {} {}",
+                u.at, u.headline, u.body, u.source_url
+            );
+        }
+        md.push('\n');
+    }
     for b in &a.story.blocks {
         if !b.heading.trim().is_empty() {
             let _ = write!(md, "## {}\n\n", b.heading.trim());
         }
         match b.kind.as_str() {
+            "news" | "view" | "opposite" | "doubt" | "update" => {
+                let lbl = match b.kind.as_str() {
+                    "news" => "THE NEWS",
+                    "view" => "OUR VIEW",
+                    "opposite" => "OPPOSITE SIDES",
+                    "doubt" => "ROOM FOR DISAGREEMENT",
+                    _ => "UPDATE",
+                };
+                let _ = write!(md, "### {lbl}\n\n{}\n\n", b.text);
+            }
             "code" => {
                 let _ = write!(md, "```{}\n{}\n```\n\n", b.lang, b.text);
             }
@@ -815,6 +918,13 @@ pub fn render_article_markdown(base_url: &str, date: &str, a: &Article) -> Strin
                 let _ = write!(md, "{}\n\n", b.text);
             }
         }
+    }
+    if !a.perspectives.is_empty() {
+        md.push_str("## Opposite Sides\n\n");
+        for p in &a.perspectives {
+            let _ = writeln!(md, "- **{}**: {} ({})", p.side, p.view, p.url);
+        }
+        md.push('\n');
     }
     if !a.sources.is_empty() {
         md.push_str("## Sources\n\n");

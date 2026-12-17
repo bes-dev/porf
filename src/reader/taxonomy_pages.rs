@@ -187,3 +187,151 @@ pub(super) fn author_page(slug: &str) -> Result<Html<String>> {
         s,
     ))
 }
+
+// =============================== ENTITY PAGES (Particle-style) ===============================
+
+pub(super) fn entities_index_page() -> Result<Html<String>> {
+    let entities = cms::list_entities(120)?;
+    let c = config().ok();
+    let niche = c
+        .as_ref()
+        .map(|cfg| cfg.domain.niche.trim().to_owned())
+        .unwrap_or_default();
+    let sub = if niche.is_empty() {
+        "Ключевые компании, модели, протоколы и технологии издания".to_owned()
+    } else {
+        format!("Граф ключевых сущностей ниши: {niche}")
+    };
+    let mut s = format!(
+        r#"<div class="line"><a class="back" href="/">← Лента сюжетов</a></div><h1>Сущности домена</h1><p class="lead">{}</p>"#,
+        esc(&sub)
+    );
+    if entities.is_empty() {
+        s.push_str(r#"<p>Сущности появляются автоматически по мере публикации Живых Сюжетов и сигналов (через MCP <code>porf_upsert_entity</code> / <code>porf_link_entities</code>).</p>"#);
+    } else {
+        s.push_str(r#"<div class="sec-row">"#);
+        for e in &entities {
+            let _ = write!(
+                s,
+                r#"<a class="sec-card" href="/entity/{}"><label>◆ {} · {}</label><h3>{}</h3><p>{}</p></a>"#,
+                esc(&e.slug),
+                esc(&e.kind),
+                i18n::plural(e.count, ["сюжет", "сюжета", "сюжетов"]),
+                esc(&e.name),
+                esc(&cut(&e.summary, 120))
+            );
+        }
+        s.push_str("</div>");
+    }
+    Ok(shell("Сущности домена", s))
+}
+
+pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
+    let ent = cms::get_entity(slug)?.with_context(|| format!("Сущность '{slug}' не найдена"))?;
+    let items = cms::articles_by_entity(&ent.slug, 50)?;
+    let now = pulse::now();
+    let name_low = ent.name.to_lowercase();
+    let wire_hits: Vec<_> = pulse::items(now - 30 * 86400, now + 60)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|w| {
+            w.title.to_lowercase().contains(&name_low) || w.text.to_lowercase().contains(&name_low)
+        })
+        .take(10)
+        .collect();
+    let mut wire_html = String::new();
+    if !wire_hits.is_empty() {
+        wire_html.push_str(r#"<h2>Свежие сигналы в Пульсе</h2>"#);
+        for w in &wire_hits {
+            let _ = write!(
+                wire_html,
+                r#"<a class="row" href="{}" target="_blank" rel="noreferrer"><time>{}</time><div><span>{}</span><h3>{}</h3></div><small>Сигнал ↗</small></a>"#,
+                esc(&w.url),
+                esc(&pulse::datetime(w.at)),
+                esc(&w.source),
+                esc(&w.title)
+            );
+        }
+    }
+    let summary_html = if ent.summary.trim().is_empty() {
+        String::new()
+    } else {
+        format!("<p style=\"margin:6px 0 0\">{}</p>", esc(&ent.summary))
+    };
+    let s = format!(
+        r#"<div class="line"><a class="back" href="/entities">← Все сущности</a></div><div class="box"><label>◆ СУЩНОСТЬ · {}</label><h1 style="margin:4px 0 4px">{}</h1>{summary_html}</div><h2>Связанные живые сюжеты и разборы ({})</h2>{}{wire_html}"#,
+        esc(&ent.kind),
+        esc(&ent.name),
+        items.len(),
+        render_summary_list(&items)
+    );
+    Ok(shell_meta(
+        PageMeta {
+            title: &ent.name,
+            description: if ent.summary.is_empty() {
+                &ent.name
+            } else {
+                &ent.summary
+            },
+            url_path: &format!("/entity/{}", ent.slug),
+            og_type: "website",
+            json_ld: None,
+        },
+        s,
+    ))
+}
+
+// =============================== DIGESTS (Zero-LLM Packaging) ===============================
+
+pub(super) fn digests_index_page() -> Result<Html<String>> {
+    let digests = cms::list_digests(40)?;
+    let mut s = String::from(
+        r#"<div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/archive">Архив выпусков</a></div><h1>Дайджесты и брифинги</h1><p class="lead">Короткие утренние и недельные сводки лучших живых сюжетов и сигналов — без шума.</p>"#,
+    );
+    if digests.is_empty() {
+        s.push_str(r#"<p>Дайджестов пока нет — агенты или редактор могут собрать брифинг в 1 клик через <code>porf_build_digest</code> или <code>POST /api/v1/digests</code>.</p>"#);
+    } else {
+        for dig in &digests {
+            let kind_lbl = if dig.kind == "weekly" {
+                "Срез недели"
+            } else {
+                "Утренний брифинг"
+            };
+            let _ = write!(
+                s,
+                r#"<a class="row" href="/digest/{}"><time>{}</time><div><span>{kind_lbl} · {}</span><h3>{}</h3><p>{}</p></div><small>Читать ↗</small></a>"#,
+                esc(&dig.slug),
+                esc(&pulse::datetime(dig.created_at)),
+                i18n::plural(dig.article_ids.len(), ["сюжет", "сюжета", "сюжетов"]),
+                esc(&dig.title),
+                esc(&cut(&dig.intro, 150))
+            );
+        }
+    }
+    Ok(shell("Дайджесты", s))
+}
+
+pub(super) fn digest_page(slug: &str) -> Result<Html<String>> {
+    let dig = cms::get_digest(slug)?.with_context(|| format!("Дайджест '{slug}' не найден"))?;
+    let kind_lbl = if dig.kind == "weekly" {
+        "СРЕЗ НЕДЕЛИ"
+    } else {
+        "УТРЕННИЙ БРИФИНГ"
+    };
+    let s = format!(
+        r#"<div class="line"><a class="back" href="/digests">← Все дайджесты</a></div><article><label>{kind_lbl} · {}</label><h1>{}</h1>{}</article>"#,
+        esc(&pulse::datetime(dig.created_at)),
+        esc(&dig.title),
+        dig.html
+    );
+    Ok(shell_meta(
+        PageMeta {
+            title: &dig.title,
+            description: &dig.intro,
+            url_path: &format!("/digest/{}", dig.slug),
+            og_type: "article",
+            json_ld: None,
+        },
+        s,
+    ))
+}

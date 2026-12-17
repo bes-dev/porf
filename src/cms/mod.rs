@@ -3,6 +3,7 @@
 mod access;
 mod agent;
 mod lifecycle;
+mod living;
 mod media;
 mod pages;
 mod taxonomy;
@@ -10,6 +11,7 @@ mod taxonomy;
 pub use access::*;
 pub use agent::*;
 pub use lifecycle::*;
+pub use living::*;
 pub use media::*;
 pub use pages::*;
 pub use taxonomy::*;
@@ -186,6 +188,7 @@ pub fn ensure_schema(d: &Connection) -> Result<()> {
     backfill_slugs(d)?;
     taxonomy::ensure_ext_schema(d)?;
     agent::ensure_agent_schema(d)?;
+    living::ensure_living_schema(d)?;
     Ok(())
 }
 

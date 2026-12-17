@@ -1,11 +1,73 @@
-//! Headless AI-CMS Publishing MCP (`porf mcp-publish` + `POST /mcp/publish`, 14 инструментов).
+//! Headless Agent-Native Publishing MCP (`porf mcp-publish` + `POST /mcp/publish`, 31 инструмент).
 
 use anyhow::Result;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+fn living_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "porf_append_story_update",
+            "description": "Дописать хронологический апдейт внутрь существующего Живого Сюжета (Living Story) на месте без создания дубля, с ревизией и webhook story.updated.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["article_id", "headline", "body"],
+                "properties": {
+                    "article_id": { "type": "string" },
+                    "headline": { "type": "string" },
+                    "body": { "type": "string" },
+                    "source_url": { "type": "string" },
+                    "significance": { "type": "number" },
+                    "tldr": { "type": "array", "items": { "type": "string" } },
+                    "expected_version": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_upsert_entity",
+            "description": "Создать или обновить страницу сущности домена (/entity/{slug}): компания, модель, протокол, репо, персона, регулятор.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "slug": { "type": "string" },
+                    "name": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["company", "model", "protocol", "repo", "person", "regulation", "concept"] },
+                    "summary": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_link_entities",
+            "description": "Привязать список сущностей домена к живому сюжету или сигналу (несуществующие сущности создаются автоматически).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["article_id", "entities"],
+                "properties": {
+                    "article_id": { "type": "string" },
+                    "entities": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_build_digest",
+            "description": "Собрать утренний (daily) или недельный (weekly) авто-дайджест из уже опубликованных Живых Сюжетов и Сигналов без лишней генерации LLM.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["daily", "weekly"] },
+                    "hours": { "type": "integer" },
+                    "min_significance": { "type": "number" },
+                    "title": { "type": "string" },
+                    "intro": { "type": "string" }
+                }
+            }
+        }),
+    ]
+}
+
 pub fn publish_tool_definitions() -> Value {
-    json!([
+    let mut base = json!([
         {
             "name": "porf_list_issues",
             "description": "Список выпусков издания и их статей (номер, дата, заголовок, рубрики).",
@@ -342,7 +404,11 @@ pub fn publish_tool_definitions() -> Value {
                 }
             }
         }
-    ])
+    ]);
+    if let Some(arr) = base.as_array_mut() {
+        arr.extend(living_tool_definitions());
+    }
+    base
 }
 
 fn check_mcp_rbac(role: &str, name: &str, args: &Value) -> Result<()> {
@@ -355,6 +421,7 @@ fn check_mcp_rbac(role: &str, name: &str, args: &Value) -> Result<()> {
             | "porf_set_frontpage"
             | "porf_add_redirect"
             | "porf_crosspost"
+            | "porf_build_digest"
             | "porf_upsert_page" => {
                 anyhow::bail!(
                     "Роль 'draft_agent' не имеет прав на инструмент '{name}' (требуется editor/admin)"
@@ -734,6 +801,80 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
             let answer = args["answer"].as_str().unwrap_or_default();
             let updated = crate::cms::reply_article_note(note_id, answer)?;
             Ok(json!({ "updated": updated, "note_id": note_id }))
+        }
+        "porf_append_story_update" => {
+            let aid = args["article_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите article_id"))?;
+            let tldr: Option<Vec<String>> = args["tldr"].as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            });
+            let res = crate::cms::append_story_update(
+                aid,
+                args["headline"].as_str().unwrap_or_default(),
+                args["body"].as_str().unwrap_or_default(),
+                args["source_url"].as_str().unwrap_or_default(),
+                args["significance"].as_f64(),
+                tldr,
+                args["expected_version"].as_i64(),
+            )?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "porf_upsert_entity" => {
+            let ent = crate::cms::upsert_entity(
+                args["slug"].as_str().unwrap_or_default(),
+                args["name"].as_str().unwrap_or_default(),
+                args["kind"].as_str().unwrap_or("concept"),
+                args["summary"].as_str().unwrap_or_default(),
+            )?;
+            Ok(serde_json::to_value(ent)?)
+        }
+        "porf_link_entities" => {
+            let aid = args["article_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите article_id"))?;
+            let names: Vec<String> = args["entities"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let linked = crate::cms::link_article_entities(aid, &names)?;
+            Ok(json!({ "article_id": aid, "linked": linked }))
+        }
+        "porf_build_digest" => {
+            let base = crate::config()
+                .ok()
+                .map(|c| {
+                    let u = c.server.public_url.trim().trim_end_matches('/');
+                    if u.is_empty() {
+                        format!("http://{}", c.server.bind)
+                    } else {
+                        u.to_owned()
+                    }
+                })
+                .unwrap_or_else(|| format!("http://{}", crate::config::default_bind()));
+            let dig = crate::cms::build_digest(
+                args["kind"].as_str().unwrap_or("daily"),
+                args["hours"].as_i64().unwrap_or(24),
+                args["min_significance"].as_f64().unwrap_or(0.0),
+                args["title"].as_str().unwrap_or_default(),
+                args["intro"].as_str().unwrap_or_default(),
+                &base,
+            )?;
+            Ok(json!({
+                "slug": dig.slug,
+                "path": format!("/digest/{}", dig.slug),
+                "title": dig.title,
+                "articles": dig.article_ids.len(),
+                "markdown": dig.markdown,
+            }))
         }
         _ => anyhow::bail!("Неизвестный инструмент Publishing MCP: {name}"),
     }

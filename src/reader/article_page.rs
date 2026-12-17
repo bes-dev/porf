@@ -110,6 +110,14 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                 esc(&tag.name)
             );
         }
+        for ent in cms::get_article_entities(id).unwrap_or_default() {
+            let _ = write!(
+                tax_bar,
+                r#"<a class="tax-pill entity-pill" href="/entity/{}">◆ {}</a>"#,
+                esc(&ent.slug),
+                esc(&ent.name)
+            );
+        }
         let tax_html = if tax_bar.is_empty() {
             String::new()
         } else {
@@ -150,11 +158,32 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                 r#"<div class="box"><label>Исправления и уточнения редакции</label><ul style="margin:6px 0 0 18px;padding:0;font-size:14.5px">{items}</ul></div>"#
             )
         };
+        let answered_qa = {
+            let mut qa_html = String::new();
+            if let Ok(mut q) = d.prepare(
+                "SELECT note, answer FROM notes WHERE id=? AND answer<>'' ORDER BY n DESC LIMIT 10",
+            ) && let Ok(rows) = q.query_map([id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for (question, answer) in rows.flatten() {
+                    let _ = write!(
+                        qa_html,
+                        r#"<div class="qa-item"><b>В: {}</b><p>{}</p></div>"#,
+                        esc(&question),
+                        esc(&answer)
+                    );
+                }
+            }
+            format!(
+                r#"<section class="story-qa" id="story-qa"><h3>Вопросы по сюжету</h3>{qa_html}<form id="story-ask-form" action="/a/{}/ask" method="post" class="inline-form" style="margin-top:10px"><input name="question" required maxlength="600" placeholder="Задайте вопрос по первоисточникам этого сюжета…"><button class="btn-sm btn-primary">Спросить агента</button><output></output></form></section>"#,
+                esc(&a.effective_slug())
+            )
+        };
+        let liquid_body = render_liquid_article(a);
         let mut s = if is_admin {
             let m = marks(&d, id)?;
             let mut out = format!(
-                r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a>{status_banner}<article data-id="{id}" data-progress="{}">{}<div class="actions">"##,
-                esc(&i.title),
+                r##"<div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/issue/{n}">Выпуск № {n:03}</a></div>{status_banner}<article data-id="{id}" data-progress="{}">{}<div class="actions">"##,
                 m.progress,
                 heading(a)
             );
@@ -171,9 +200,8 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
             }
             write!(
                 out,
-                r##"<button data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="#notes">Заметки ↓</a><a href="/desk/edit/{id}">Править</a></div>{tax_html}{}{}{corr_box}</article><section id="notes"><h3>На полях</h3>"##,
-                hero_html,
-                prose(a)
+                r##"<button data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="#notes">Заметки ↓</a><a href="/desk/edit/{id}">Править</a></div>{tax_html}{}{}{corr_box}{answered_qa}</article><section id="notes"><h3>На полях</h3>"##,
+                hero_html, liquid_body
             )?;
             let mut q = d.prepare("SELECT n,quote,note,answer FROM notes WHERE id=? ORDER BY n")?;
             let mut rows = q.query([id])?;
@@ -191,11 +219,10 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
             out
         } else {
             format!(
-                r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a>{status_banner}<article>{}{tax_html}{}{}{corr_box}</article>"##,
-                esc(&i.title),
+                r##"<div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/digests">Дайджесты</a></div>{status_banner}<article>{}{tax_html}{}{}{corr_box}{answered_qa}</article>"##,
                 heading(a),
                 hero_html,
-                prose(a)
+                liquid_body
             )
         };
         for (_, other) in &all {

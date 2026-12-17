@@ -78,6 +78,16 @@ feeds = []
 pages = []
 searches = []
 
+[domain]
+niche = "Specialized Analytical Vertical (customize niche & scope)"
+audience = "Практики и исследователи предметной области"
+out_of_scope = ["кликбейт", "пересказы без первоисточников", "PR-пресс-релизы"]
+tracked_entities = []
+primary_sources = ["Первоисточники", "Официальная документация", "Научные препринты"]
+signal_threshold = 6.5
+deep_threshold = 8.0
+breaking_threshold = 8.5
+
 [publication]
 name = "SIGNAL"
 tagline = ["Independent", "Intelligence Edition"]
@@ -152,6 +162,16 @@ feeds = [
 pages = []
 searches = ["agentic LLM evaluation"]
 
+[domain]
+niche = "AI Engineering, Agent Infrastructure & Developer Systems"
+audience = "ML-инженеры, архитекторы агентных систем и технические основатели"
+out_of_scope = ["крипто-спекуляции", "общий лайфстайл", "PR без первоисточников и бенчмарков"]
+tracked_entities = ["OpenAI", "Anthropic", "Google DeepMind", "vLLM", "MCP", "Rust", "NVIDIA"]
+primary_sources = ["GitHub Releases", "arXiv cs.AI/cs.SE", "Vendor Changelogs", "Engineering Postmortems"]
+signal_threshold = 6.5
+deep_threshold = 8.0
+breaking_threshold = 8.5
+
 [publication]
 name = "AI-DESK"
 tagline = ["Applied AI", "& Systems Dispatch"]
@@ -208,6 +228,16 @@ backup_days = 14
 feeds = []
 pages = []
 searches = []
+
+[domain]
+niche = "Macro Markets, Rates & Corporate Capital Allocation"
+audience = "Портфельные управляющие, финансовые аналитики и частные инвесторы"
+out_of_scope = ["мемкоины", "сигналы для дейтрейдинга", "кликбейтные прогнозы"]
+tracked_entities = ["Federal Reserve", "ECB", "SEC", "TSMC", "US Treasury"]
+primary_sources = ["SEC Filings (10-K/8-K)", "Central Bank Releases", "Earnings Transcripts"]
+signal_threshold = 6.5
+deep_threshold = 8.0
+breaking_threshold = 8.5
 
 [publication]
 name = "LEDGER"
@@ -267,6 +297,16 @@ feeds = []
 pages = []
 searches = ["phase 3 clinical trial gene therapy"]
 
+[domain]
+niche = "Biotech, Clinical Trials & Computational Biology"
+audience = "Исследователи, врачи, биоинформатики и венчурные инвесторы в Life Sciences"
+out_of_scope = ["БАДы и wellness-советы", "неподтверждённые пресс-релизы без данных фаз I–III"]
+tracked_entities = ["FDA", "EMA", "CRISPR", "GLP-1", "AlphaFold"]
+primary_sources = ["ClinicalTrials.gov", "FDA Approvals", "NEJM / Nature / bioRxiv"]
+signal_threshold = 6.5
+deep_threshold = 8.0
+breaking_threshold = 8.5
+
 [publication]
 name = "HELIX"
 tagline = ["Biotech & Clinical", "Research Review"]
@@ -324,6 +364,16 @@ backup_days = 14
 feeds = []
 pages = []
 searches = []
+
+[domain]
+niche = "Geopolitics, Supply Chains, Energy & Strategic Security"
+audience = "Аналитики рисков, руководители международных компаний и исследователи политики"
+out_of_scope = ["партийные перепалки", "неподтверждённые слухи в соцсетях"]
+tracked_entities = ["EU", "NATO", "OPEC+", "WTO", "TSMC", "Suez / Hormuz"]
+primary_sources = ["Official Treaties & Sanctions", "Energy Grid & Trade Data", "Satellite & Maritime OSINT"]
+signal_threshold = 6.5
+deep_threshold = 8.0
+breaking_threshold = 8.5
 
 [publication]
 name = "MERIDIAN"

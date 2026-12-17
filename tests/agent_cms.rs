@@ -220,7 +220,7 @@ async fn agent_cms_rbac_lifecycle_and_hmac_webhooks() {
     let seismo_tok =
         create_scoped_token(&cl, &base, master, "Seismograph Bridge", "seismograph").await;
 
-    // 3. Verify 27 Publishing MCP tools via JSON-RPC
+    // 3. Verify 31 Publishing MCP tools via JSON-RPC
     let tools_v: Value = cl
         .post(format!("{base}/mcp/publish"))
         .bearer_auth(&api_tok)
@@ -232,15 +232,23 @@ async fn agent_cms_rbac_lifecycle_and_hmac_webhooks() {
         .await
         .unwrap();
     let tools = tools_v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 27, "expected 27 pure CMS MCP tools");
+    assert_eq!(tools.len(), 31, "expected 31 pure CMS MCP tools");
 
-    // 4. draft_agent CAN create idempotent draft, CANNOT publish via REST or MCP
+    // 4. draft_agent CAN create idempotent Living Story draft with Semaform/TLDR/Entities, CANNOT publish
     let create_body = json!({
         "section": "Технологии",
+        "format": "story",
+        "significance": 8.4,
+        "tldr": ["Чистая CMS без встроенных LLM", "Живые сюжеты обновляются на месте"],
+        "perspectives": [{"side": "Сторонники", "view": "Нулевая связность ускоряет деплой", "source": "Blog", "url": "https://example.org/pro"}],
+        "entities": ["PorfCMS", "Millwright"],
         "title": "Как устроена чисто агентная CMS",
         "lead": "Разбор контрактов MCP, RBAC и исходящих вебхуков без встроенных LLM.",
         "status": "draft",
-        "blocks": [{"kind": "prose", "text": "Первый абзац черновика, созданного агентом-автором."}]
+        "blocks": [
+            {"kind": "news", "text": "Вышла архитектура с разделением CMS и агентных фабрик."},
+            {"kind": "doubt", "text": "Открытый вопрос — оркестрация сложных цепочек."}
+        ]
     });
     let r1 = cl
         .post(format!("{base}/api/v1/articles"))
@@ -383,6 +391,69 @@ async fn agent_cms_rbac_lifecycle_and_hmac_webhooks() {
         .await
         .unwrap();
     assert_eq!(pub_r.status(), 200);
+
+    // 6b. Living Story in-place chronological update + Entity Page + Zero-LLM Auto-Digest!
+    let upd_r = cl
+        .post(format!("{base}/api/v1/articles/{art_id}/updates"))
+        .bearer_auth(&api_tok)
+        .json(&json!({
+            "headline": "Добавлены Entity Pages и авто-дайджесты",
+            "body": "Сюжет обновился на месте без создания дубля.",
+            "source_url": "https://example.org/v03",
+            "significance": 8.9,
+            "expected_version": 3
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upd_r.status(), 200);
+    let upd_v: Value = upd_r.json().await.unwrap();
+    assert_eq!(upd_v["version"], 4);
+
+    let ent_page = cl
+        .get(format!("{base}/entity/porfcms"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ent_page.status(), 200);
+    assert!(
+        ent_page
+            .text()
+            .await
+            .unwrap()
+            .contains("Как устроена чисто агентная CMS")
+    );
+
+    let dig_r = cl
+        .post(format!("{base}/api/v1/digests"))
+        .bearer_auth(&api_tok)
+        .json(&json!({"kind": "daily", "hours": 48}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dig_r.status(), 201);
+    let dig_v: Value = dig_r.json().await.unwrap();
+    let dig_slug = dig_v["slug"].as_str().unwrap();
+    let dig_html = cl
+        .get(format!("{base}/digest/{dig_slug}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dig_html.status(), 200);
+
+    // Verify Liquid Content & Semaform rendered on HTML page!
+    let page_html = cl
+        .get(format!("{base}/a/{slug}"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page_html.contains("data-depth-btn=\"brief\""));
+    assert!(page_html.contains("sf-news"));
+    assert!(page_html.contains("story-timeline"));
+    assert!(page_html.contains("opposite-grid"));
 
     // 7. Public Agent Web Surface: /a/{slug}.md & /llms.txt
     let md_r = cl.get(format!("{base}/a/{slug}.md")).send().await.unwrap();
