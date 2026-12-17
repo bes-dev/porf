@@ -178,7 +178,29 @@ fn top(stories: &[Story], p: &pulse::Settings, stamp: i64) -> Result<String> {
                 "velocity" => "Ускорение 3ч",
                 "spike" => "Всплеск",
                 "novelty" => "Новая волна",
+                "seismo:cross_domain" => "Seismograph · Cross-Domain",
+                "seismo:blindspot" => "Seismograph · Blindspot",
+                "seismo:rule_match" => "Seismograph · Rule",
+                "seismo:burst" => "Seismograph · Burst",
+                k if k.starts_with("seismo") => "Seismograph",
                 _ => "Подхвачено",
+            };
+            let is_seismo = x.kind.starts_with("seismo");
+            let badge_cls = if x.kind == "seismo:blindspot" {
+                r#" class="seismo-badge seismo-bs""#
+            } else if is_seismo {
+                r#" class="seismo-badge""#
+            } else {
+                ""
+            };
+            let inv_btn = if is_seismo {
+                format!(
+                    r#"<form method="post" action="/investigate" style="display:inline"><input type="hidden" name="topic" value="{}"><input type="hidden" name="urls" value="{}"><button class="btn-sm" title="Запустить расследование в Millwright">⚡</button></form>"#,
+                    esc(&cut(&x.title, 200)),
+                    esc(&x.url)
+                )
+            } else {
+                String::new()
             };
             let sev_cls = match x.severity.as_str() {
                 "critical" => "sig-crit",
@@ -205,7 +227,7 @@ fn top(stories: &[Story], p: &pulse::Settings, stamp: i64) -> Result<String> {
                 )
             };
             format!(
-                r#"<div class="signal {sev_cls}" data-sig-key="{}"><div class="sig-head"><label>{kind_badge}</label><span class="sig-acts"><button type="button" class="btn-sm" data-sig-act="ack" title="Подтвердить">✓</button><button type="button" class="btn-sm" data-sig-act="muted" title="Скрыть">×</button></span></div>{link}<span>{} · {}</span></div>"#,
+                r#"<div class="signal {sev_cls}" data-sig-key="{}"><div class="sig-head"><label{badge_cls}>{kind_badge}</label><span class="sig-acts">{inv_btn}<button type="button" class="btn-sm" data-sig-act="ack" title="Подтвердить">✓</button><button type="button" class="btn-sm" data-sig-act="muted" title="Скрыть">×</button></span></div>{link}<span>{} · {}</span></div>"#,
                 esc(&x.key),
                 esc(&x.detail),
                 datetime(x.at)
@@ -275,9 +297,17 @@ pub(super) fn page() -> Result<Html<String>> {
         )
     };
     let active = ok > 0 && !ops::paused() && stamp - time < i64::from(p.interval_minutes) * 120;
+    let seismo_link = if p.seismograph_url.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<a href="{}" target="_blank" rel="noreferrer">Seismograph Deck ↗</a>"#,
+            esc(p.seismograph_url.trim())
+        )
+    };
     write!(
         s,
-        r##"<div class="pulsebar" data-check="{time}"><a href="/pulse"><b>Пульс</b></a><span class="{}">{label}</span><a href="#liked">♥ Мои заявки <span id="like-count">{}</span></a><button id="refresh-wire">Обновить</button></div><output id="message" aria-live="polite"></output>"##,
+        r##"<div class="pulsebar" data-check="{time}"><a href="/pulse"><b>Пульс</b></a><span class="{}">{label}</span>{seismo_link}<a href="#liked">♥ Мои заявки <span id="like-count">{}</span></a><button id="refresh-wire">Обновить</button></div><output id="message" aria-live="polite"></output>"##,
         if active { "online" } else { "stale" },
         likes.len()
     )?;

@@ -5,6 +5,7 @@
 //! - Встроенная медиатека (`var/media/`, проверка magic bytes PNG/JPEG/WebP/GIF/SVG, извлечение `width × height`).
 //! - Редактируемые статические страницы (`/p/{slug}`) с безопасным Markdown-рендерером.
 
+pub use crate::cms_ext::*;
 use crate::prelude::*;
 use std::path::{Path, PathBuf};
 
@@ -176,6 +177,7 @@ pub fn ensure_schema(d: &Connection) -> Result<()> {
     }
     seed_default_pages(d)?;
     backfill_slugs(d)?;
+    crate::cms_ext::ensure_ext_schema(d)?;
     Ok(())
 }
 

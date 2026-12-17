@@ -270,17 +270,67 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
         } else {
             String::new()
         };
-        let hero_html = if !a.hero_media.trim().is_empty() {
-            let src = if a.hero_media.starts_with('/') || a.hero_media.starts_with("http") {
-                a.hero_media.clone()
-            } else {
-                format!("/media/{}", a.hero_media)
-            };
+        let taxonomy = cms::get_article_taxonomy(id).unwrap_or_default();
+        let author_obj = if !taxonomy.author_slug.is_empty() {
+            cms::get_author(&taxonomy.author_slug).ok().flatten()
+        } else {
+            None
+        };
+        let series_obj = if !taxonomy.series_slug.is_empty() {
+            cms::get_series(&taxonomy.series_slug).ok().flatten()
+        } else {
+            None
+        };
+        let mut tax_bar = String::new();
+        if let Some(ref au) = author_obj {
+            let _ = write!(
+                tax_bar,
+                r#"<a class="tax-pill tax-author" href="/author/{}">{}</a>"#,
+                esc(&au.slug),
+                esc(&au.name)
+            );
+        }
+        if let Some(ref ser) = series_obj {
+            let _ = write!(
+                tax_bar,
+                r#"<a class="tax-pill tax-series" href="/series/{}">Серия: {}</a>"#,
+                esc(&ser.slug),
+                esc(&ser.title)
+            );
+        }
+        for tag in &taxonomy.tags {
+            let _ = write!(
+                tax_bar,
+                r#"<a class="tax-pill" href="/tag/{}">#{}</a>"#,
+                esc(&tag.slug),
+                esc(&tag.name)
+            );
+        }
+        let tax_html = if tax_bar.is_empty() {
+            String::new()
+        } else {
             format!(
-                r#"<figure class="art-figure hero-figure"><img src="{}" alt="{}" style="width:100%;max-height:460px;object-fit:cover;border-radius:8px"/></figure>"#,
-                esc(&src),
-                esc(&a.story.title)
+                r#"<div class="tax-bar" style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 14px">{tax_bar}</div>"#
             )
+        };
+        let hero_html = if !a.hero_media.trim().is_empty() {
+            if !a.hero_media.starts_with('/')
+                && !a.hero_media.starts_with("http")
+                && let Ok(Some(m)) = cms::get_media(&a.hero_media)
+            {
+                cms::render_media_figure(&m)
+            } else {
+                let src = if a.hero_media.starts_with('/') || a.hero_media.starts_with("http") {
+                    a.hero_media.clone()
+                } else {
+                    format!("/media/{}", a.hero_media)
+                };
+                format!(
+                    r#"<figure class="art-figure hero-figure"><img src="{}" alt="{}" loading="lazy" decoding="async" style="width:100%;max-height:460px;object-fit:cover;border-radius:8px"/></figure>"#,
+                    esc(&src),
+                    esc(&a.story.title)
+                )
+            }
         } else {
             art(j, id)
         };
@@ -317,7 +367,7 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
             }
             write!(
                 out,
-                r##"<button data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="#notes">Заметки ↓</a><a href="/desk/edit/{id}">Править</a></div>{}{}{corr_box}</article><section id="notes"><h3>На полях</h3>"##,
+                r##"<button data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="#notes">Заметки ↓</a><a href="/desk/edit/{id}">Править</a></div>{tax_html}{}{}{corr_box}</article><section id="notes"><h3>На полях</h3>"##,
                 hero_html,
                 prose(a)
             )?;
@@ -337,7 +387,7 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
             out
         } else {
             format!(
-                r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a>{status_banner}<article>{}{}{}{corr_box}</article>"##,
+                r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a>{status_banner}<article>{}{tax_html}{}{}{corr_box}</article>"##,
                 esc(&i.title),
                 heading(a),
                 hero_html,
@@ -362,6 +412,25 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                 "<h3>Далее в номере</h3>{}",
                 card(&d, next, j + 1, false)?
             )?;
+        }
+        if let Ok(rel) = cms::related_articles(id, &a.section, 4)
+            && !rel.is_empty()
+        {
+            s.push_str(
+                r#"<section class="related-cms"><h3>Читайте также</h3><div class="sec-row">"#,
+            );
+            for r in rel {
+                let _ = write!(
+                    s,
+                    r#"<a class="sec-card" href="{}"><label>{} · № {:03}</label><h4>{}</h4><p>{}</p></a>"#,
+                    esc(&r.href()),
+                    esc(&r.section),
+                    r.issue_num,
+                    esc(&r.title),
+                    esc(&cut(&r.lead, 110))
+                );
+            }
+            s.push_str("</div></section>");
         }
         s.push_str(&front::related(
             id,
@@ -392,6 +461,16 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
         } else {
             format!("{base}/og/{}.png", a.id)
         };
+        let author_ld = if let Some(ref au) = author_obj {
+            json!({
+                "@type": "Person",
+                "name": au.name,
+                "url": format!("{base}/author/{}", au.slug),
+                "jobTitle": au.role
+            })
+        } else {
+            json!({ "@type": "Person", "name": profile::get().persona })
+        };
         let ld = json!({
             "@context": "https://schema.org",
             "@type": "NewsArticle",
@@ -401,7 +480,8 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
             "datePublished": i.date,
             "dateModified": if a.updated_at.is_empty() { i.date.as_str() } else { a.updated_at.as_str() },
             "articleSection": a.section,
-            "author": { "@type": "Person", "name": profile::get().persona },
+            "keywords": taxonomy.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            "author": author_ld,
             "publisher": {
                 "@type": "Organization",
                 "name": profile::get().name,
@@ -696,4 +776,190 @@ pub(super) fn notebook() -> Result<Html<String>> {
     }
     s.push_str("</div>");
     Ok(shell(&PERSONA.to_string(), s))
+}
+
+fn render_summary_list(items: &[cms::ArticleSummary]) -> String {
+    if items.is_empty() {
+        return "<p>Пока нет опубликованных материалов.</p>".into();
+    }
+    let mut s = String::new();
+    for a in items {
+        let _ = write!(
+            s,
+            r#"<a class="row" href="{}"><time>{}</time><div><span>{} · № {:03}</span><h3>{}</h3><p>{}</p></div><small>Читать ↗</small></a>"#,
+            esc(&a.href()),
+            day(&a.date),
+            esc(&a.section),
+            a.issue_num,
+            esc(&a.title),
+            esc(&cut(&a.lead, 150))
+        );
+    }
+    s
+}
+
+pub(super) fn tags_index_page() -> Result<Html<String>> {
+    let tags = cms::list_tags_with_counts()?;
+    let series = cms::list_series()?;
+    let mut s = String::from(
+        r#"<div class="line"><a class="back" href="/">← Главная</a></div><h1>Теги и сюжетные серии</h1>"#,
+    );
+    if !series.is_empty() {
+        s.push_str(r#"<h2>Серии и спецпроекты</h2><div class="sec-row">"#);
+        for ser in &series {
+            let _ = write!(
+                s,
+                r#"<a class="sec-card" href="/series/{}"><label>{}</label><h3>{}</h3><p>{}</p></a>"#,
+                esc(&ser.slug),
+                i18n::plural(ser.count, ["материал", "материала", "материалов"]),
+                esc(&ser.title),
+                esc(&cut(&ser.description, 120))
+            );
+        }
+        s.push_str("</div>");
+    }
+    s.push_str(
+        r#"<h2>Облако тегов</h2><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">"#,
+    );
+    if tags.is_empty() {
+        s.push_str("<p>Теги пока не добавлены. Их можно назначить в редакторе статьи или в Кабинете → Таксономия.</p>");
+    } else {
+        for t in tags {
+            let _ = write!(
+                s,
+                r#"<a class="tax-pill" href="/tag/{}">#{} <small style="opacity:.7">({})</small></a>"#,
+                esc(&t.slug),
+                esc(&t.name),
+                t.count
+            );
+        }
+    }
+    s.push_str("</div>");
+    Ok(shell("Теги и серии", s))
+}
+
+pub(super) fn tag_page(slug: &str) -> Result<Html<String>> {
+    let tags = cms::list_tags_with_counts()?;
+    let tag = tags
+        .into_iter()
+        .find(|t| t.slug == slug)
+        .with_context(|| format!("Тег '{slug}' не найден"))?;
+    let items = cms::articles_by_tag(&tag.slug, 50)?;
+    let desc = if tag.description.is_empty() {
+        String::new()
+    } else {
+        format!("<p>{}</p>", esc(&tag.description))
+    };
+    let s = format!(
+        r#"<div class="line"><a class="back" href="/tags">← Все теги</a></div><h1>#{}</h1>{desc}{}"#,
+        esc(&tag.name),
+        render_summary_list(&items)
+    );
+    Ok(shell_meta(
+        PageMeta {
+            title: &format!("#{}", tag.name),
+            description: if tag.description.is_empty() {
+                &tag.name
+            } else {
+                &tag.description
+            },
+            url_path: &format!("/tag/{}", tag.slug),
+            og_type: "website",
+            json_ld: None,
+        },
+        s,
+    ))
+}
+
+pub(super) fn series_page(slug: &str) -> Result<Html<String>> {
+    let ser = cms::get_series(slug)?.with_context(|| format!("Серия '{slug}' не найдена"))?;
+    let items = cms::articles_by_series(&ser.slug, 50)?;
+    let cover = if !ser.cover_media_id.is_empty()
+        && let Ok(Some(m)) = cms::get_media(&ser.cover_media_id)
+    {
+        cms::render_media_figure(&m)
+    } else {
+        String::new()
+    };
+    let s = format!(
+        r#"<div class="line"><a class="back" href="/tags">← Все серии и теги</a></div><h1>{}</h1><p>{}</p>{cover}{}"#,
+        esc(&ser.title),
+        esc(&ser.description),
+        render_summary_list(&items)
+    );
+    Ok(shell_meta(
+        PageMeta {
+            title: &ser.title,
+            description: if ser.description.is_empty() {
+                &ser.title
+            } else {
+                &ser.description
+            },
+            url_path: &format!("/series/{}", ser.slug),
+            og_type: "website",
+            json_ld: None,
+        },
+        s,
+    ))
+}
+
+pub(super) fn authors_index_page() -> Result<Html<String>> {
+    let authors = cms::list_authors()?;
+    let mut s = String::from(
+        r#"<div class="line"><a class="back" href="/">← Главная</a></div><h1>Авторы и редакция</h1><div class="sec-row">"#,
+    );
+    for a in authors {
+        let badge = if a.is_ai {
+            "AI-редакция"
+        } else {
+            "Автор"
+        };
+        let _ = write!(
+            s,
+            r#"<a class="sec-card" href="/author/{}"><label>{badge} · {}</label><h3>{}</h3><p>{}</p></a>"#,
+            esc(&a.slug),
+            i18n::plural(a.count, ["материал", "материала", "материалов"]),
+            esc(&a.name),
+            esc(&cut(&a.bio, 130))
+        );
+    }
+    s.push_str("</div>");
+    Ok(shell("Авторы", s))
+}
+
+pub(super) fn author_page(slug: &str) -> Result<Html<String>> {
+    let a = cms::get_author(slug)?.with_context(|| format!("Автор '{slug}' не найден"))?;
+    let items = cms::articles_by_author(&a.slug, 50)?;
+    let base = public_base();
+    let ld = json!({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        "name": a.name,
+        "jobTitle": a.role,
+        "description": a.bio,
+        "url": format!("{base}/author/{}", a.slug),
+    })
+    .to_string();
+    let badge = if a.is_ai {
+        "AI-редакция"
+    } else {
+        "Редакция"
+    };
+    let s = format!(
+        r#"<div class="line"><a class="back" href="/authors">← Все авторы</a></div><div class="box"><label>{badge} · {}</label><h1 style="margin:4px 0 8px">{}</h1><p style="margin:0">{}</p></div><h2>Материалы</h2>{}"#,
+        esc(&a.role),
+        esc(&a.name),
+        esc(&a.bio),
+        render_summary_list(&items)
+    );
+    Ok(shell_meta(
+        PageMeta {
+            title: &a.name,
+            description: if a.bio.is_empty() { &a.name } else { &a.bio },
+            url_path: &format!("/author/{}", a.slug),
+            og_type: "profile",
+            json_ld: Some(ld),
+        },
+        s,
+    ))
 }

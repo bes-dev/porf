@@ -3,6 +3,7 @@
 
 mod actions;
 mod auth;
+mod cms_admin;
 mod cms_pages;
 mod desk_page;
 mod feeds;
@@ -196,6 +197,73 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             get(|Route(slug): Route<String>| async move {
                 blocking_render(move || static_page(&slug)).await
             }),
+        )
+        .route(
+            "/tags",
+            get(|| async { blocking_render(tags_index_page).await }),
+        )
+        .route(
+            "/tag/{slug}",
+            get(|Route(slug): Route<String>| async move {
+                blocking_render(move || tag_page(&slug)).await
+            }),
+        )
+        .route(
+            "/series/{slug}",
+            get(|Route(slug): Route<String>| async move {
+                blocking_render(move || series_page(&slug)).await
+            }),
+        )
+        .route(
+            "/authors",
+            get(|| async { blocking_render(authors_index_page).await }),
+        )
+        .route(
+            "/author/{slug}",
+            get(|Route(slug): Route<String>| async move {
+                blocking_render(move || author_page(&slug)).await
+            }),
+        )
+        .route(
+            "/desk/frontpage",
+            get(|| async { blocking_render(cms_admin::frontpage_page).await }),
+        )
+        .route("/desk/frontpage/save", post(cms_admin::frontpage_save))
+        .route(
+            "/desk/taxonomy",
+            get(|| async { blocking_render(cms_admin::taxonomy_page).await }),
+        )
+        .route("/desk/taxonomy/tag/save", post(cms_admin::tag_save))
+        .route(
+            "/desk/taxonomy/tag/{slug}/delete",
+            post(cms_admin::tag_delete),
+        )
+        .route("/desk/taxonomy/series/save", post(cms_admin::series_save))
+        .route(
+            "/desk/taxonomy/series/{slug}/delete",
+            post(cms_admin::series_delete),
+        )
+        .route("/desk/taxonomy/author/save", post(cms_admin::author_save))
+        .route(
+            "/desk/taxonomy/author/{slug}/delete",
+            post(cms_admin::author_delete),
+        )
+        .route(
+            "/desk/access",
+            get(|| async { blocking_render(|| cms_admin::access_page(None)).await }),
+        )
+        .route("/desk/access/token/create", post(cms_admin::token_create))
+        .route(
+            "/desk/access/token/{id}/revoke",
+            post(cms_admin::token_revoke),
+        )
+        .route(
+            "/desk/newsletters",
+            get(|| async { blocking_render(cms_admin::newsletters_page).await }),
+        )
+        .route(
+            "/desk/edit/{id}/crosspost",
+            post(cms_admin::crosspost_submit),
         )
         .route(
             "/desk/media",

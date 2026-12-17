@@ -125,6 +125,8 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
             | "/notebook"
             | "/porfiry"
             | "/search"
+            | "/tags"
+            | "/authors"
             | "/feed.xml"
             | "/feed.json"
             | "/opml.xml"
@@ -141,6 +143,9 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
         || path.starts_with("/media/")
         || path.starts_with("/preview/")
         || path.starts_with("/entity/")
+        || path.starts_with("/tag/")
+        || path.starts_with("/series/")
+        || path.starts_with("/author/")
         || path.starts_with("/feed/")
         || path.starts_with("/assets/")
         || path.starts_with("/og/")
@@ -148,27 +153,64 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
         || path.starts_with("/unsubscribe/")
 }
 
-pub(super) fn has_admin_auth(headers: &axum::http::HeaderMap, srv: &ServerConfig) -> bool {
+pub(super) fn resolve_auth(
+    headers: &axum::http::HeaderMap,
+    srv: &ServerConfig,
+) -> Option<(String, String, bool)> {
     let tok = srv.token.trim();
-    if tok.is_empty() {
-        return true;
-    }
-    let bearer_ok = headers
+    if let Some(bearer) = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|v| ct_eq(v, tok));
-    let cookie_ok = headers
-        .get("cookie")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|c| {
-            c.split(';').any(|kv| {
-                kv.trim()
-                    .strip_prefix("porf_sess=")
-                    .is_some_and(|v| verify_session_cookie(tok, v))
-            })
-        });
-    bearer_ok || cookie_ok
+    {
+        if !tok.is_empty() && ct_eq(bearer, tok) {
+            return Some(("master".into(), "admin".into(), true));
+        }
+        if let Some((label, role)) = cms::verify_scoped_token(bearer) {
+            return Some((label, role, true));
+        }
+    }
+    if !tok.is_empty() {
+        let cookie_ok = headers
+            .get("cookie")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|c| {
+                c.split(';').any(|kv| {
+                    kv.trim()
+                        .strip_prefix("porf_sess=")
+                        .is_some_and(|v| verify_session_cookie(tok, v))
+                })
+            });
+        if cookie_ok {
+            return Some(("session".into(), "admin".into(), false));
+        }
+        return None;
+    }
+    Some(("local".into(), "admin".into(), false))
+}
+
+pub(super) fn role_allows_path(role: &str, path: &str, method: &axum::http::Method) -> bool {
+    match role {
+        "admin" => true,
+        "editor" => !path.starts_with("/desk/access") && path != "/config",
+        "reviewer" => {
+            *method == axum::http::Method::GET
+                || path.ends_with("/approve")
+                || path.starts_with("/action/")
+        }
+        "api_agent" => path == "/mcp/publish" || path.starts_with("/api/"),
+        "seismograph" => {
+            path == "/api/seismograph/signal"
+                || path == "/api/pulse"
+                || path == "/health"
+                || path == "/healthz"
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn has_admin_auth(headers: &axum::http::HeaderMap, srv: &ServerConfig) -> bool {
+    resolve_auth(headers, srv).is_some_and(|(_, role, _)| role == "admin" || role == "editor")
 }
 
 pub(super) fn rate_limit_ok(bucket: &str, max_per_min: usize) -> bool {
@@ -248,7 +290,10 @@ pub(super) async fn access_guard(
     let is_subscribe = path == "/subscribe" && method == "POST";
     let is_unsub_post = path.starts_with("/unsubscribe/") && method == "POST";
     let is_public_get = srv.public && method == "GET" && is_public_read_path(&path);
-    let is_admin = has_admin_auth(req.headers(), &srv);
+    let auth_identity = resolve_auth(req.headers(), &srv);
+    let is_admin = auth_identity
+        .as_ref()
+        .is_some_and(|(_, role, _)| role == "admin" || role == "editor");
 
     // Rate limiting on sensitive and public endpoints
     let ip = client_key(&req);
@@ -287,14 +332,7 @@ pub(super) async fn access_guard(
             return StatusCode::FORBIDDEN.into_response();
         }
     } else if !is_login && !is_public_get && !(srv.public && (is_subscribe || is_unsub_post)) {
-        let tok = srv.token.trim();
-        let bearer_ok = req
-            .headers()
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .is_some_and(|v| ct_eq(v, tok));
-        if !is_admin {
+        let Some((_, ref role, is_bearer)) = auth_identity else {
             let wants_html = req
                 .headers()
                 .get("accept")
@@ -309,8 +347,15 @@ pub(super) async fn access_guard(
                 )
                     .into_response()
             };
+        };
+        if !role_allows_path(role, &path, &method) {
+            return (
+                StatusCode::FORBIDDEN,
+                format!("Недостаточно прав для роли '{role}' на {path}"),
+            )
+                .into_response();
         }
-        if method == "POST" && !bearer_ok && !origin_matches_host(&req) {
+        if method == "POST" && !is_bearer && !origin_matches_host(&req) {
             return StatusCode::FORBIDDEN.into_response();
         }
     }
@@ -318,7 +363,13 @@ pub(super) async fn access_guard(
         (method == "POST" && !path.starts_with("/action/") && !is_login).then(|| path.clone());
     let mut res = next.run(req).await;
     if let Some(p) = action {
-        info!("web", "POST {p} → {}", res.status().as_u16());
+        let code = res.status().as_u16();
+        info!("web", "POST {p} → {code}");
+        if let Some((actor, role, _)) = &auth_identity
+            && (p.starts_with("/desk/") || p.starts_with("/mcp/") || p.starts_with("/api/"))
+        {
+            cms::record_audit(actor, role, "POST", &p, &format!("HTTP {code}"));
+        }
     }
 
     // Public anonymous GET HTML/Feed ETag + 304 Not Modified & Cache-Control

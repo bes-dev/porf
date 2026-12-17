@@ -282,19 +282,43 @@ pub(super) fn home() -> Result<Html<String>> {
 
     // ===== LEFT ZONE: MAIN EDITORIAL BROADSHEET =====
     s.push_str(r#"<div class="editorial-col">"#);
+    let fp = cms::get_frontpage_config().unwrap_or_default();
+    if fp.breaking_active && !fp.breaking_text.trim().is_empty() {
+        let href = if fp.breaking_url.trim().is_empty() {
+            "/pulse"
+        } else {
+            fp.breaking_url.trim()
+        };
+        write!(
+            s,
+            r#"<a class="breaking-banner" href="{}" style="display:flex;align-items:center;gap:10px;padding:10px 14px;margin-bottom:14px;border-radius:8px;background:rgba(185,28,28,.12);border:1px solid rgba(185,28,28,.38);color:inherit;text-decoration:none"><strong style="background:#b91c1c;color:#fff;font-size:11px;padding:2px 7px;border-radius:4px;letter-spacing:.6px">СРОЧНО</strong><span style="font-weight:600">{}</span><span style="margin-left:auto;opacity:.75">↗</span></a>"#,
+            esc(href),
+            esc(&fp.breaking_text)
+        )?;
+    }
     write!(
         s,
-        r#"<div class="ed-dateline"><div>{edition_meta}</div><a href="/notebook">Записная книжка ↗</a></div>"#
+        r#"<div class="ed-dateline"><div>{edition_meta}</div><div style="display:flex;gap:12px"><a href="/tags">Теги</a><a href="/authors">Авторы</a><a href="/notebook">Записная книжка ↗</a></div></div>"#
     )?;
 
     let mut hero_ids: HashSet<String> = HashSet::new();
+    let curated_hero: Option<(i64, &Article)> = if !fp.hero_article_id.trim().is_empty() {
+        issues.iter().find_map(|(num, iss)| {
+            iss.articles
+                .iter()
+                .find(|a| a.id == fp.hero_article_id.trim() && a.is_public())
+                .map(|a| (*num, a))
+        })
+    } else {
+        None
+    };
 
     if let Some((n, i)) = current {
-        let lead = &i.articles[0];
+        let lead = curated_hero.map(|(_, a)| a).unwrap_or(&i.articles[0]);
         write!(
             s,
-            r#"<a class="lead-split" href="/read/{}"><div class="lead-copy"><label>{} · {} мин · {}</label><h1>{}</h1><p>{}</p></div><div class="lead-art">{}</div></a>"#,
-            lead.id,
+            r#"<a class="lead-split" href="{}"><div class="lead-copy"><label>{} · {} мин · {}</label><h1>{}</h1><p>{}</p></div><div class="lead-art">{}</div></a>"#,
+            esc(&lead.canonical_path()),
             esc(&lead.section),
             minutes(lead),
             i18n::plural(lead.sources.len(), ["источник", "источника", "источников"]),
@@ -302,12 +326,38 @@ pub(super) fn home() -> Result<Html<String>> {
             esc(&lead.story.lead),
             art(0, &lead.id),
         )?;
+        let _ = n;
+        let pinned = cms::pinned_articles(3).unwrap_or_default();
+        let mut shown_sec: HashSet<String> = HashSet::from([lead.id.clone()]);
         s.push_str(r#"<div class="sec-row">"#);
-        for a in i.articles.iter().skip(1).take(3) {
+        let mut sec_count = 0usize;
+        for p_art in &pinned {
+            if sec_count >= 3 {
+                break;
+            }
+            if shown_sec.insert(p_art.id.clone()) {
+                write!(
+                    s,
+                    r#"<a class="sec-card" href="{}"><label>★ {} · № {:03}</label><h3>{}</h3><p>{}</p></a>"#,
+                    esc(&p_art.href()),
+                    esc(&p_art.section),
+                    p_art.issue_num,
+                    esc(&p_art.title),
+                    snippet(&p_art.lead, 115)
+                )?;
+                sec_count += 1;
+            }
+        }
+        for a in i
+            .articles
+            .iter()
+            .filter(|a| a.is_public() && shown_sec.insert(a.id.clone()))
+            .take(3usize.saturating_sub(sec_count))
+        {
             write!(
                 s,
-                r#"<a class="sec-card" href="/read/{}"><label>{} · {} мин</label><h3>{}</h3><p>{}</p></a>"#,
-                a.id,
+                r#"<a class="sec-card" href="{}"><label>{} · {} мин</label><h3>{}</h3><p>{}</p></a>"#,
+                esc(&a.canonical_path()),
                 esc(&a.section),
                 minutes(a),
                 esc(&a.story.title),
@@ -315,6 +365,26 @@ pub(super) fn home() -> Result<Html<String>> {
             )?;
         }
         s.push_str("</div>");
+        let series_list = cms::list_series().unwrap_or_default();
+        if !series_list.is_empty() {
+            s.push_str(r#"<section class="series-strip" style="margin:14px 0"><div class="shelf"><h2>Спецпроекты и серии</h2><a href="/tags">Все теги ↗</a></div><div class="sec-row">"#);
+            let featured_slug = fp.featured_series.trim();
+            let mut ordered = series_list;
+            if !featured_slug.is_empty() {
+                ordered.sort_by_key(|ser| ser.slug != featured_slug);
+            }
+            for ser in ordered.into_iter().take(3) {
+                let _ = write!(
+                    s,
+                    r#"<a class="sec-card" href="/series/{}"><label>Серия · {}</label><h3>{}</h3><p>{}</p></a>"#,
+                    esc(&ser.slug),
+                    i18n::plural(ser.count, ["материал", "материала", "материалов"]),
+                    esc(&ser.title),
+                    esc(&cut(&ser.description, 110))
+                );
+            }
+            s.push_str("</div></section>");
+        }
         if i.articles.len() > 4 {
             write!(
                 s,

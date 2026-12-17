@@ -1,0 +1,510 @@
+//! Административные панели взрослой AI-CMS (P1 + P2):
+//! - Курируемая главная и Breaking Banner (`/desk/frontpage`)
+//! - Таксономия: теги, серии/спецпроекты, авторы (`/desk/taxonomy`)
+//! - Ролевой доступ (RBAC API-токены) и журнал аудита (`/desk/access`)
+//! - Рассылки, сегменты подписчиков и предпросмотр дайджеста (`/desk/newsletters`)
+
+use super::*;
+
+fn cms_nav_bar(active: &str) -> String {
+    let links = [
+        ("/desk", "Центр"),
+        ("/desk/frontpage", "Главная"),
+        ("/desk/taxonomy", "Таксономия"),
+        ("/desk/media", "Медиатека"),
+        ("/desk/pages", "Страницы"),
+        ("/desk/redirects", "Редиректы"),
+        ("/desk/newsletters", "Рассылки"),
+        ("/desk/access", "Доступ и аудит"),
+    ];
+    let items: String = links
+        .iter()
+        .map(|(href, label)| {
+            let cls = if *href == active {
+                "cab-jump is-active"
+            } else {
+                "cab-jump"
+            };
+            format!(r#"<a class="{cls}" href="{href}">{label}</a>"#)
+        })
+        .collect();
+    format!(r#"<div class="mc-head-actions" style="flex-wrap:wrap">{items}</div>"#)
+}
+
+// =============================== /desk/frontpage ===============================
+
+pub(super) fn frontpage_page() -> Result<Html<String>> {
+    let fp = cms::get_frontpage_config()?;
+    let issues = archive()?;
+    let series = cms::list_series()?;
+    let mut art_opts = String::from(
+        r#"<option value="">Автоматически (главный материал свежего номера)</option>"#,
+    );
+    for (num, iss) in issues.iter().take(10) {
+        for a in &iss.articles {
+            let sel = if a.id == fp.hero_article_id {
+                " selected"
+            } else {
+                ""
+            };
+            let _ = write!(
+                art_opts,
+                r#"<option value="{}"{sel}>№ {:03} · {} — {}</option>"#,
+                esc(&a.id),
+                num,
+                esc(&a.section),
+                esc(&cut(&a.story.title, 70))
+            );
+        }
+    }
+    let mut ser_opts =
+        String::from(r#"<option value="">По умолчанию (по числу материалов)</option>"#);
+    for s in &series {
+        let sel = if s.slug == fp.featured_series {
+            " selected"
+        } else {
+            ""
+        };
+        let _ = write!(
+            ser_opts,
+            r#"<option value="{}"{sel}>{} ({})</option>"#,
+            esc(&s.slug),
+            esc(&s.title),
+            s.count
+        );
+    }
+    let checked = if fp.breaking_active { " checked" } else { "" };
+    let nav = cms_nav_bar("/desk/frontpage");
+    let body = format!(
+        r###"<div class="cabinet">
+  <header class="mc-head">
+    <div class="mc-head-left"><h1>Курирование главной</h1><span class="mc-badge is-muted">Frontpage &amp; Breaking</span></div>
+    {nav}
+  </header>
+  <section class="cab-card">
+    <h3>Обложка и плашка «Срочно»</h3>
+    <form method="post" action="/desk/frontpage/save" class="cab-form">
+      <label>Закреплённый главный материал (Hero Lead)</label>
+      <select name="hero_article_id">{art_opts}</select>
+      <label>Приоритетная серия (Спецпроект в шапке)</label>
+      <select name="featured_series">{ser_opts}</select>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:8px">
+        <input type="checkbox" name="breaking_active" value="1"{checked} style="width:auto">
+        Показать плашку «СРОЧНО» на главной
+      </label>
+      <label>Текст плашки «СРОЧНО»</label>
+      <input name="breaking_text" maxlength="240" value="{bt}" placeholder="Например: Экстренный разбор уязвимости или важный сигнал Seismograph">
+      <label>Ссылка плашки (например /a/slug или /pulse)</label>
+      <input name="breaking_url" maxlength="240" value="{bu}" placeholder="/pulse">
+      <div class="cab-actions" style="margin-top:8px">
+        <button class="btn-primary">Сохранить настройки главной</button>
+        <a class="cab-jump" href="/" target="_blank">Открыть главную ↗</a>
+      </div>
+    </form>
+  </section>
+</div>"###,
+        bt = esc(&fp.breaking_text),
+        bu = esc(&fp.breaking_url),
+    );
+    Ok(shell("Курирование главной", body))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct FrontpageForm {
+    hero_article_id: String,
+    breaking_text: String,
+    breaking_url: String,
+    breaking_active: String,
+    featured_series: String,
+}
+
+pub(super) async fn frontpage_save(Form(f): Form<FrontpageForm>) -> Response {
+    let cfg = cms::FrontpageConfig {
+        hero_article_id: f.hero_article_id,
+        breaking_text: f.breaking_text,
+        breaking_url: f.breaking_url,
+        breaking_active: !f.breaking_active.is_empty(),
+        featured_series: f.featured_series,
+        updated_at: Local::now().timestamp(),
+    };
+    match cms::save_frontpage_config(&cfg) {
+        Ok(()) => axum::response::Redirect::to("/desk/frontpage").into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+// =============================== /desk/taxonomy ===============================
+
+pub(super) fn taxonomy_page() -> Result<Html<String>> {
+    let tags = cms::list_tags_with_counts()?;
+    let series = cms::list_series()?;
+    let authors = cms::list_authors()?;
+    let mut tag_rows = String::new();
+    for t in &tags {
+        let _ = write!(
+            tag_rows,
+            r#"<tr><td><a href="/tag/{s}" target="_blank">#{n}</a></td><td><code>{s}</code></td><td>{c}</td><td>{d}</td><td><form method="post" action="/desk/taxonomy/tag/{s}/delete"><button class="btn-sm">Удалить</button></form></td></tr>"#,
+            s = esc(&t.slug),
+            n = esc(&t.name),
+            c = t.count,
+            d = esc(&t.description),
+        );
+    }
+    let mut ser_rows = String::new();
+    for s in &series {
+        let _ = write!(
+            ser_rows,
+            r#"<tr><td><a href="/series/{sl}" target="_blank">{t}</a></td><td><code>{sl}</code></td><td>{c}</td><td>{d}</td><td><form method="post" action="/desk/taxonomy/series/{sl}/delete"><button class="btn-sm">Удалить</button></form></td></tr>"#,
+            sl = esc(&s.slug),
+            t = esc(&s.title),
+            c = s.count,
+            d = esc(&cut(&s.description, 90)),
+        );
+    }
+    let mut au_rows = String::new();
+    for a in &authors {
+        let kind = if a.is_ai { "AI" } else { "Человек" };
+        let _ = write!(
+            au_rows,
+            r#"<tr><td><a href="/author/{sl}" target="_blank">{n}</a></td><td>{r}</td><td>{kind}</td><td>{c}</td><td><form method="post" action="/desk/taxonomy/author/{sl}/delete"><button class="btn-sm">Удалить</button></form></td></tr>"#,
+            sl = esc(&a.slug),
+            n = esc(&a.name),
+            r = esc(&a.role),
+            c = a.count,
+        );
+    }
+    let nav = cms_nav_bar("/desk/taxonomy");
+    let body = format!(
+        r###"<div class="cabinet">
+  <header class="mc-head">
+    <div class="mc-head-left"><h1>Таксономия и авторы</h1><span class="mc-badge is-muted">{} тег. · {} сер. · {} авт.</span></div>
+    {nav}
+  </header>
+  <section class="cab-card">
+    <h3>Теги</h3>
+    <form method="post" action="/desk/taxonomy/tag/save" class="cab-form" style="display:grid;grid-template-columns:1fr 2fr auto;gap:8px;align-items:end">
+      <div><label>Название</label><input name="name" required placeholder="AI Agents"></div>
+      <div><label>Описание (SEO)</label><input name="description" placeholder="Агентные системы, MCP и оркестрация"></div>
+      <button class="btn-primary">Добавить тег</button>
+    </form>
+    <div class="jn-scroll" style="margin-top:10px"><table class="jn-table"><thead><tr><th>Тег</th><th>Слаг</th><th>Статей</th><th>Описание</th><th></th></tr></thead><tbody>{tag_rows}</tbody></table></div>
+  </section>
+  <section class="cab-card">
+    <h3>Серии и спецпроекты</h3>
+    <form method="post" action="/desk/taxonomy/series/save" class="cab-form">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <div><label>Название серии</label><input name="title" required placeholder="Анатомия автономных фабрик"></div>
+        <div><label>Слаг (необязательно)</label><input name="slug" placeholder="dark-factories"></div>
+      </div>
+      <label>Описание спецпроекта</label>
+      <input name="description" placeholder="Цикл расследований о графовых фабриках и проверке фактов">
+      <label>ID обложки из Медиатеки (необязательно)</label>
+      <input name="cover_media_id" placeholder="ID медиафайла">
+      <button class="btn-primary" style="margin-top:8px">Сохранить серию</button>
+    </form>
+    <div class="jn-scroll" style="margin-top:10px"><table class="jn-table"><thead><tr><th>Серия</th><th>Слаг</th><th>Статей</th><th>Описание</th><th></th></tr></thead><tbody>{ser_rows}</tbody></table></div>
+  </section>
+  <section class="cab-card">
+    <h3>Авторы и редакционные персоны</h3>
+    <form method="post" action="/desk/taxonomy/author/save" class="cab-form">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <div><label>Имя</label><input name="name" required placeholder="Отдел расследований PORF"></div>
+        <div><label>Должность / специализация</label><input name="role" placeholder="Корреспондент · Безопасность и инфраструктура"></div>
+      </div>
+      <label>Биография</label>
+      <textarea name="bio" rows="2" placeholder="Специализируется на первоисточниках, CVE и распределённых системах."></textarea>
+      <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" name="is_ai" value="1" checked style="width:auto"> AI-редакция (прозрачная маркировка на странице автора)</label>
+      <button class="btn-primary" style="margin-top:8px">Сохранить автора</button>
+    </form>
+    <div class="jn-scroll" style="margin-top:10px"><table class="jn-table"><thead><tr><th>Автор</th><th>Роль</th><th>Тип</th><th>Статей</th><th></th></tr></thead><tbody>{au_rows}</tbody></table></div>
+  </section>
+</div>"###,
+        tags.len(),
+        series.len(),
+        authors.len(),
+    );
+    Ok(shell("Таксономия и авторы", body))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct TagForm {
+    name: String,
+    description: String,
+}
+pub(super) async fn tag_save(Form(f): Form<TagForm>) -> Response {
+    match cms::upsert_tag(&f.name, &f.description) {
+        Ok(_) => axum::response::Redirect::to("/desk/taxonomy").into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+pub(super) async fn tag_delete(Route(slug): Route<String>) -> Response {
+    let _ = cms::delete_tag(&slug);
+    axum::response::Redirect::to("/desk/taxonomy").into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct SeriesForm {
+    slug: String,
+    title: String,
+    description: String,
+    cover_media_id: String,
+}
+pub(super) async fn series_save(Form(f): Form<SeriesForm>) -> Response {
+    match cms::upsert_series(&f.slug, &f.title, &f.description, &f.cover_media_id) {
+        Ok(_) => axum::response::Redirect::to("/desk/taxonomy").into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+pub(super) async fn series_delete(Route(slug): Route<String>) -> Response {
+    let _ = cms::delete_series(&slug);
+    axum::response::Redirect::to("/desk/taxonomy").into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct AuthorForm {
+    slug: String,
+    name: String,
+    role: String,
+    bio: String,
+    avatar_url: String,
+    is_ai: String,
+}
+pub(super) async fn author_save(Form(f): Form<AuthorForm>) -> Response {
+    match cms::upsert_author(
+        &f.slug,
+        &f.name,
+        &f.role,
+        &f.bio,
+        &f.avatar_url,
+        !f.is_ai.is_empty(),
+    ) {
+        Ok(_) => axum::response::Redirect::to("/desk/taxonomy").into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+pub(super) async fn author_delete(Route(slug): Route<String>) -> Response {
+    let _ = cms::delete_author(&slug);
+    axum::response::Redirect::to("/desk/taxonomy").into_response()
+}
+
+// =============================== /desk/access (RBAC & AUDIT) ===============================
+
+pub(super) fn access_page(created_token: Option<(String, String)>) -> Result<Html<String>> {
+    let tokens = cms::list_api_tokens()?;
+    let audit = cms::recent_audit(60)?;
+    let created_banner = if let Some((label, secret)) = created_token {
+        format!(
+            r#"<div class="box warning"><label>НОВЫЙ SCOPED-ТОКЕН СОЗДАН ({}) — СКОПИРУЙТЕ СЕЙЧАС</label><p>Секрет показывается один раз (в базе хранится только SHA-256): <code>{}</code></p></div>"#,
+            esc(&label),
+            esc(&secret)
+        )
+    } else {
+        String::new()
+    };
+    let mut tok_rows = String::new();
+    for t in &tokens {
+        let state = if t.active {
+            "активен"
+        } else {
+            "отозван"
+        };
+        let last = if t.last_used_at > 0 {
+            pulse::datetime(t.last_used_at)
+        } else {
+            "—".into()
+        };
+        let btn = if t.active {
+            format!(
+                r#"<form method="post" action="/desk/access/token/{}/revoke"><button class="btn-sm">Отозвать</button></form>"#,
+                esc(&t.id)
+            )
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            tok_rows,
+            r#"<tr><td><code>{}</code></td><td>{}</td><td><b>{}</b></td><td>{state}</td><td>{}</td><td>{btn}</td></tr>"#,
+            esc(&t.id),
+            esc(&t.label),
+            esc(&t.role),
+            esc(&last)
+        );
+    }
+    let mut aud_rows = String::new();
+    for a in &audit {
+        let _ = write!(
+            aud_rows,
+            r#"<tr><td>{}</td><td>{} <small>({})</small></td><td><b>{}</b></td><td><code>{}</code></td><td>{}</td></tr>"#,
+            esc(&pulse::datetime(a.at)),
+            esc(&a.actor),
+            esc(&a.role),
+            esc(&a.action),
+            esc(&a.target),
+            esc(&a.detail),
+        );
+    }
+    let role_opts: String = cms::VALID_ROLES
+        .iter()
+        .map(|r| format!(r#"<option value="{r}">{r}</option>"#))
+        .collect();
+    let nav = cms_nav_bar("/desk/access");
+    let body = format!(
+        r###"<div class="cabinet">
+  <header class="mc-head">
+    <div class="mc-head-left"><h1>Доступ (RBAC) и журнал аудита</h1><span class="mc-badge is-muted">{} токенов</span></div>
+    {nav}
+  </header>
+  {created_banner}
+  <section class="cab-card">
+    <h3>Создать ролевой API-токен</h3>
+    <p class="muted-sm">Роли: <code>admin</code> (полный доступ), <code>editor</code> (контент и главная), <code>reviewer</code> (чтение + аппрув), <code>api_agent</code> (только Publishing MCP и API), <code>seismograph</code> (только приём сигналов <code>/api/seismograph/signal</code>).</p>
+    <form method="post" action="/desk/access/token/create" class="cab-form" style="display:grid;grid-template-columns:2fr 1fr auto;gap:8px;align-items:end">
+      <div><label>Название токена</label><input name="label" required placeholder="Seismograph Bridge / Millwright Agent"></div>
+      <div><label>Роль</label><select name="role">{role_opts}</select></div>
+      <button class="btn-primary">Выпустить токен</button>
+    </form>
+    <div class="jn-scroll" style="margin-top:10px"><table class="jn-table"><thead><tr><th>ID</th><th>Название</th><th>Роль</th><th>Статус</th><th>Последний вход</th><th></th></tr></thead><tbody>{tok_rows}</tbody></table></div>
+  </section>
+  <section class="cab-card">
+    <h3>Журнал аудита (последние 60 действий)</h3>
+    <div class="jn-scroll"><table class="jn-table"><thead><tr><th>Время</th><th>Актор</th><th>Действие</th><th>Цель</th><th>Детали</th></tr></thead><tbody>{aud_rows}</tbody></table></div>
+  </section>
+</div>"###,
+        tokens.len()
+    );
+    Ok(shell("Доступ и аудит", body))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct CreateTokenForm {
+    label: String,
+    role: String,
+}
+
+pub(super) async fn token_create(Form(f): Form<CreateTokenForm>) -> Response {
+    match cms::create_api_token(&f.label, &f.role) {
+        Ok((info, secret)) => {
+            cms::record_audit("admin", "admin", "token_create", &info.id, &info.role);
+            render(access_page(Some((info.label, secret))))
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn token_revoke(Route(id): Route<String>) -> Response {
+    let _ = cms::revoke_api_token(&id);
+    cms::record_audit("admin", "admin", "token_revoke", &id, "");
+    axum::response::Redirect::to("/desk/access").into_response()
+}
+
+// =============================== /desk/newsletters (P2) ===============================
+
+pub(super) fn newsletters_page() -> Result<Html<String>> {
+    let d = db()?;
+    let mut sub_rows = String::new();
+    let mut active_cnt = 0usize;
+    let mut pending_cnt = 0usize;
+    if let Ok(mut st) = d.prepare(
+        "SELECT email,status,COALESCE(topics,''),COALESCE(cadence,'issue'),created_at
+         FROM subscribers ORDER BY created_at DESC LIMIT 100",
+    ) {
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        });
+        if let Ok(iter) = rows {
+            for (email, status, topics, cadence, created) in iter.flatten() {
+                if status == "active" {
+                    active_cnt += 1;
+                } else if status == "pending" {
+                    pending_cnt += 1;
+                }
+                let _ = write!(
+                    sub_rows,
+                    r#"<tr><td>{}</td><td><b>{}</b></td><td>{}</td><td>{}</td><td>{}</td></tr>"#,
+                    esc(&email),
+                    esc(&status),
+                    esc(if topics.is_empty() {
+                        "Все рубрики"
+                    } else {
+                        &topics
+                    }),
+                    esc(&cadence),
+                    esc(&pulse::datetime(created))
+                );
+            }
+        }
+    }
+    let issues = archive()?;
+    let preview = if let Some((num, iss)) = issues.first() {
+        let list: String = iss
+            .articles
+            .iter()
+            .filter(|a| a.is_public())
+            .map(|a| {
+                format!(
+                    r#"<li style="margin:6px 0"><b>{}</b> — {} <small>({})</small></li>"#,
+                    esc(&a.story.title),
+                    esc(&cut(&a.story.lead, 120)),
+                    esc(&a.section)
+                )
+            })
+            .collect();
+        format!(
+            r#"<div class="box"><label>ПРЕДПРОСМОТР ПИСЬМА · ВЫПУСК № {num:03} ({})</label><h3 style="margin:6px 0">{}</h3><p>{}</p><ul>{list}</ul></div>"#,
+            esc(&iss.date),
+            esc(&iss.title),
+            esc(&iss.letter)
+        )
+    } else {
+        "<p class=\"muted-sm\">Выпусков пока нет.</p>".into()
+    };
+    let nav = cms_nav_bar("/desk/newsletters");
+    let body = format!(
+        r###"<div class="cabinet">
+  <header class="mc-head">
+    <div class="mc-head-left"><h1>Рассылки и сегменты</h1><span class="mc-badge is-muted">{active_cnt} активн. · {pending_cnt} ждут подтверждения</span></div>
+    {nav}
+  </header>
+  <section class="cab-card">
+    <h3>Предпросмотр свежего дайджеста</h3>
+    {preview}
+  </section>
+  <section class="cab-card">
+    <h3>Подписчики и сегменты</h3>
+    <div class="jn-scroll"><table class="jn-table"><thead><tr><th>Email</th><th>Статус</th><th>Сегмент / рубрики</th><th>Периодичность</th><th>Дата</th></tr></thead><tbody>{sub_rows}</tbody></table></div>
+  </section>
+</div>"###
+    );
+    Ok(shell("Рассылки и сегменты", body))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct CrosspostForm {
+    channel: String,
+}
+
+pub(super) async fn crosspost_submit(
+    Route(id): Route<String>,
+    Form(f): Form<CrosspostForm>,
+) -> Response {
+    match cms::crosspost_article(&id, &f.channel).await {
+        Ok(_) => axum::response::Redirect::to(&format!("/desk/edit/{id}")).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            format!("Ошибка кросспостинга: {e:#}"),
+        )
+            .into_response(),
+    }
+}

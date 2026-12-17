@@ -508,6 +508,36 @@ pub(super) async fn sitemap_xml() -> Response {
             );
         }
     }
+    if let Ok(tags) = cms::list_tags_with_counts() {
+        for t in tags.into_iter().filter(|t| t.count > 0) {
+            let _ = write!(
+                xml,
+                "<url><loc>{}/tag/{}</loc></url>",
+                esc(&base),
+                esc(&t.slug)
+            );
+        }
+    }
+    if let Ok(series) = cms::list_series() {
+        for ser in series.into_iter().filter(|s| s.count > 0) {
+            let _ = write!(
+                xml,
+                "<url><loc>{}/series/{}</loc></url>",
+                esc(&base),
+                esc(&ser.slug)
+            );
+        }
+    }
+    if let Ok(authors) = cms::list_authors() {
+        for au in authors {
+            let _ = write!(
+                xml,
+                "<url><loc>{}/author/{}</loc></url>",
+                esc(&base),
+                esc(&au.slug)
+            );
+        }
+    }
     if !config().map(|c| c.server.public).unwrap_or(false)
         && let Ok(posts) = essays::list()
     {

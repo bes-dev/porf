@@ -537,3 +537,18 @@ blockquote{border-left:3px solid var(--accent);margin:16px 0;padding-left:20px;f
   .mc-ev{grid-template-columns:60px 1fr}
   .mc-ev-scope{display:none}
 }
+
+/* P1/P2/P3 AI-CMS & Seismograph UI helpers */
+.tax-pill{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;font-size:12.5px;border:1px solid var(--line);color:inherit;text-decoration:none;background:rgba(128,128,128,.06)}
+.tax-pill:hover{border-color:currentColor}
+.tax-author{font-weight:600}
+.tax-series{background:rgba(80,49,191,.1);border-color:rgba(80,49,191,.35)}
+.rev-diff{margin:6px 0 0;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,.04);border:1px solid var(--line);font:12px/1.45 ui-monospace,monospace;max-height:220px;overflow:auto;white-space:pre-wrap}
+.diff-add{display:block;background:rgba(22,163,74,.14);color:#166534}
+.diff-del{display:block;background:rgba(220,38,38,.13);color:#991b1b}
+.diff-ctx{display:block;opacity:.7}
+.media-fig{margin:16px 0}
+.media-fig img{width:100%;height:auto;max-height:480px;object-fit:cover;border-radius:8px;display:block}
+.media-fig figcaption{margin-top:6px;font-size:13px;opacity:.75}
+.seismo-badge{display:inline-block;padding:1px 6px;border-radius:4px;font:700 11px ui-monospace,monospace;background:rgba(185,28,28,.14);color:#b91c1c;margin-right:5px}
+.seismo-bs{background:rgba(217,119,6,.15);color:#b45309}

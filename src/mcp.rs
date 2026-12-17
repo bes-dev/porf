@@ -516,6 +516,40 @@ pub fn publish_tool_definitions() -> Value {
                 "type": "object",
                 "properties": { "limit": { "type": "integer", "default": 30 } }
             }
+        },
+        {
+            "name": "porf_set_article_taxonomy",
+            "description": "Назначить статье теги, серию, автора и флаг закрепления (pinned).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "tags_csv": { "type": "string", "description": "Теги через запятую" },
+                    "series_slug": { "type": "string" },
+                    "author_slug": { "type": "string" },
+                    "pinned": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
+            "name": "porf_set_frontpage",
+            "description": "Настроить курируемую главную (Hero-материал, плашку СРОЧНО и приоритетную серию).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "hero_article_id": { "type": "string" },
+                    "breaking_text": { "type": "string" },
+                    "breaking_url": { "type": "string" },
+                    "breaking_active": { "type": "boolean", "default": false },
+                    "featured_series": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "porf_list_tags",
+            "description": "Список всех тегов, серий и авторов издания с числом опубликованных статей.",
+            "inputSchema": { "type": "object", "properties": {} }
         }
     ])
 }
@@ -688,6 +722,45 @@ fn dispatch_publish_tool(name: &str, args: &Value) -> Result<Value> {
             let items = crate::cms::list_media(limit)?;
             Ok(json!({ "count": items.len(), "media": items }))
         }
+        "porf_set_article_taxonomy" => {
+            let id = args["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите id статьи"))?;
+            let tags_csv = args["tags_csv"].as_str().unwrap_or_default();
+            let series = args["series_slug"].as_str().unwrap_or_default();
+            let author = args["author_slug"].as_str().unwrap_or_default();
+            let pinned = args["pinned"].as_bool().unwrap_or(false);
+            crate::cms::set_article_taxonomy(id, series, author, pinned, tags_csv)?;
+            let updated = crate::cms::get_article_taxonomy(id)?;
+            Ok(serde_json::to_value(updated)?)
+        }
+        "porf_set_frontpage" => {
+            let cfg = crate::cms::FrontpageConfig {
+                hero_article_id: args["hero_article_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                breaking_text: args["breaking_text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                breaking_url: args["breaking_url"].as_str().unwrap_or_default().to_owned(),
+                breaking_active: args["breaking_active"].as_bool().unwrap_or(false),
+                featured_series: args["featured_series"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                updated_at: chrono::Local::now().timestamp(),
+            };
+            crate::cms::save_frontpage_config(&cfg)?;
+            Ok(serde_json::to_value(cfg)?)
+        }
+        "porf_list_tags" => Ok(json!({
+            "tags": crate::cms::list_tags_with_counts()?,
+            "series": crate::cms::list_series()?,
+            "authors": crate::cms::list_authors()?
+        })),
         _ => anyhow::bail!("Неизвестный инструмент Publishing MCP: {name}"),
     }
 }

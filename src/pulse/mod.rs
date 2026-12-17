@@ -121,6 +121,9 @@ pub struct Settings {
     /// Опциональные эмбеддинги (OpenAI-совместимый `/embeddings`) для семантической и кросс-языковой кластеризации.
     #[serde(default)]
     pub embeddings: Option<EmbeddingsConfig>,
+    /// URL внешнего монитора Seismograph (Situation Deck, например `http://127.0.0.1:7520`).
+    #[serde(default)]
+    pub seismograph_url: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Item {
