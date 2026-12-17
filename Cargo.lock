@@ -950,6 +950,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "millwright-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "millwright-drivers"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "millwright-core",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1105,6 +1134,8 @@ dependencies = [
  "chrono",
  "feed-rs",
  "futures-core",
+ "millwright-core",
+ "millwright-drivers",
  "reqwest",
  "rusqlite",
  "scraper",

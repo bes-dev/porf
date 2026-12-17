@@ -1,6 +1,6 @@
 # PORF
 
-**Personal Observatory for Research & Features** — self-hosted движок AI-генеративных онлайн-СМИ на Rust. В одном компактном исполняемом файле живут сборщик источников, графовый движок **Dark Factory 3.0**, живой **Пульс**, планировщик, SQLite (WAL + FTS5), PNG-генератор OpenGraph-карточек и веб-приложение. Node и Python для запуска не нужны.
+**Personal Observatory for Research & Features** — self-hosted движок AI-генеративных онлайн-СМИ на Rust. В одном компактном исполняемом файле живут сборщик источников, универсальный графовый движок тёмных фабрик [**Millwright**](../millwright/README.md) (`millwright-core` + `millwright-drivers`, Kam–Ullman статический верификатор, ACP v1 / OpenAI), живой **Пульс**, планировщик, SQLite (WAL + FTS5), PNG-генератор OpenGraph-карточек и веб-приложение. Node и Python для запуска не нужны.
 
 [Эксплуатация и серверный деплой (Docker / Caddy / systemd)](deploy/DEPLOY.md) · [Хостинг и бэкапы](docs/hosting.md) · [Пульс, сюжеты и сигналы](docs/pulse.md) · [Движок DarkFactory и ACP](docs/darkfactory.md)
 

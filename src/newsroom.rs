@@ -395,6 +395,7 @@ impl NewsroomExecutor {
             input_tokens: comp.usage.input_tokens,
             output_tokens: comp.usage.output_tokens,
             requests: comp.usage.requests,
+            cost_usd: comp.cost_usd,
         }
     }
 }
