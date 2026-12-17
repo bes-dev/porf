@@ -390,3 +390,7 @@ blockquote{border-left:3px solid var(--accent);margin:16px 0;padding-left:20px;f
 .topstory small a,.wireitem small a{font:inherit;color:var(--accent)}
 .pr-signal{border-left-color:var(--live)}.pr-signal label{color:var(--live)}
 .wireitem .origin{font:600 13px/1.3 var(--sans)}
+.dag-wrap{overflow-x:auto;padding:8px 0}
+.dag-svg{min-width:680px;width:100%;height:68px;display:block}
+.cab-state-pill.error,.cab-state-pill.rejected,.cab-state-pill.cancelled,.cab-state-pill.interrupted{color:var(--live)}
+.cab-state-pill.running{color:var(--accent)}

@@ -34,9 +34,20 @@ pub struct BackendSpec {
     /// Уровень рассуждений (`"low"`, `"medium"`, `"high"`).
     #[serde(default)]
     pub effort: String,
+    /// Опциональная цена за 1M входных токенов в USD (для аналитики расходов).
+    #[serde(default)]
+    pub input_cost_per_mtok: f64,
+    /// Опциональная цена за 1M выходных токенов в USD (для аналитики расходов).
+    #[serde(default)]
+    pub output_cost_per_mtok: f64,
 }
 
 impl BackendSpec {
+    pub fn cost_usd(&self, input_tokens: u64, output_tokens: u64) -> f64 {
+        (input_tokens as f64 * self.input_cost_per_mtok
+            + output_tokens as f64 * self.output_cost_per_mtok)
+            / 1_000_000.0
+    }
     pub fn key(&self) -> String {
         format!(
             "{}:{}:{}",
@@ -166,14 +177,20 @@ pub async fn complete(
     let started = Instant::now();
     let attempt = dispatch(&spec, &opts, prompt, &mut on_event).await;
     let ms = started.elapsed().as_millis() as u64;
-    let (level, note, reply, tokens) = match &attempt {
-        Ok(comp) => (
-            "info",
-            format!("{} ток.", comp.usage.total_tokens()),
-            comp.text.as_str(),
-            comp.usage.total_tokens(),
-        ),
-        Err(e) => ("error", format!("ошибка — {e:#}"), "", 0),
+    let (level, note, reply, in_tok, out_tok, tokens, cost_usd) = match &attempt {
+        Ok(comp) => {
+            let cost = spec.cost_usd(comp.usage.input_tokens, comp.usage.output_tokens);
+            (
+                "info",
+                format!("{} ток.", comp.usage.total_tokens()),
+                comp.text.as_str(),
+                comp.usage.input_tokens,
+                comp.usage.output_tokens,
+                comp.usage.total_tokens(),
+                cost,
+            )
+        }
+        Err(e) => ("error", format!("ошибка — {e:#}"), "", 0, 0, 0, 0.0),
     };
     crate::journal::write(
         level,
@@ -183,7 +200,7 @@ pub async fn complete(
             opts.role,
             ms as f64 / 1000.0
         ),
-        json!({"role":opts.role,"backend":key,"ms":ms,"tokens":tokens,"prompt_chars":prompt.chars().count(),"reply_chars":reply.chars().count()}),
+        json!({"role":opts.role,"backend":key,"ms":ms,"input_tokens":in_tok,"output_tokens":out_tok,"tokens":tokens,"cost_usd":cost_usd,"prompt_chars":prompt.chars().count(),"reply_chars":reply.chars().count()}),
         &format!("=== ЗАПРОС ===\n{prompt}\n\n=== ОТВЕТ ===\n{reply}"),
     );
 

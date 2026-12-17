@@ -60,6 +60,26 @@ fn store() -> Option<&'static Mutex<Connection>> {
 const KEEP_DAYS: i64 = 30;
 const KEEP_BODY_DAYS: i64 = 3;
 
+#[derive(Clone, Serialize)]
+pub struct LiveEntry {
+    pub id: i64,
+    pub at: i64,
+    pub level: String,
+    pub scope: String,
+    pub ctx: String,
+    pub msg: String,
+    pub detail: bool,
+}
+
+fn live_tx() -> &'static tokio::sync::broadcast::Sender<LiveEntry> {
+    static TX: OnceLock<tokio::sync::broadcast::Sender<LiveEntry>> = OnceLock::new();
+    TX.get_or_init(|| tokio::sync::broadcast::channel(256).0)
+}
+
+pub fn subscribe() -> tokio::sync::broadcast::Receiver<LiveEntry> {
+    live_tx().subscribe()
+}
+
 pub fn write(level: &str, scope: &str, msg: &str, data: Value, body: &str) {
     let ctx = context();
     let now = Local::now();
@@ -81,19 +101,23 @@ pub fn write(level: &str, scope: &str, msg: &str, data: Value, body: &str) {
     } else {
         data.to_string()
     };
+    let short_msg = cut(msg, 2000);
+    let has_detail = !data.is_empty() || !body.is_empty();
     let _ = d.execute(
         "INSERT INTO journal(at,level,scope,ctx,msg,data,body) VALUES(?,?,?,?,?,?,?)",
-        params![
-            at,
-            level,
-            scope,
-            ctx,
-            cut(msg, 2000),
-            data,
-            cut(body, 400_000)
-        ],
+        params![at, level, scope, ctx, short_msg, data, cut(body, 400_000)],
     );
-    if d.last_insert_rowid() % 500 == 0 {
+    let row_id = d.last_insert_rowid();
+    let _ = live_tx().send(LiveEntry {
+        id: row_id,
+        at,
+        level: level.to_owned(),
+        scope: scope.to_owned(),
+        ctx,
+        msg: short_msg,
+        detail: has_detail,
+    });
+    if row_id % 500 == 0 {
         let day = 86_400_000;
         let _ = d.execute("DELETE FROM journal WHERE at<?", [at - KEEP_DAYS * day]);
         let _ = d.execute(
@@ -220,7 +244,7 @@ pub struct SourceHealth {
 pub fn sources(since: i64) -> Result<Vec<SourceHealth>> {
     query(
         "SELECT json_extract(data,'$.url'),count(*),sum(level='info'),cast(avg(json_extract(data,'$.ms')) AS INTEGER),max(at),level,msg
- FROM journal WHERE scope='fetch' AND at>=? GROUP BY 1 ORDER BY level='info',count(*)-sum(level='info') DESC,1",
+ FROM journal WHERE scope='fetch' AND at>=? AND json_extract(data,'$.url') IS NOT NULL GROUP BY 1 ORDER BY level='info',count(*)-sum(level='info') DESC,1",
         [since],
         |r| {
             Ok(SourceHealth {
@@ -241,11 +265,14 @@ pub struct ModelLoad {
     pub calls: u32,
     pub failed: u32,
     pub ms: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
     pub tokens: u64,
+    pub cost_usd: f64,
 }
 pub fn models(since: i64) -> Result<Vec<ModelLoad>> {
     query(
-        "SELECT json_extract(data,'$.role'),json_extract(data,'$.backend'),count(*),sum(level!='info'),cast(avg(json_extract(data,'$.ms')) AS INTEGER),coalesce(sum(json_extract(data,'$.tokens')),0)
+        "SELECT coalesce(json_extract(data,'$.role'),''),coalesce(json_extract(data,'$.backend'),''),count(*),sum(level!='info'),cast(avg(json_extract(data,'$.ms')) AS INTEGER),coalesce(sum(json_extract(data,'$.input_tokens')),0),coalesce(sum(json_extract(data,'$.output_tokens')),0),coalesce(sum(json_extract(data,'$.tokens')),0),coalesce(sum(json_extract(data,'$.cost_usd')),0.0)
  FROM journal WHERE scope='llm' AND at>=? GROUP BY 1,2 ORDER BY 3 DESC",
         [since],
         |r| {
@@ -255,7 +282,10 @@ pub fn models(since: i64) -> Result<Vec<ModelLoad>> {
                 calls: r.get(2)?,
                 failed: r.get(3)?,
                 ms: r.get(4)?,
-                tokens: r.get(5)?,
+                input_tokens: r.get(5)?,
+                output_tokens: r.get(6)?,
+                tokens: r.get(7)?,
+                cost_usd: r.get(8)?,
             })
         },
     )

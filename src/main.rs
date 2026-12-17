@@ -64,6 +64,12 @@ impl Default for ServerConfig {
     }
 }
 
+#[derive(Clone, Default, Deserialize)]
+pub struct AlertsConfig {
+    #[serde(default)]
+    pub webhook_url: String,
+}
+
 #[derive(Clone, Deserialize)]
 struct Config {
     #[serde(default)]
@@ -76,6 +82,8 @@ struct Config {
     server: ServerConfig,
     #[serde(default)]
     telegram: Option<delivery::TelegramConfig>,
+    #[serde(default)]
+    alerts: AlertsConfig,
     #[serde(default)]
     editorial_initiative: bool,
     #[serde(default)]
@@ -108,39 +116,85 @@ struct Config {
     weekday: u32,
     hour: u32,
 }
-/// Разбирает и проверяет текст magazine.toml.
+/// Разбирает и подробно проверяет текст magazine.toml.
 fn parse(raw: &str) -> Result<Config> {
     let c: Config = toml::from_str(raw)?;
     ensure!(
-        (1..=7).contains(&c.weekday)
-            && (c.sections.is_empty()
-                || (c.sections.len() == c.articles
-                    && c.sections
-                        .iter()
-                        .collect::<std::collections::HashSet<_>>()
-                        .len()
-                        == c.articles))
-            && c.pulse
-                .as_ref()
-                .is_none_or(|p| (5..=1440).contains(&p.interval_minutes)
-                    && (1..=24).contains(&p.brief_hours))
-            && c.hour < 24
-            && c.backup_days <= 90
-            && (c.topics.is_empty()
-                || (!c.sections.is_empty()
-                    && c.topics
-                        .iter()
-                        .all(|t| !t.name.is_empty() && !c.sections.contains(&t.name))
-                    && c.topics
-                        .iter()
-                        .map(|t| &t.name)
-                        .collect::<std::collections::HashSet<_>>()
-                        .len()
-                        == c.topics.len()))
-            && (1..=8).contains(&c.articles)
-            && !c.model.trim().is_empty(),
-        "Проверьте настройки журнала: sections и articles, расписание, pulse, topics, model"
+        (1..=7).contains(&c.weekday),
+        "weekday должен быть от 1 (пн) до 7 (вс)"
     );
+    ensure!(c.hour < 24, "hour должен быть от 0 до 23");
+    ensure!(c.backup_days <= 90, "backup_days должен быть от 0 до 90");
+    ensure!(
+        (1..=8).contains(&c.articles),
+        "articles должен быть от 1 до 8"
+    );
+    ensure!(!c.model.trim().is_empty(), "model не может быть пустым");
+    ensure!(
+        c.sections.is_empty()
+            || (c.sections.len() == c.articles
+                && c.sections
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    == c.articles),
+        "sections ({}) должен содержать ровно articles ({}) уникальных рубрик",
+        c.sections.len(),
+        c.articles
+    );
+    if let Some(p) = &c.pulse {
+        ensure!(
+            (5..=1440).contains(&p.interval_minutes),
+            "pulse.interval_minutes должен быть от 5 до 1440"
+        );
+        ensure!(
+            (1..=24).contains(&p.brief_hours),
+            "pulse.brief_hours должен быть от 1 до 24"
+        );
+    }
+    if !c.topics.is_empty() {
+        ensure!(!c.sections.is_empty(), "topics требуют заданного sections");
+        ensure!(
+            c.topics
+                .iter()
+                .all(|t| !t.name.is_empty() && !c.sections.contains(&t.name))
+                && c.topics
+                    .iter()
+                    .map(|t| &t.name)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    == c.topics.len(),
+            "Имена topics должны быть непустыми, уникальными и не пересекаться с sections"
+        );
+    }
+    ensure!(
+        c.server.bind.parse::<std::net::SocketAddr>().is_ok(),
+        "server.bind должен быть в формате IP:PORT (сейчас '{}')",
+        c.server.bind
+    );
+    for (name, spec) in [
+        ("default", &c.roles.default),
+        ("scout", &c.roles.scout),
+        ("reporter", &c.roles.reporter),
+        ("writer", &c.roles.writer),
+        ("factchecker", &c.roles.factchecker),
+        ("editor", &c.roles.editor),
+        ("fast", &c.roles.fast),
+    ] {
+        if let Some(s) = spec {
+            let drv = s.effective_driver();
+            ensure!(
+                matches!(drv, "acp" | "openai"),
+                "roles.{name}: неизвестный драйвер '{drv}' (поддерживаются acp и openai)"
+            );
+            if drv == "openai" {
+                ensure!(
+                    !s.base_url.trim().is_empty(),
+                    "roles.{name}: для драйвера openai требуется base_url"
+                );
+            }
+        }
+    }
     Ok(c)
 }
 fn config_cache() -> &'static Mutex<Option<(PathBuf, SystemTime, Config)>> {

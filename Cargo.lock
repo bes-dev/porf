@@ -1104,6 +1104,7 @@ dependencies = [
  "axum",
  "chrono",
  "feed-rs",
+ "futures-core",
  "reqwest",
  "rusqlite",
  "scraper",

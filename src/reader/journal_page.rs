@@ -100,7 +100,7 @@ fn sources_card(since: i64) -> Result<String> {
         .filter(|s| known.contains(&s.url))
         .map(|s| {
             format!(
-                r#"<tr class="{}"><td><a href="{url}" target="_blank" rel="noreferrer">{url}</a></td><td>{}/{}</td><td>{} мс</td><td>{}</td><td>{}</td><td class="jn-acts">{}</td></tr>"#,
+                r#"<tr class="{}"><td><a href="{url}" target="_blank" rel="noreferrer">{url}</a></td><td>{}/{}</td><td>{} мс</td><td>{}</td><td>{}</td><td class="jn-acts">{}{}</td></tr>"#,
                 if s.last_ok { "" } else { "error" },
                 s.ok,
                 s.total,
@@ -111,6 +111,7 @@ fn sources_card(since: i64) -> Result<String> {
                 } else {
                     esc(s.last_msg.trim_start_matches(&s.url).trim_start_matches(" · "))
                 },
+                act("test", &s.url, "Тест"),
                 act("muted", &s.url, "Заглушить"),
                 url = esc(&s.url),
             )
@@ -136,7 +137,7 @@ fn registry_card() -> Result<String> {
                 _ => ("заглушён", act("active", &c.url, "Включить")),
             };
             format!(
-                r#"<tr class="{}"><td><a href="{url}" target="_blank" rel="noreferrer">{}</a></td><td>{state}</td><td>{}</td><td>{}</td><td>{}</td><td class="jn-acts">{toggle}{}</td></tr>"#,
+                r#"<tr class="{}"><td><a href="{url}" target="_blank" rel="noreferrer">{}</a></td><td>{state}</td><td>{}</td><td>{}</td><td>{}</td><td class="jn-acts">{}{toggle}{}</td></tr>"#,
                 if c.state == "muted" { "error" } else { "" },
                 esc(if c.title.is_empty() { &c.url } else { &c.title }),
                 match c.origin.as_str() {
@@ -146,6 +147,7 @@ fn registry_card() -> Result<String> {
                 },
                 clock(c.added * 1000),
                 esc(&c.note),
+                act("test", &c.url, "Тест"),
                 act("remove", &c.url, "Убрать"),
                 url = esc(&c.url),
             )
@@ -156,23 +158,37 @@ fn registry_card() -> Result<String> {
     ))
 }
 fn models_card(since: i64) -> Result<String> {
-    let rows: String = journal::models(since)?
+    let list = journal::models(since)?;
+    let total_cost: f64 = list.iter().map(|m| m.cost_usd).sum();
+    let rows: String = list
         .iter()
         .map(|m| {
+            let cost = if m.cost_usd > 0.0 {
+                format!("${:.4}", m.cost_usd)
+            } else {
+                "—".into()
+            };
             format!(
-                r#"<tr class="{}"><td>{}</td><td>{}</td><td>{}</td><td>{:.1} с</td><td>{}</td><td>{}</td></tr>"#,
+                r#"<tr class="{}"><td>{}</td><td>{}</td><td>{}</td><td>{:.1} с</td><td>{} ({}+{})</td><td>{cost}</td><td>{}</td></tr>"#,
                 if m.failed > 0 { "warn" } else { "" },
                 esc(&m.role),
                 esc(&m.backend),
                 m.calls,
                 f64::from(m.ms) / 1000.0,
                 m.tokens,
+                m.input_tokens,
+                m.output_tokens,
                 m.failed
             )
         })
         .collect();
+    let foot = if total_cost > 0.0 {
+        format!(r#"<p class="mono-sm">Оценка расхода за период: ${total_cost:.4}</p>"#)
+    } else {
+        String::new()
+    };
     Ok(format!(
-        r#"<table class="jn-table"><thead><tr><th>Роль</th><th>Модель</th><th>Вызовов</th><th>В среднем</th><th>Токенов</th><th>Сбоев</th></tr></thead><tbody>{rows}</tbody></table>"#
+        r#"<table class="jn-table"><thead><tr><th>Роль</th><th>Модель</th><th>Вызовов</th><th>В среднем</th><th>Токенов (in+out)</th><th>Стоимость</th><th>Сбоев</th></tr></thead><tbody>{rows}</tbody></table>{foot}"#
     ))
 }
 pub(super) fn panels() -> Result<String> {

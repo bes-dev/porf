@@ -314,7 +314,7 @@ if($('.cabinet')){
     $('#factory-runs').replaceChildren();
     for(const fr of d.factory_runs){
      const row=document.createElement('div');row.className=fr.status;
-     const l=document.createElement('b');l.textContent=fr.title+' ['+fr.state+']';
+     const l=document.createElement('a');l.href='/runs/'+encodeURIComponent(fr.run_id);l.style.fontWeight='600';l.textContent=fr.title+' ['+fr.state+']';
      const v=document.createElement('span');v.textContent=fr.status+' · req '+fr.requests+' · tok '+fr.tokens+(fr.note?' · '+fr.note:'');
      row.append(l,v);$('#factory-runs').append(row);
     }
@@ -325,26 +325,28 @@ if($('.cabinet')){
  updateDesk();
  setInterval(()=>{if(!document.hidden)updateDesk()},15000);
 
- // Live EventHub log stream
+ // Live SSE stream for factory events (fallback to /events if EventSource unavailable)
  if($('#live-log')){
-  let seq=0;
-  async function pollEvents(){
-   try{
-    const r=await fetch('/events?since='+seq);
-    if(r.ok){
-     const list=await r.json();
-     for(const ev of list){
-      seq=Math.max(seq,ev.seq);
-      const line='['+new Date(ev.stamp*1000).toLocaleTimeString('ru-RU')+'] '+ev.run_id+' · '+ev.state+' ('+ev.kind+'): '+ev.message+'\n';
-      $('#live-log').textContent=($('#live-log').textContent+line).slice(-6000);
-      $('#live-log').scrollTop=$('#live-log').scrollHeight;
-     }
-    }
-   }catch{}
-   setTimeout(pollEvents,1500);
-  }
-  pollEvents();
+  const logEl=$('#live-log');
+  const appendEv=ev=>{
+   const line='['+new Date(ev.stamp*1000).toLocaleTimeString()+'] '+ev.run_id+' · '+ev.state+' ('+ev.kind+'): '+ev.message+'\n';
+   logEl.textContent=(logEl.textContent+line).slice(-8000);
+   logEl.scrollTop=logEl.scrollHeight;
+  };
+  fetch('/events?since=0').then(r=>r.ok?r.json():[]).then(list=>list.forEach(appendEv)).catch(()=>{});
+  const es=new EventSource('/stream/events');
+  es.addEventListener('factory',e=>{try{appendEv(JSON.parse(e.data));updateDesk()}catch{}});
  }
+ // Cancel / Retry controls on /runs/{id}
+ document.querySelectorAll('[data-run-act]').forEach(b=>b.onclick=async()=>{
+  b.disabled=true;
+  const out=$('#run-act-out');
+  try{
+   const r=await fetch('/runs/'+encodeURIComponent(b.dataset.runId)+'/'+b.dataset.runAct,{method:'POST'});
+   if(out)out.textContent=await r.text();
+   setTimeout(()=>location.reload(),900);
+  }catch(err){if(out)out.textContent=err.message;b.disabled=false}
+ });
 }
 
 // 7. Dedicated /pulse page filters & hearting
@@ -407,20 +409,24 @@ if($('#jn-rows')){
   if(next?.classList.contains('jn-detail'))next.remove();
   else tr.insertAdjacentHTML('afterend',await html('/journal/'+tr.dataset.id));
  };
- const tick=async()=>{
+ const refreshPanels=async()=>{
   if(document.hidden)return;
+  const scrolls=[...panels.querySelectorAll('.jn-scroll')].map(el=>el.scrollTop);
   panels.innerHTML=await html('/journal/panels');
-  if(!form.live.checked)return;
-  const top=rows.querySelector('tr[data-id]');
-  const fresh=await html(query(top?top.dataset.id:0));
-  if(fresh.trim())rows.insertAdjacentHTML('afterbegin',fresh);
+  panels.querySelectorAll('.jn-scroll').forEach((el,i)=>{if(scrolls[i])el.scrollTop=scrolls[i]});
  };
  panels.onclick=async e=>{
   const b=e.target.closest('[data-run],[data-ch]');if(!b)return;
   b.disabled=true;
-  if(b.dataset.run)await fetch('/control/run/'+encodeURIComponent(b.dataset.run),{method:'POST'});
-  else await channel(b.dataset.url,b.dataset.ch);
-  tick();
+  if(b.dataset.run){await fetch('/control/run/'+encodeURIComponent(b.dataset.run),{method:'POST'});refreshPanels()}
+  else if(b.dataset.ch==='test'){
+   const r=await fetch('/channels/test',{method:'POST',body:new URLSearchParams({url:b.dataset.url,action:'test'})});
+   const msg=await r.text();
+   b.title=msg;
+   const out=$('#jn-add output');if(out)out.textContent=b.dataset.url+': '+msg;
+   b.disabled=false;
+  }
+  else {await channel(b.dataset.url,b.dataset.ch);refreshPanels()}
  };
  const channel=(url,action)=>fetch('/channels',{method:'POST',body:new URLSearchParams({url,action})});
  const add=$('#jn-add');
@@ -429,9 +435,32 @@ if($('#jn-rows')){
   const r=await channel(add.url.value,'active');
   add.querySelector('output').textContent=r.ok?'Подключён':await r.text();
   if(r.ok)add.reset();
-  tick();
+  refreshPanels();
  };
- setInterval(tick,3000);
+ const es=new EventSource('/stream/events');
+ es.addEventListener('journal',e=>{
+  if(!form.live.checked)return;
+  try{
+   const ev=JSON.parse(e.data);
+   const fd=Object.fromEntries(new FormData(form));
+   if(fd.level&&(fd.level==='error'?ev.level!=='error':(fd.level==='warn'&&ev.level==='info')))return;
+   if(fd.scope&&ev.scope!==fd.scope)return;
+   if(fd.q&&!(ev.msg+' '+ev.ctx).toLowerCase().includes(fd.q.toLowerCase()))return;
+   const tr=document.createElement('tr');
+   tr.className=ev.level;tr.dataset.id=ev.id;
+   if(ev.detail)tr.dataset.detail='';
+   const t=new Date(ev.at).toLocaleTimeString();
+   tr.innerHTML='<td class="jt"></td><td class="jl"></td><td class="js"></td><td class="jm"></td>';
+   tr.children[0].textContent=t;
+   tr.children[1].textContent=ev.level;
+   tr.children[2].textContent=ev.scope;
+   if(ev.ctx){const b=document.createElement('b');b.textContent=ev.ctx+' ';tr.children[3].append(b)}
+   tr.children[3].append(document.createTextNode(ev.msg));
+   rows.prepend(tr);
+   while(rows.children.length>250)rows.lastElementChild.remove();
+  }catch{}
+ });
+ setInterval(refreshPanels,10000);
 }
 
 // 8. Язык интерфейса: подписи, которые скрипт вставляет на лету, переводятся тем же словарём,

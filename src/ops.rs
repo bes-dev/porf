@@ -3,6 +3,40 @@ use chrono::{Days, NaiveDate, NaiveDateTime};
 use rusqlite::OptionalExtension;
 use std::path::Path;
 
+pub async fn alert(c: &Config, key: &str, title: &str, detail: &str) {
+    static SENT: OnceLock<Mutex<std::collections::HashMap<String, i64>>> = OnceLock::new();
+    let now = Local::now().timestamp();
+    {
+        let mut map = SENT
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if map.get(key).is_some_and(|&t| now - t < 3600) {
+            return;
+        }
+        map.insert(key.to_owned(), now);
+    }
+    warn!("alert", "{title}: {detail}");
+    let text = format!("⚠ {NAME} · {title}\n{detail}");
+    let _ = delivery::telegram_send(c, &text).await;
+    let url = c.alerts.webhook_url.trim();
+    if !url.is_empty()
+        && let Ok(cl) = desk::client()
+    {
+        let _ = cl
+            .post(url)
+            .json(&json!({
+                "service": NAME.to_string(),
+                "title": title,
+                "detail": detail,
+                "text": text,
+                "stamp": now
+            }))
+            .send()
+            .await;
+    }
+}
+
 pub fn check_quota(limit: usize) -> Result<()> {
     let d = db()?;
     let today = Local::now().date_naive().to_string();
@@ -239,7 +273,17 @@ async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
     .await;
     let (state, note) = match result {
         Ok(()) => ("done", String::new()),
-        Err(e) => ("error", cut(&e.to_string(), 200)),
+        Err(e) => {
+            let msg = cut(&e.to_string(), 200);
+            alert(
+                c,
+                &format!("job:{kind}"),
+                &format!("Сбой задачи «{kind}»"),
+                &msg,
+            )
+            .await;
+            ("error", msg)
+        }
     };
     db()?.execute(
         "UPDATE runs SET state=?,note=?,changed=unixepoch() WHERE job=? AND slot=?",

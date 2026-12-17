@@ -2,12 +2,16 @@ mod desk_page;
 mod front;
 mod journal_page;
 mod pulse_page;
+mod runs_page;
 use super::*;
 use axum::{
     Router,
     extract::{Form, Path as Route, Query},
     http::StatusCode,
-    response::{Html, IntoResponse, Response},
+    response::{
+        Html, IntoResponse, Response,
+        sse::{Event as SseEvent, KeepAlive, Sse},
+    },
     routing::{get, post},
 };
 use rusqlite::OptionalExtension;
@@ -792,6 +796,14 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             post(desk_page::delete_feedback),
         )
         .route("/events", get(live_events))
+        .route("/stream/events", get(sse_events))
+        .route(
+            "/runs/{id}",
+            get(|Route(id): Route<String>| async move { render(runs_page::page(&id)) }),
+        )
+        .route("/runs/{id}/cancel", post(runs_page::cancel))
+        .route("/runs/{id}/retry", post(runs_page::retry))
+        .route("/channels/test", post(channel_test))
         .route("/investigate", post(order_investigation))
         .route("/stream/post", post(stream_post))
         .route("/stream/investigate/{id}", post(stream_investigate))
@@ -1290,6 +1302,104 @@ async fn control(Route(action): Route<String>) -> Response {
 #[serde(default)]
 struct SinceQuery {
     since: u64,
+}
+
+async fn channel_test(Form(f): Form<ChannelForm>) -> Response {
+    let raw = f.url.trim();
+    if raw.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Укажите URL источника").into_response();
+    }
+    let (url, _, _) = channels::classify(raw);
+    let Ok(cl) = desk::client() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let started = std::time::Instant::now();
+    match desk::load(&cl, &url).await {
+        Ok(bytes) => {
+            let ms = started.elapsed().as_millis();
+            if let Ok(feed) = feed_rs::parser::parse(&bytes[..]) {
+                let sample: Vec<String> = feed
+                    .entries
+                    .iter()
+                    .take(3)
+                    .filter_map(|e| e.title.as_ref().map(|t| cut(&t.content, 60)))
+                    .collect();
+                format!(
+                    "OK · {ms} мс · {} записей{}",
+                    feed.entries.len(),
+                    if sample.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", sample.join(" | "))
+                    }
+                )
+                .into_response()
+            } else if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                let hits = v["hits"]
+                    .as_array()
+                    .or_else(|| v.as_array())
+                    .map_or(0, Vec::len);
+                format!(
+                    "OK · {ms} мс · JSON ({hits} элементов, {} КБ)",
+                    bytes.len() / 1024
+                )
+                .into_response()
+            } else {
+                let (title, body) = desk::extract(&bytes);
+                format!(
+                    "OK · {ms} мс · HTML «{}» ({} симв.)",
+                    cut(&title, 60),
+                    body.chars().count()
+                )
+                .into_response()
+            }
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("Ошибка: {e:#}")).into_response(),
+    }
+}
+
+async fn sse_events()
+-> Sse<impl futures_core::Stream<Item = Result<SseEvent, std::convert::Infallible>>> {
+    let mut f_rx = factory::runtime::hub().subscribe();
+    let mut j_rx = journal::subscribe();
+    let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                ev = f_rx.recv() => {
+                    if let Ok(ev) = ev
+                        && let Ok(data) = serde_json::to_string(&ev)
+                        && tx.send(SseEvent::default().event("factory").data(data)).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                ev = j_rx.recv() => {
+                    if let Ok(ev) = ev
+                        && let Ok(data) = serde_json::to_string(&ev)
+                        && tx.send(SseEvent::default().event("journal").data(data)).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                else => break,
+            }
+        }
+    });
+    let stream = SseChannelStream(rx);
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+struct SseChannelStream(tokio::sync::mpsc::Receiver<SseEvent>);
+
+impl futures_core::Stream for SseChannelStream {
+    type Item = Result<SseEvent, std::convert::Infallible>;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx).map(|opt| opt.map(Ok))
+    }
 }
 
 async fn live_events(Query(q): Query<SinceQuery>) -> Response {

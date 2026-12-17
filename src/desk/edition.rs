@@ -99,14 +99,16 @@ impl Edition {
             }
             let c = self.cfg.clone();
             let date = self.date.clone();
+            let parent_id = format!("issue-{date}");
             let permits = permits.clone();
             jobs.spawn(journal::carry(async move {
                 let _token = permits.acquire().await?;
                 let brief = story_brief(&c, &b.section);
+                let child_id = format!("issue-{date}-story{index}");
                 let res = newsroom::article_for_issue(
                     &c,
                     newsroom::Assignment {
-                        run_id: format!("issue-{date}-story{index}"),
+                        run_id: child_id.clone(),
                         topic: &b.angle,
                         thread: &b.thread,
                         section: &b.section,
@@ -117,7 +119,12 @@ impl Edition {
                         min_sources: 1,
                     },
                 )
-                .await?;
+                .await;
+                if let Ok(d) = db() {
+                    let _ = factory::runtime::set_parent(&d, &child_id, &parent_id);
+                    let _ = factory::runtime::rollup_children(&d, &parent_id);
+                }
+                let res = res?;
                 if res.is_none() {
                     warn!(
                         "desk",
