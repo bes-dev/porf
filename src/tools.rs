@@ -194,8 +194,8 @@ pub async fn search_web(query: &str, scope: &str, limit: usize) -> Result<Value>
     Ok(json!({ "query": query, "count": hits.len(), "results": hits }))
 }
 
-/// Fetches an HTTPS URL (handling arXiv /abs/ -> /html/ and GitHub README cleanly),
-/// stores the full cleaned text in the run's Source Vault, and returns metadata + excerpt.
+/// Загружает HTTPS-страницу (переписывая arXiv /abs/ -> /html/),
+/// сохраняет очищенный текст в Source Vault и возвращает метаданные с фрагментом.
 pub async fn fetch_source(work_dir: &Path, raw_url: &str) -> Result<Value> {
     let mut url = desk::canonical(raw_url)?;
     if url.starts_with("https://arxiv.org/abs/") {

@@ -36,7 +36,6 @@ case "${1:-status}" in
     plutil -insert EnvironmentVariables -dictionary "$tmp"
     put EnvironmentVariables.HOME "$HOME"
     put EnvironmentVariables.PATH "$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-    if command -v elmee >/dev/null; then put EnvironmentVariables.PORF_ELMEE "$(command -v elmee)"; fi
     put StandardErrorPath "$root/var/newsroom.log"
     put StandardOutPath "$root/var/newsroom.log"
     plutil -lint "$tmp"

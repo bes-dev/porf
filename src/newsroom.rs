@@ -1,10 +1,8 @@
-//! PORF 2.0 DarkFactory Newsroom Graph.
-//!
-//! Compiles an entire investigative journalism pipeline into the universal `factory` FSM:
-//!   ingest -> field_report (ACP+MCP or multi-source dig) -> verify_vault -> viable_check
-//!   -> beat_sheet -> draft (Хакер few-shot + rich blocks)
-//!   -> qa_loop (max 2 iters: Rust anti-slop/citation linter + cross-model factchecker + surgical fix)
-//!   -> final_route -> polish (headline/lead/TL;DR written LAST) -> publish -> done!
+//! Граф редакции PORF (единственный конвейер написания статей):
+//!   ingest -> field_report (ACP+MCP или разбор Source Vault) -> verify_vault -> viable_check
+//!   -> beat_sheet -> draft (few-shot + журнальные блоки)
+//!   -> qa_loop (до 4 кругов: Rust-линтер + кросс-модельный фактчекер + точечная правка)
+//!   -> final_route -> polish (заголовок и лид в конце) -> publish -> done!
 
 use crate::factory::acp::McpServerSpec;
 use crate::factory::guard::{Scalar, ScalarBus};

@@ -394,7 +394,7 @@ if($('#wire')){
  });
 }
 
-// 7. Журнал редакции (/journal) — живой лог, панели и ручной запуск задач
+// 8. Журнал редакции (/journal) — живой лог, панели и ручной запуск задач
 if($('#jn-rows')){
  const rows=$('#jn-rows'),form=$('#jn-filter'),panels=$('#jn-panels');
  const html=async url=>(await fetch(url)).text();
