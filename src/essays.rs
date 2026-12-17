@@ -382,7 +382,7 @@ pub async fn refresh(c: &Config) -> Result<()> {
             .enumerate()
             .map(|(i, p)| json!([i.to_string(), p.author, p.title, cut(&p.body, 800)]))
             .collect::<Vec<_>>();
-        let cards:Vec<Card>=stage(c,"headlines",format!(r#"Переведи на русский заголовки авторских постов, сохрани названия продуктов. Напиши по одному ясному русскому предложению о предмете каждого текста по его началу, без домыслов. Верни JSON-массив в том же порядке [{{"id":"0","title":"заголовок","intro":"о чём текст"}}]. Данные {}"#,json!(input)),|cards:&Vec<Card>|{ensure!(cards.len()==chunk.len()&&cards.iter().enumerate().all(|(i,x)|x.id==i.to_string()&&!x.title.is_empty()),"Нарушена нумерация");Ok(())}).await?;
+        let cards:Vec<Card>=stage(c,"headlines",format!(r#"Переведи {TO_LANGUAGE} заголовки авторских постов, сохрани названия продуктов. Напиши по одному ясному предложению {IN_LANGUAGE} о предмете каждого текста по его началу, без домыслов. Верни JSON-массив в том же порядке [{{"id":"0","title":"заголовок","intro":"о чём текст"}}]. Данные {}"#,json!(input)),|cards:&Vec<Card>|{ensure!(cards.len()==chunk.len()&&cards.iter().enumerate().all(|(i,x)|x.id==i.to_string()&&!x.title.is_empty()),"Нарушена нумерация");Ok(())}).await?;
         for (p, h) in chunk.iter().zip(cards) {
             let mut post = (**p).clone();
             post.russian = h.title;
@@ -433,7 +433,7 @@ async fn parts(c: Config, p: Post, chunks: Vec<Vec<String>>) -> Result<Vec<Strin
         let permits = permits.clone();
         jobs.spawn(journal::carry(async move{
  let _permit=permits.acquire().await?;
-         let lines:Vec<String>=stage(&c,"translate",format!(r#"Переведи целиком на русский фрагмент поста {} «{}». Сохрани авторский голос, тон, шутки и точные оговорки. Без стилизации под голос издания, пересказа, дополнений или купюр. Не меняй имена продуктов, код и URL. Оставь маркеры заголовков ##. Верни JSON-массив строк, строго по одной строке на каждый входной абзац, всего {}. Входные данные {}"#,p.author,p.title,chunk.len(),json!(chunk)),|a:&Vec<String>|{ensure!(a.len()==chunk.len()&&a.iter().all(|s|!s.trim().is_empty()),"Нужно {} непустых абзацев",chunk.len());Ok(())}).await?;
+         let lines:Vec<String>=stage(&c,"translate",format!(r#"Переведи целиком {TO_LANGUAGE} фрагмент поста {} «{}». Сохрани авторский голос, тон, шутки и точные оговорки. Без стилизации под голос издания, пересказа, дополнений или купюр. Не меняй имена продуктов, код и URL. Оставь маркеры заголовков ##. Верни JSON-массив строк, строго по одной строке на каждый входной абзац, всего {}. Входные данные {}"#,p.author,p.title,chunk.len(),json!(chunk)),|a:&Vec<String>|{ensure!(a.len()==chunk.len()&&a.iter().all(|s|!s.trim().is_empty()),"Нужно {} непустых абзацев",chunk.len());Ok(())}).await?;
  Ok::<_,anyhow::Error>((idx,lines))
  }));
     }

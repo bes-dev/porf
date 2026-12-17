@@ -259,11 +259,11 @@ pub(super) fn home() -> Result<Html<String>> {
         let lead = &i.articles[0];
         write!(
             s,
-            r#"<a class="lead-split" href="/read/{}"><div class="lead-copy"><label>{} · {} мин · {} источников</label><h1>{}</h1><p>{}</p></div><div class="lead-art">{}</div></a>"#,
+            r#"<a class="lead-split" href="/read/{}"><div class="lead-copy"><label>{} · {} мин · {}</label><h1>{}</h1><p>{}</p></div><div class="lead-art">{}</div></a>"#,
             lead.id,
             esc(&lead.section),
             minutes(lead),
-            lead.sources.len(),
+            i18n::plural(lead.sources.len(), ["источник", "источника", "источников"]),
             esc(&lead.story.title),
             esc(&lead.story.lead),
             art(0, &lead.id),
@@ -345,11 +345,15 @@ pub(super) fn home() -> Result<Html<String>> {
             esc(&t.question)
         )?;
     }
-    s.push_str(r#"</div><div class="ed-essays"><div class="ed-kicker"><label>Эссеисты</label><a href="/essays">Все ↗</a></div><div class="essays-grid">"#);
-    for p in posts.iter().take(4) {
-        s.push_str(&essay_tile(p));
+    s.push_str("</div>");
+    if !posts.is_empty() {
+        s.push_str(r#"<div class="ed-essays"><div class="ed-kicker"><label>Эссеисты</label><a href="/essays">Все ↗</a></div><div class="essays-grid">"#);
+        for p in posts.iter().take(4) {
+            s.push_str(&essay_tile(p));
+        }
+        s.push_str("</div></div>");
     }
-    s.push_str("</div></div></section></div>");
+    s.push_str("</section></div>");
 
     // ===== RIGHT ZONE: UNIFIED «ПУЛЬС» LIVE RAIL =====
     s.push_str(r#"<aside class="pulse-rail" id="tweetstream">"#);

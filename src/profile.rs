@@ -95,6 +95,16 @@ pub const READER: Word = Word(|p| p.reader);
 pub const STYLE: Word = Word(|p| p.style);
 pub const POLICY: Word = Word(|p| p.policy);
 pub const LANG: Word = Word(|p| p.lang);
+/// «по-русски» или «на языке: English» — для заданий моделям.
+pub const IN_LANGUAGE: Word = Word(|p| match p.language.as_str() {
+    "" => "по-русски".into(),
+    l => format!("на языке: {l}"),
+});
+/// «на русский» или «на язык: English».
+pub const TO_LANGUAGE: Word = Word(|p| match p.language.as_str() {
+    "" => "на русский".into(),
+    l => format!("на язык: {l}"),
+});
 
 /// Задание модели с требованием языка издания.
 pub fn localized(prompt: &str) -> String {

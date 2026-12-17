@@ -539,10 +539,11 @@ impl FactoryExecutor for NewsroomExecutor {
                     let prompt = format!(
                         "Ты полевой корреспондент {NAME}. Тема: «{topic}».\n\
                          Разбери источники ниже и верни строго JSON:\n\
-                         {{\"viable\":true,\"reject_reason\":\"\",\"findings\":[{{\"claim\":\"конкретный тезис по-русски\",\"kind\":\"fact|vendor_claim|contradiction|code|metric\",\"source_id\":\"точный source_id\",\"quote\":\"точная дословная непрерывная цитата из text длиной >= 20 символов\",\"caveat\":\"условия/ограничения\"}}]}}\n\
+                         {{\"viable\":true,\"reject_reason\":\"\",\"findings\":[{{\"claim\":\"конкретный тезис {}\",\"kind\":\"fact|vendor_claim|contradiction|code|metric\",\"source_id\":\"точный source_id\",\"quote\":\"точная дословная непрерывная цитата из text длиной >= 20 символов\",\"caveat\":\"условия/ограничения\"}}]}}\n\
                          Минимум 5–10 находок. Если за темой голый PR без фактов — поставь viable=false и укажи reject_reason.\n\
                          Память архива {NAME}: {archive}\n\
                          Источники: {}",
+                        crate::profile::IN_LANGUAGE,
                         json!(sources_dump)
                     );
                     let comp = router::complete(

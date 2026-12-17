@@ -137,7 +137,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "claim": { "type": "string", "description": "Конкретный тезис по-русски" },
+                    "claim": { "type": "string", "description": "Конкретный тезис на языке издания" },
                     "kind": { "type": "string", "enum": ["fact", "vendor_claim", "contradiction", "code", "metric"] },
                     "source_id": { "type": "string", "description": "ID источника из porf_fetch_source" },
                     "quote": { "type": "string", "description": "Точная дословная цитата (>= 16 символов) из источника" },

@@ -57,7 +57,7 @@ fn chart(label: &str, counts: &[usize]) -> String {
     );
     for (j, x) in counts.iter().enumerate() {
         let height = (x * 30 / peak).max(1);
-        write!(s,r#"<rect x="{}" y="{}" width="8" height="{height}" rx="1" fill="{}"><title>{} публикаций</title></rect>"#,10*j,31-height,if j<7{"#cac5e9"}else{"#5031bf"},x).unwrap();
+        write!(s,r#"<rect x="{}" y="{}" width="8" height="{height}" rx="1" fill="{}"><title>{}</title></rect>"#,10*j,31-height,if j<7{"#cac5e9"}else{"#5031bf"},i18n::plural(*x,["публикация","публикации","публикаций"])).unwrap();
     }
     s.push_str("</svg>");
     s
@@ -124,8 +124,8 @@ fn line(story: &Story, l: &Likes, p: &pulse::Settings, stamp: i64) -> String {
         }
         write!(
             notes,
-            "записей {}, источники: {}",
-            story.items.len(),
+            "{} · источники: {}",
+            i18n::plural(story.items.len(), ["запись", "записи", "записей"]),
             names(story)
         )
         .unwrap();
@@ -170,8 +170,8 @@ fn top(stories: &[Story], stamp: i64) -> Result<String> {
         .take(8)
         .map(|x| {
             format!(
-                r#"<div class="topstory"><label>{} источников{}</label><h3><a href="{}" target="_blank" rel="noreferrer">{}</a></h3><small>{} · {}</small></div>"#,
-                x.sources,
+                r#"<div class="topstory"><label>{}{}</label><h3><a href="{}" target="_blank" rel="noreferrer">{}</a></h3><small>{} · {}</small></div>"#,
+                i18n::plural(x.sources, ["источник", "источника", "источников"]),
                 x.topics.first().map(|t| format!(" · {}", esc(t))).unwrap_or_default(),
                 esc(&x.lead().url),
                 esc(&x.lead().title),

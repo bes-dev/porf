@@ -204,13 +204,13 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     };
 
     let days = [
-        "понедельник",
-        "вторник",
-        "среда",
-        "четверг",
-        "пятница",
-        "суббота",
-        "воскресенье",
+        "По понедельникам",
+        "По вторникам",
+        "По средам",
+        "По четвергам",
+        "По пятницам",
+        "По субботам",
+        "По воскресеньям",
     ];
     let weekday = days[(c.weekday - 1) as usize];
 
@@ -392,7 +392,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
           <div class="cab-card">
             <div class="cab-card-head"><h3>Система и доставка</h3></div>
             <dl class="sys-dl">
-              <dt>Выпуск</dt><dd>Каждый {weekday}, {hour_str}:00 · лимит {daily_calls}/день</dd>
+              <dt>Выпуск</dt><dd>{weekday}, {hour_str}:00 · лимит {daily_calls}/день</dd>
               <dt>Фабрика</dt><dd>{graph_info}</dd>
               <dt>Доступ</dt><dd>{auth_status}</dd>
               <dt>Telegram</dt><dd>{tg_status}</dd>

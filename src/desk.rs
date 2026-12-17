@@ -638,7 +638,7 @@ async fn research(
         .map(|(i, (id, q))| format!("{i}: {id} {q}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let r=stage(c,"research",format!(r#"Исследуй задание {brief} для статьи на {words} слов. Обсуди с позиций исследователя, скептика и практика. Предложи сюжетную дугу. Отделяй выводы авторов от фактов. Верни {{"outline":"план","counterargument":"сильное возражение","open_questions":["вопрос"],"evidence":[{{"line":0,"claim":"конкретный тезис по-русски, подкреплённый только этой строкой"}}]}}. По 3–5 свидетельств из каждого источника. line — номер строки перед двоеточием. Источники:\n{data}"#),|r:&Research|{
+    let r=stage(c,"research",format!(r#"Исследуй задание {brief} для статьи на {words} слов. Обсуди с позиций исследователя, скептика и практика. Предложи сюжетную дугу. Отделяй выводы авторов от фактов. Верни {{"outline":"план","counterargument":"сильное возражение","open_questions":["вопрос"],"evidence":[{{"line":0,"claim":"конкретный тезис {IN_LANGUAGE}, подкреплённый только этой строкой"}}]}}. По 3–5 свидетельств из каждого источника. line — номер строки перед двоеточием. Источники:\n{data}"#),|r:&Research|{
  let mut used=HashSet::new();
  for e in &r.evidence{ensure!(e.line<lines.len()&&used.insert(e.line),"Неверная или повторная строка {}",e.line)}
  for s in docs{ensure!(r.evidence.iter().any(|e|lines[e.line].0==s.id),"Нет строки из {}",s.id)}

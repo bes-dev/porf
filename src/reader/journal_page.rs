@@ -129,7 +129,7 @@ fn registry_card() -> Result<String> {
         .iter()
         .map(|c| {
             let (state, toggle) = match c.state.as_str() {
-                "active" => ("в работе", act("muted", &c.url, "Заглушить")),
+                "active" => ("подключён", act("muted", &c.url, "Заглушить")),
                 "candidate" => ("ждёт решения", act("active", &c.url, "Подключить")),
                 _ => ("заглушён", act("active", &c.url, "Включить")),
             };

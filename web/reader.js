@@ -52,7 +52,7 @@ if(article&&$('#clip')){
   catch(e){alert(e.message)}finally{b.disabled=false}
  });
  document.querySelectorAll('[data-remove]').forEach(b=>b.onclick=async()=>{
-  if(confirm('Удалить заметку?')){await post({op:'remove',value:b.dataset.remove});b.closest('.note').remove()}
+  if(confirm(T('Удалить заметку?'))){await post({op:'remove',value:b.dataset.remove});b.closest('.note').remove()}
  });
  let quote='';
  document.addEventListener('selectionchange',()=>{
@@ -68,7 +68,7 @@ if(article&&$('#clip')){
   const op=e.submitter.value;
   const buttons=e.target.querySelectorAll('button');
   buttons.forEach(b=>b.disabled=true);
-  $('output').textContent=op==='ask'?'PORF читает статью…':'Сохраняем…';
+  $('output').textContent=op==='ask'?'Редакция читает статью…':'Сохраняем…';
   try{await post({op,...Object.fromEntries(new FormData(e.target))});location.replace('#notes');location.reload()}
   catch(err){$('output').textContent=err.message;buttons.forEach(b=>b.disabled=false)}
  };
@@ -223,7 +223,7 @@ if($('#tweetstream')){
   const del=e.target.closest('[data-del-note]');
   if(del){
    const id=del.dataset.delNote;
-   if(!confirm('Удалить заметку из ленты?'))return;
+   if(!confirm(T('Удалить заметку из ленты?')))return;
    const r=await fetch('/stream/delete/'+id,{method:'POST'});
    if(r.ok){del.closest('.ss-entry')?.remove();renderTweets()}
   }
@@ -526,4 +526,29 @@ if($('#jn-rows')){
   tick();
  };
  setInterval(tick,3000);
+}
+
+// 8. Язык интерфейса: подписи, которые скрипт вставляет на лету, переводятся тем же словарём,
+// что и страница на сервере (src/i18n.rs): целая подпись, шаблон с местами {1}, части через « · ».
+const rules=(L.patterns||[]).map(([k,v])=>[new RegExp('^'+k.replace(/[.*+?^$()|[\]\\]/g,'\\$&').replace(/\{\d#\}/g,'([\\d.,:/ \u00a0-]+)').replace(/\{\d\}/g,'(.+?)')+'$'),v]);
+function say(t,depth=3){
+  if(L.exact&&t in L.exact)return L.exact[t];
+  if(!depth)return null;
+  for(const [re,v] of rules){const m=t.match(re);if(m)return v.replace(/\{(\d)\}/g,(_,n)=>say(m[n],depth-1)??m[n])}
+  for(const sep of [' · ',' \u00a0 / \u00a0 ',' — ']){
+    const parts=t.split(sep),done=parts.map(p=>say(p,depth-1));
+    if(parts.length>1&&done.some(x=>x!==null))return parts.map((p,i)=>done[i]??p).join(sep);
+  }
+  return null;
+}
+function T(t){return say(t)??t}
+if(rules.length||Object.keys(L.exact||{}).length){
+  const tr=n=>{
+    if(n.nodeType===3){const t=n.data.trim(),x=t&&say(t);if(x&&x!==t)n.data=n.data.replace(t,x)}
+    else if(n.nodeType===1&&!/^(SCRIPT|STYLE)$/.test(n.tagName)){
+      for(const a of ['placeholder','aria-label','title']){const v=n.getAttribute(a),x=v&&say(v);if(x)n.setAttribute(a,x)}
+      n.childNodes.forEach(tr);
+    }
+  };
+  new MutationObserver(ms=>ms.forEach(m=>m.type==='characterData'?tr(m.target):m.addedNodes.forEach(tr))).observe(document.body,{subtree:true,childList:true,characterData:true});
 }

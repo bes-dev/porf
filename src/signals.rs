@@ -48,7 +48,10 @@ pub fn detect(stories: &[Story], p: &pulse::Settings, now: i64) -> Vec<Signal> {
             at: s.last,
             kind: "convergence".into(),
             title: s.lead().title.clone(),
-            detail: format!("Сюжет подхватили {} источников", s.sources),
+            detail: format!(
+                "Сюжет подхватили {}",
+                i18n::plural(s.sources, ["источник", "источника", "источников"])
+            ),
             url: s.lead().url.clone(),
         })
         .collect();
@@ -91,7 +94,10 @@ pub fn detect(stories: &[Story], p: &pulse::Settings, now: i64) -> Vec<Signal> {
                 at: now,
                 kind: "spike".into(),
                 title: format!("Всплеск темы «{topic}»"),
-                detail: format!("{today} новых сюжетов за сутки при обычных {usual:.1} в день"),
+                detail: format!(
+                    "{} за сутки при обычных {usual:.1} в день",
+                    i18n::plural(today, ["новый сюжет", "новых сюжета", "новых сюжетов"])
+                ),
                 url: String::new(),
             })
         }
@@ -182,6 +188,6 @@ mod tests {
         );
         let found = detect(&week().chain(burst).collect::<Vec<_>>(), &p, now);
         assert_eq!(found.len(), 1);
-        assert!(found[0].detail.starts_with("6 новых"));
+        assert!(found[0].detail.starts_with("6 новых сюжетов"));
     }
 }

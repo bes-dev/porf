@@ -1,6 +1,9 @@
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{Datelike, Local, Timelike};
-use profile::{LANG, NAME, PERSONA, PERSONA_OF, POLICY, READER, STYLE, TAGLINE, TAGLINE_LINES};
+use profile::{
+    IN_LANGUAGE, LANG, NAME, PERSONA, PERSONA_OF, POLICY, READER, STYLE, TAGLINE, TAGLINE_LINES,
+    TO_LANGUAGE,
+};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -15,6 +18,7 @@ mod delivery;
 mod desk;
 mod essays;
 mod factory;
+mod i18n;
 mod linter;
 mod mcp;
 mod memory;

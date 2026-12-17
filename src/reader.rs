@@ -104,21 +104,11 @@ fn art(index: usize, id: &str) -> String {
     svg
 }
 fn shell(title: &str, body: String) -> Html<String> {
-    Html(relabel(format!(
-        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="alternate" type="application/rss+xml" href="/feed.xml"><link rel="alternate" type="application/rss+xml" href="/podcast.xml" title="{NAME} Podcast"><title>{} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><style>{CSS}</style><body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav"><a href="/pulse">Пульс</a><a href="/porfiry">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/podcast.xml">Подкаст</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>{JS}</script></body></html>"#,
-        esc(title)
+    Html(i18n::page(format!(
+        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="alternate" type="application/rss+xml" href="/feed.xml"><link rel="alternate" type="application/rss+xml" href="/podcast.xml" title="{NAME} Podcast"><title>{} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><style>{CSS}</style><body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav"><a href="/pulse">Пульс</a><a href="/porfiry">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/podcast.xml">Подкаст</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={};{JS}</script></body></html>"#,
+        esc(title),
+        i18n::script()
     )))
-}
-/// Подписи издания из `[publication.labels]`: заменяются целые текстовые узлы и значения
-/// атрибутов, слова внутри текста не трогаются.
-fn relabel(mut html: String) -> String {
-    for (from, to) in profile::get().labels {
-        let (from, to) = (esc(&from), esc(&to));
-        html = html
-            .replace(&format!(">{from}<"), &format!(">{to}<"))
-            .replace(&format!("\"{from}\""), &format!("\"{to}\""));
-    }
-    html
 }
 #[derive(Default)]
 struct Marks {
@@ -443,10 +433,10 @@ fn prose(a: &Article) -> String {
 }
 fn heading(a: &Article) -> String {
     format!(
-        "<label>{} &nbsp; / &nbsp; {} мин &nbsp; / &nbsp; источников {}</label><h1>{}</h1><p class=lead>{}</p>",
+        "<label>{} &nbsp; / &nbsp; {} мин &nbsp; / &nbsp; {}</label><h1>{}</h1><p class=lead>{}</p>",
         esc(&a.section),
         minutes(a),
-        a.sources.len(),
+        i18n::plural(a.sources.len(), ["источник", "источника", "источников"]),
         esc(&a.story.title),
         esc(&a.story.lead)
     )
@@ -456,7 +446,7 @@ pub fn export(i: &Issue) -> Result<()> {
 }
 pub fn export_to(i: &Issue, path: &str) -> Result<()> {
     let mut html = format!(
-        "<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'><title>{}</title><style>{CSS}</style><main><h1>{NAME} · {}</h1><p>{}</p>",
+        "<!doctype html><html lang={LANG}><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'><title>{}</title><style>{CSS}</style><main><h1>{NAME} · {}</h1><p>{}</p>",
         esc(&i.title),
         esc(&i.title),
         esc(&i.letter)
@@ -489,7 +479,7 @@ pub fn export_to(i: &Issue, path: &str) -> Result<()> {
     }
     atomic::write(
         std::path::Path::new(path),
-        format!("{html}</main></html>").as_bytes(),
+        i18n::page(format!("{html}</main></html>")).as_bytes(),
         atomic::Options::default(),
     )?;
     Ok(())
@@ -622,7 +612,7 @@ async fn change(id: String, a: Action) -> Result<String> {
                 "Проверьте длину заметки"
             );
             let answer = if a.op == "ask" {
-                let response=desk::model(&config()?,&format!(r#"Ответь на вопрос по статье по-русски только из переданных данных. Отметь недостаток данных. JSON {{"answer":"ответ"}}. {}"#,json!({"story":item.story,"evidence":item.evidence,"quote":a.quote,"question":a.note}))).await?;
+                let response=desk::model(&config()?,&format!(r#"Ответь на вопрос по статье {IN_LANGUAGE} только из переданных данных. Отметь недостаток данных. JSON {{"answer":"ответ"}}. {}"#,json!({"story":item.story,"evidence":item.evidence,"quote":a.quote,"question":a.note}))).await?;
                 serde_json::from_str::<serde_json::Value>(&response)?["answer"]
                     .as_str()
                     .context("Нет ответа")?
@@ -644,9 +634,13 @@ fn render(page: Result<Html<String>>) -> Response {
         Ok(h) => h.into_response(),
         Err(e) => {
             warn!("web", "{e}");
-            (StatusCode::NOT_FOUND, "Страница недоступна").into_response()
+            (StatusCode::NOT_FOUND, i18n::say("Страница недоступна")).into_response()
         }
     }
+}
+/// Кусок страницы, который скрипт подгружает отдельно: переводится так же, как страница.
+fn fragment(html: Result<String>) -> Response {
+    render(html.map(|h| Html(i18n::page(h))))
 }
 #[derive(Deserialize)]
 struct Search {
@@ -813,17 +807,15 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/journal", get(|| async { render(journal_page::page()) }))
         .route(
             "/journal/panels",
-            get(|| async { render(journal_page::panels().map(Html)) }),
+            get(|| async { fragment(journal_page::panels()) }),
         )
         .route(
             "/journal/rows",
-            get(|Query(f): Query<journal::Filter>| async move {
-                render(journal_page::rows(&f).map(Html))
-            }),
+            get(|Query(f): Query<journal::Filter>| async move { fragment(journal_page::rows(&f)) }),
         )
         .route(
             "/journal/{id}",
-            get(|Route(id): Route<i64>| async move { render(journal_page::detail(id).map(Html)) }),
+            get(|Route(id): Route<i64>| async move { fragment(journal_page::detail(id)) }),
         )
         .route("/control/run/{job}", post(run_job))
         .route("/channels", post(channel_action))

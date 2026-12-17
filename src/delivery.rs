@@ -4,7 +4,7 @@
 //! - Podcast RSS 2.0 feed (`/podcast.xml`) + optional audio synthesis hook.
 
 use crate::{Article, Config, Issue, cut, desk, digest, pulse};
-use crate::{NAME, PERSONA, PERSONA_OF};
+use crate::{LANG, NAME, PERSONA, PERSONA_OF};
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -85,6 +85,10 @@ impl ZipBuilder {
     }
 
     fn add(&mut self, name: &str, data: &[u8]) {
+        let page = name
+            .ends_with("html")
+            .then(|| crate::i18n::page(String::from_utf8_lossy(data).into_owned()));
+        let data = page.as_ref().map_or(data, |p| p.as_bytes());
         let name_bytes = name.as_bytes();
         let crc = crc32(data);
         let size = data.len() as u32;
@@ -205,7 +209,7 @@ fn render_article_xhtml(a: &Article) -> String {
     }
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ru">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{LANG}">
 <head><title>{}</title><link rel="stylesheet" type="text/css" href="style.css"/></head>
 <body>{body}</body></html>"#,
         esc_xml(&a.story.title)
@@ -233,7 +237,7 @@ pub fn build_epub(num: i64, issue: &Issue) -> Vec<u8> {
 
     let cover = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ru">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{LANG}">
 <head><title>{NAME} № {num:03}</title><link rel="stylesheet" type="text/css" href="style.css"/></head>
 <body><p class="sec">{NAME} · Выпуск № {num:03} · {}</p><h1>{}</h1><p>{}</p></body></html>"#,
         esc_xml(&issue.date),
@@ -272,7 +276,7 @@ pub fn build_epub(num: i64, issue: &Issue) -> Vec<u8> {
 
     let nav = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ru">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{LANG}">
 <head><title>Содержание</title></head>
 <body><nav epub:type="toc"><h1>{NAME} № {num:03}</h1><ol>{nav_items}</ol></nav></body></html>"#
     );
@@ -285,7 +289,7 @@ pub fn build_epub(num: i64, issue: &Issue) -> Vec<u8> {
     <dc:identifier id="uid">urn:porf:issue:{num}:{}</dc:identifier>
     <dc:title>{NAME} № {num:03} · {}</dc:title>
     <dc:creator>{PERSONA} · {NAME}</dc:creator>
-    <dc:language>ru</dc:language>
+    <dc:language>{LANG}</dc:language>
     <meta property="dcterms:modified">{}T08:00:00Z</meta>
   </metadata>
   <manifest>{manifest}</manifest>
@@ -327,7 +331,7 @@ pub async fn telegram_send(c: &Config, text: &str) -> Result<()> {
         .post(&url)
         .json(&json!({
             "chat_id": tg.chat_id,
-            "text": cut(text, 3900),
+            "text": cut(&text.lines().map(crate::i18n::say).collect::<Vec<_>>().join("\n"), 3900),
             "disable_web_page_preview": false
         }))
         .send()
