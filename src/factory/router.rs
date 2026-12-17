@@ -118,24 +118,6 @@ pub struct Completion {
     pub usage: TurnUsage,
 }
 
-/// Проверяет один бэкенд коротким запросом и возвращает задержку и ответ.
-pub async fn ping_backend(spec: &BackendSpec) -> Result<(u64, String)> {
-    let started = Instant::now();
-    let cwd = Path::new("var/jobs");
-    let _ = std::fs::create_dir_all(cwd);
-    let opts = CallOptions {
-        role: "ping",
-        system: "Reply with a short JSON {\"ok\":true}.",
-        cwd,
-        mcp_servers: &[],
-        timeout: Duration::from_secs(60),
-        strip_markdown_json: true,
-    };
-    let mut noop = |_: &str, _: &str| {};
-    let comp = dispatch(spec, &opts, "Return only {\"ok\":true}", &mut noop).await?;
-    Ok((started.elapsed().as_millis() as u64, comp.text))
-}
-
 pub fn strip_json_fence(raw: &str) -> String {
     let trimmed = raw.trim();
     let body = trimmed

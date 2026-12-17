@@ -734,9 +734,6 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             "/desk",
             get(move || async move { render(desk_page::page(scheduled)) }),
         )
-        .route("/desk/agents", post(desk_page::save_agents))
-        .route("/desk/sources", post(desk_page::save_sources))
-        .route("/desk/ping", post(desk_page::ping_agent))
         .route("/desk/style-files", post(desk_page::save_style_files))
         .route(
             "/desk/feedback/delete/{id}",
@@ -765,7 +762,6 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         )
         .route("/feed.xml", get(feed))
         .route("/control/{action}", post(control))
-        .route("/settings", post(preferences))
         .route("/build", post(build))
         .route("/", get(|| async { render(front::home()) }))
         .route(
@@ -867,20 +863,6 @@ fn ideas_panel() -> Result<String> {
     }
     out.push_str("</section>");
     Ok(out)
-}
-async fn preferences(Form(p): Form<Preferences>) -> Response {
-    if p.interests.trim().is_empty() || p.voice.trim().is_empty() || p.searches.lines().count() > 10
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            "Заполните темы и стиль, оставьте не более 10 запросов",
-        )
-            .into_response();
-    }
-    match atomic::write_json(std::path::Path::new("var/preferences.json"), &p) {
-        Ok(()) => "Сохранено для следующих выпусков".into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
 }
 async fn build() -> Response {
     match tokio::spawn(desk::issue()).await {

@@ -275,67 +275,6 @@ if($('.cabinet')){
   };
  }
 
- // Per-role Test Ping for ACP / OpenAI / CLI agents
- document.querySelectorAll('[data-ping]').forEach(btn=>btn.onclick=async()=>{
-  const role=btn.dataset.ping;
-  const card=btn.closest('.agent-card');
-  const out=$('#ping-'+role);
-  btn.disabled=true;
-  if(out)out.textContent='Пингую агента…';
-  try{
-   const body=new URLSearchParams({
-    driver:card.querySelector('[name='+role+'_driver]').value,
-    model:card.querySelector('[name='+role+'_model]').value,
-    effort:card.querySelector('[name='+role+'_effort]').value,
-    command:card.querySelector('[name='+role+'_command]').value,
-    args:card.querySelector('[name='+role+'_args]').value,
-    base_url:card.querySelector('[name='+role+'_base_url]').value,
-   });
-   const r=await fetch('/desk/ping',{method:'POST',body});
-   const txt=await r.text();
-   if(out){out.textContent=txt;out.style.color=r.ok?'var(--ok)':'var(--live)'}
-  }catch(err){if(out)out.textContent=err.message}
-  finally{btn.disabled=false}
- });
-
- // Quick 1-click Presets: apply to ALL 6 roles AND immediately save var/roles.json!
- const ROLES=['reporter','writer','factchecker','editor','fast'];
- const setRole=(role,cfg)=>{
-  const f=$('#agents-form');if(!f)return;
-  for(const [k,v] of Object.entries(cfg)){
-   const el=f.querySelector('[name='+role+'_'+k+']');
-   if(el)el.value=v;
-  }
- };
- const PRESETS={
-  'agy-acp':()=>{
-   for(const r of ROLES){
-    setRole(r,{driver:'acp',model:'default',effort:r==='fast'?'low':'medium',command:'agy',args:'acp --dangerously-skip-permissions',base_url:''});
-   }
-  },
-  'local':()=>{
-   for(const r of ROLES){
-    setRole(r,{driver:'openai',model:'qwen4-35b-a3b',effort:'low',command:'',args:'',base_url:'http://127.0.0.1:1234/v1'});
-   }
-  }
- };
- document.querySelectorAll('[data-preset]').forEach(btn=>btn.onclick=async()=>{
-  const key=btn.dataset.preset;
-  if(!PRESETS[key])return;
-  PRESETS[key]();
-  document.querySelectorAll('[data-preset]').forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));
-  const out=$('#preset-out');
-  const form=$('#agents-form');
-  if(!form)return;
-  if(out)out.textContent='Применяю ко всем 6 ролям и сохраняю…';
-  try{
-   const r=await fetch(form.action,{method:'POST',body:new URLSearchParams(new FormData(form))});
-   const txt=await r.text();
-   if(out){out.textContent=(r.ok?'✓ ':'')+txt;out.style.color=r.ok?'var(--ok)':'var(--live)'}
-   if($('#agents-out'))$('#agents-out').textContent=txt;
-  }catch(err){if(out)out.textContent=err.message}
- });
-
  // Delete reader feedback item
  document.querySelectorAll('[data-del-fb]').forEach(btn=>btn.onclick=async()=>{
   const id=btn.dataset.delFb;

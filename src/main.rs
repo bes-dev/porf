@@ -143,57 +143,9 @@ fn parse(raw: &str) -> Result<Config> {
     Ok(c)
 }
 fn config() -> Result<Config> {
-    let mut c = parse(&fs::read_to_string("magazine.toml")?)?;
+    let c = parse(&fs::read_to_string("magazine.toml")?)?;
     profile::set(&c.publication);
-    if let Ok(raw) = fs::read_to_string("var/preferences.json") {
-        let prefs: Preferences = serde_json::from_str(&raw)?;
-        c.interests = prefs.interests;
-        c.voice = prefs.voice;
-        c.searches = prefs
-            .searches
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
-    }
-    if let Ok(raw) = fs::read_to_string("var/roles.json") {
-        c.roles = serde_json::from_str(&raw)?;
-    }
-    if let Ok(raw) = fs::read_to_string("var/sources.json") {
-        let ov: SourcesOverride = serde_json::from_str(&raw)?;
-        c.feeds = ov.feeds;
-        c.authors = ov.authors;
-        if let Some(p) = &mut c.pulse {
-            p.feeds = ov.pulse_feeds;
-            p.repos = ov.repos;
-            p.topics = ov.topics;
-            p.hn = ov.hn;
-            p.lobsters = ov.lobsters;
-            p.papers = ov.papers;
-        }
-    }
     Ok(c)
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct SourcesOverride {
-    #[serde(default)]
-    pub feeds: Vec<String>,
-    #[serde(default)]
-    pub pulse_feeds: Vec<String>,
-    #[serde(default)]
-    pub repos: Vec<String>,
-    #[serde(default)]
-    pub authors: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
-    pub topics: std::collections::BTreeMap<String, Vec<String>>,
-    #[serde(default)]
-    pub hn: bool,
-    #[serde(default)]
-    pub lobsters: bool,
-    #[serde(default)]
-    pub papers: bool,
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct Source {
@@ -425,11 +377,4 @@ async fn main() -> Result<()> {
         ),
     }
     Ok(())
-}
-
-#[derive(Serialize, Deserialize)]
-struct Preferences {
-    interests: String,
-    voice: String,
-    searches: String,
 }

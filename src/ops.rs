@@ -75,13 +75,8 @@ pub fn backup(c: &Config) -> Result<()> {
     let check: String = copy.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
     ensure!(check == "ok", "Повреждён снимок SQLite");
     drop(copy);
-    for file in ["magazine.toml", "var/preferences.json"] {
-        if Path::new(file).exists() {
-            fs::copy(
-                file,
-                Path::new(&dir).join(Path::new(file).file_name().unwrap()),
-            )?;
-        }
+    if Path::new("magazine.toml").exists() {
+        fs::copy("magazine.toml", Path::new(&dir).join("magazine.toml"))?;
     }
     fs::rename(tmp, format!("{dir}/porf.sqlite"))?;
     if c.backup_days > 0 {
@@ -95,7 +90,7 @@ pub fn backup(c: &Config) -> Result<()> {
             .collect();
         old.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
         for e in old.into_iter().skip(c.backup_days) {
-            for file in ["porf.sqlite", "magazine.toml", "preferences.json"] {
+            for file in ["porf.sqlite", "magazine.toml"] {
                 let path = e.path().join(file);
                 if path.is_file() {
                     fs::remove_file(path)?;

@@ -1,62 +1,6 @@
-//! Full-fledged «Кабинет редакции» (/desk) — Newsroom Admin Panel with visual ACP Agent
-//! & Role Router configuration, live test-ping, style/few-shot editors, and DarkFactory monitor.
+//! Кабинет редакции (/desk): цех и статус, стиль и вкус, единый редактор magazine.toml.
 
 use super::*;
-use crate::factory::router::{BackendSpec, RolesConfig};
-
-fn role_card(key: &str, title: &str, desc: &str, spec: &BackendSpec) -> String {
-    let drv = spec.effective_driver();
-    let args_str = if spec.args.is_empty() && drv == "acp" {
-        "acp --dangerously-skip-permissions".to_owned()
-    } else {
-        spec.args.join(" ")
-    };
-    let cmd_val = if !spec.command.is_empty() {
-        spec.command.as_str()
-    } else if drv == "acp" {
-        "agy"
-    } else {
-        ""
-    };
-    let effort = if spec.effort.is_empty() {
-        "low"
-    } else {
-        spec.effort.as_str()
-    };
-    let opt = |val: &str, label: &str, cur: &str| -> String {
-        format!(
-            r#"<option value="{val}"{}>{label}</option>"#,
-            if cur == val { " selected" } else { "" }
-        )
-    };
-    format!(
-        r#"<div class="agent-card" data-role="{key}">
-  <div class="agent-card-head">
-    <div><h4>{title}</h4><p>{desc}</p></div>
-    <button type="button" class="btn-sm btn-ping" data-ping="{key}">Проверить (Ping)</button>
-  </div>
-  <div class="agent-grid">
-    <div><label>Драйвер</label><select name="{key}_driver">{}{}</select></div>
-    <div><label>Модель</label><input name="{key}_model" value="{}" placeholder="default или имя модели"></div>
-    <div><label>Reasoning effort</label><select name="{key}_effort">{}{}{}{}</select></div>
-    <div><label>Команда (ACP)</label><input name="{key}_command" value="{}" placeholder="agy"></div>
-    <div><label>Аргументы ACP</label><input name="{key}_args" value="{}" placeholder="acp --dangerously-skip-permissions"></div>
-    <div><label>Base URL (OpenAI/MLX)</label><input name="{key}_base_url" value="{}" placeholder="http://127.0.0.1:1234/v1"></div>
-  </div>
-  <output class="ping-out" id="ping-{key}"></output>
-</div>"#,
-        opt("acp", "ACP v1 (stdio + MCP)", drv),
-        opt("openai", "OpenAI / LM Studio / MLX", drv),
-        esc(&spec.model),
-        opt("low", "low", effort),
-        opt("medium", "medium", effort),
-        opt("high", "high", effort),
-        opt("none", "none", effort),
-        esc(cmd_val),
-        esc(&args_str),
-        esc(&spec.base_url),
-    )
-}
 
 pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     let c = config()?;
@@ -81,8 +25,6 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     } else {
         "Поставить на паузу"
     };
-
-    let spec_for = |role: &str| -> BackendSpec { c.roles.for_role(role, &c.model) };
 
     let porfiry_md = fs::read_to_string(profile::get().voice_file)
         .unwrap_or_else(|_| include_str!("../../docs/porfiry.md").to_owned());
@@ -150,52 +92,8 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     } else {
         format!("Токен включён ({})", c.server.bind)
     };
-
-    let feeds_text = esc(&c.feeds.join("\n"));
-    let pulse_feeds_text = esc(&c
-        .pulse
-        .as_ref()
-        .map(|p| p.feeds.join("\n"))
-        .unwrap_or_default());
-    let repos_text = esc(&c
-        .pulse
-        .as_ref()
-        .map(|p| p.repos.join("\n"))
-        .unwrap_or_default());
-    let authors_text = esc(&c
-        .authors
-        .iter()
-        .map(|(k, v)| format!("{k} | {v}"))
-        .collect::<Vec<_>>()
-        .join("\n"));
-    let topics_text = esc(&c
-        .pulse
-        .as_ref()
-        .map(|p| {
-            p.topics
-                .iter()
-                .map(|(k, v)| format!("{k}: {}", v.join(", ")))
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default());
-    let hn_checked = if c.pulse.as_ref().is_some_and(|p| p.hn) {
-        " checked"
-    } else {
-        ""
-    };
-    let lob_checked = if c.pulse.as_ref().is_some_and(|p| p.lobsters) {
-        " checked"
-    } else {
-        ""
-    };
-    let papers_checked = if c.pulse.as_ref().is_some_and(|p| p.papers) {
-        " checked"
-    } else {
-        ""
-    };
-    let active_summary = {
-        let w = spec_for("writer");
+    let active_model = {
+        let w = c.roles.for_role("writer", &c.model);
         let cmd = if w.command.is_empty() {
             w.effective_driver()
         } else {
@@ -207,46 +105,9 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     let ideas_html = ideas_panel()?;
     let hour_str = format!("{:02}", c.hour);
     let daily_calls = c.daily_calls;
-    let feeds_cnt = c.feeds.len();
-    let authors_cnt = c.authors.len();
-    let roles_html = [
-        role_card(
-            "reporter",
-            "Корреспондент (reporter)",
-            "ACP + MCP: поиск первоисточников, Source Vault, цитаты.",
-            &spec_for("reporter"),
-        ),
-        role_card(
-            "writer",
-            "Автор лонгридов (writer)",
-            "Статьи в стиле издания с врезками, кодом и таблицами.",
-            &spec_for("writer"),
-        ),
-        role_card(
-            "factchecker",
-            "Фактчекер ОТК (factchecker)",
-            "Кросс-модельная сверка фактов и цифр с Vault.",
-            &spec_for("factchecker"),
-        ),
-        role_card(
-            "editor",
-            "Шеф-редактор (editor)",
-            "Планёрка, Beat Sheet, обложка, заголовки и колонка.",
-            &spec_for("editor"),
-        ),
-        role_card(
-            "fast",
-            "Быстрая рутина (fast / scout)",
-            "Пульс, переводы, первичный отбор (идеально для MLX).",
-            &spec_for("fast"),
-        ),
-    ]
-    .join("");
-    let interests_esc = esc(&c.interests);
-    let voice_esc = esc(&c.voice);
-    let searches_esc = esc(&c.searches.join("\n"));
     let porfiry_esc = esc(&porfiry_md);
     let xakep_esc = esc(&xakep_md);
+    let config_esc = esc(&fs::read_to_string("magazine.toml").unwrap_or_default());
 
     let body = format!(
         r#"<div class="cabinet">
@@ -257,8 +118,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     </div>
     <nav class="cab-tabs" role="tablist">
       <button class="cab-tab" data-cab="overview" aria-pressed="true">Цех и статус</button>
-      <button class="cab-tab" data-cab="agents" aria-pressed="false">ACP-агенты</button>
-      <button class="cab-tab" data-cab="editorial" aria-pressed="false">Стиль и источники</button>
+      <button class="cab-tab" data-cab="editorial" aria-pressed="false">Стиль и вкус</button>
       <button class="cab-tab" data-cab="config" aria-pressed="false">Конфигурация</button>
       <a class="cab-jump" href="/journal">Журнал ↗</a>
     </nav>
@@ -306,6 +166,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
             <div class="cab-card-head"><h3>Система и доставка</h3></div>
             <dl class="sys-dl">
               <dt>Выпуск</dt><dd>{weekday}, {hour_str}:00 · лимит {daily_calls}/день</dd>
+              <dt>Модель</dt><dd>{active_model}</dd>
               <dt>Фабрика</dt><dd>{graph_info}</dd>
               <dt>Доступ</dt><dd>{auth_status}</dd>
               <dt>Telegram</dt><dd>{tg_status}</dd>
@@ -317,97 +178,39 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
       {ideas_html}
     </section>
 
-    <section class="cab-pane" data-pane="agents" hidden>
-      <div class="cab-card cab-env-card">
-        <div class="cab-card-head">
-          <div>
-            <h3>Быстрый пресет для всех ролей сразу</h3>
-            <small>Сейчас активно: <b>{active_summary}</b> · сохраняется в <code>var/roles.json</code></small>
-          </div>
-        </div>
-        <div class="preset-grid">
-          <button type="button" class="preset-btn" data-preset="agy-acp"><b>⚡ Antigravity (agy acp)</b><span>ACP v1 + MCP поверх agy</span></button>
-          <button type="button" class="preset-btn" data-preset="local"><b>Локальный MLX / LM Studio</b><span>Бесплатно · 127.0.0.1:1234</span></button>
-        </div>
-        <output id="preset-out" class="preset-out"></output>
-      </div>
-      <form id="agents-form" action="/desk/agents" class="agents-form">
-        <div class="roles-grid">{roles_html}</div>
-        <div class="agents-save-bar">
-          <button type="submit" class="btn-primary">Сохранить ручные правки ролей</button>
-          <output id="agents-out"></output>
-        </div>
-      </form>
-    </section>
-
     <section class="cab-pane" data-pane="editorial" hidden>
       <div class="cab-two-col">
         <div class="cab-card">
-          <div class="cab-card-head">
-            <h3>Источники ({feeds_cnt} RSS · {authors_cnt} эссеистов)</h3>
-            <div class="cab-actions">
-              <button type="button" class="btn-sm" data-post="/pulse/refresh">↻ Пульс</button>
-              <button type="button" class="btn-sm" data-post="/refresh-essays">↻ Эссе</button>
-            </div>
-          </div>
-          <form id="sources-form" action="/desk/sources" class="cab-form">
-            <div class="check-row">
-              <label class="chk"><input type="checkbox" name="hn" value="1"{hn_checked}> Hacker News</label>
-              <label class="chk"><input type="checkbox" name="lobsters" value="1"{lob_checked}> Lobste.rs</label>
-              <label class="chk"><input type="checkbox" name="papers" value="1"{papers_checked}> arXiv / HF Papers</label>
-            </div>
-            <label>RSS-ленты Пульса (URL по одному на строку)</label>
-            <textarea name="pulse_feeds" class="code-ta" rows="4">{pulse_feeds_text}</textarea>
-            <label>GitHub-релизы (owner/repo, по одному на строку)</label>
-            <textarea name="repos" class="code-ta" rows="4">{repos_text}</textarea>
-            <label>RSS-ленты еженедельного выпуска (URL по одному на строку)</label>
-            <textarea name="feeds" class="code-ta" rows="3">{feeds_text}</textarea>
-            <label>Эссеисты (Имя | URL, по одному на строку)</label>
-            <textarea name="authors" class="code-ta" rows="5">{authors_text}</textarea>
-            <label>Темы радара (Название: слово1, слово2, ...)</label>
-            <textarea name="topics" class="code-ta" rows="4">{topics_text}</textarea>
-            <button type="submit" class="btn-primary">Сохранить источники</button>
-            <output id="sources-out"></output>
+          <div class="cab-card-head"><h3>Голос издания</h3><small>Памятка и эталонные примеры из профиля</small></div>
+          <form id="style-files-form" action="/desk/style-files" class="cab-form">
+            <label>Памятка голоса</label>
+            <textarea name="porfiry" class="code-ta" rows="10">{porfiry_esc}</textarea>
+            <label>Эталонные примеры</label>
+            <textarea name="examples" class="code-ta" rows="12">{xakep_esc}</textarea>
+            <button class="btn-primary">Сохранить файлы стиля</button>
+            <output id="style-files-out"></output>
           </form>
         </div>
 
         <div class="cab-stack">
           <div class="cab-card">
-            <h3>Интересы и авторский голос</h3>
-            <form id="settings" action="/settings" class="cab-form">
-              <label for="topics">Редакционные интересы</label>
-              <textarea required maxlength="3000" rows="4" name="interests" id="topics">{interests_esc}</textarea>
-              <label for="voice">Авторский голос</label>
-              <textarea required maxlength="3000" rows="4" name="voice" id="voice">{voice_esc}</textarea>
-              <label for="queries">Запросы к OpenAlex (по одному на строку)</label>
-              <textarea name="searches" id="queries" rows="3" maxlength="800">{searches_esc}</textarea>
-              <button class="btn-primary">Сохранить настройки</button>
-              <output></output>
-            </form>
-          </div>
-          <div class="cab-card">
-            <h3>Петля вкуса читателя (динамический few-shot)</h3>
+            <div class="cab-card-head">
+              <h3>Петля вкуса читателя</h3>
+              <div class="cab-actions">
+                <button type="button" class="btn-sm" data-post="/pulse/refresh">↻ Пульс</button>
+                <button type="button" class="btn-sm" data-post="/refresh-essays">↻ Эссе</button>
+              </div>
+            </div>
             <div id="feedback-list">{fb_html}</div>
           </div>
         </div>
       </div>
-
-      <details class="cab-card cab-details">
-        <summary><b>Голос издания</b> · памятка и эталонные примеры из профиля</summary>
-        <form id="style-files-form" action="/desk/style-files" class="cab-form">
-          <label>Памятка голоса</label>
-          <textarea name="porfiry" class="code-ta" rows="8">{porfiry_esc}</textarea>
-          <label>Эталонные примеры</label>
-          <textarea name="examples" class="code-ta" rows="10">{xakep_esc}</textarea>
-          <button class="btn-primary">Сохранить файлы стиля</button>
-          <output id="style-files-out"></output>
-        </form>
-      </details>
     </section>
+
     <section class="cab-pane" data-pane="config" hidden>
       <div class="cab-card">
-        <div class="cab-card-head"><h3>magazine.toml</h3><small>Профиль издания, рубрики и их правила, темы, расписание, Пульс, разведка, роли моделей, сервер</small></div>
-        <p class="mono-sm">Файл проверяется перед сохранением, прежняя версия уходит в var/backups. Формы на соседних вкладках сохраняют свои значения отдельно (var/preferences.json, var/roles.json, var/sources.json) и перекрывают этот файл.</p>
+        <div class="cab-card-head"><h3>magazine.toml</h3><small>Единый источник настроек: профиль издания, рубрики, расписание, Пульс, разведка, роли моделей, сервер</small></div>
+        <p class="mono-sm">Файл проверяется перед сохранением, прежняя версия сохраняется в var/backups.</p>
         <form action="/desk/config" class="cab-form">
           <textarea name="toml" class="code-ta" rows="32" spellcheck="false">{config_esc}</textarea>
           <button class="btn-primary">Проверить и сохранить</button>
@@ -416,146 +219,10 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
       </div>
     </section>
   </div>
-</div>"#,
-        config_esc = esc(&fs::read_to_string("magazine.toml").unwrap_or_default())
+</div>"#
     );
 
     Ok(shell("Кабинет редакции", body))
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub(super) struct AgentsForm {
-    reporter_driver: String,
-    reporter_model: String,
-    reporter_effort: String,
-    reporter_command: String,
-    reporter_args: String,
-    reporter_base_url: String,
-    writer_driver: String,
-    writer_model: String,
-    writer_effort: String,
-    writer_command: String,
-    writer_args: String,
-    writer_base_url: String,
-    factchecker_driver: String,
-    factchecker_model: String,
-    factchecker_effort: String,
-    factchecker_command: String,
-    factchecker_args: String,
-    factchecker_base_url: String,
-    editor_driver: String,
-    editor_model: String,
-    editor_effort: String,
-    editor_command: String,
-    editor_args: String,
-    editor_base_url: String,
-    fast_driver: String,
-    fast_model: String,
-    fast_effort: String,
-    fast_command: String,
-    fast_args: String,
-    fast_base_url: String,
-}
-
-fn build_spec(
-    driver: String,
-    model: String,
-    effort: String,
-    command: String,
-    args: String,
-    base_url: String,
-) -> Option<BackendSpec> {
-    let drv = driver.trim().to_owned();
-    let mut model = model.trim().to_owned();
-    if model.is_empty() {
-        if drv == "acp" {
-            model = "default".into();
-        } else {
-            return None;
-        }
-    }
-    Some(BackendSpec {
-        driver: drv,
-        model,
-        command: command.trim().to_owned(),
-        args: args.split_whitespace().map(str::to_owned).collect(),
-        base_url: base_url.trim().to_owned(),
-        api_key_env: String::new(),
-        effort: effort.trim().to_owned(),
-    })
-}
-
-pub(super) async fn save_agents(Form(f): Form<AgentsForm>) -> Response {
-    let roles = RolesConfig {
-        default: None,
-        scout: None,
-        reporter: build_spec(
-            f.reporter_driver,
-            f.reporter_model,
-            f.reporter_effort,
-            f.reporter_command,
-            f.reporter_args,
-            f.reporter_base_url,
-        ),
-        writer: build_spec(
-            f.writer_driver,
-            f.writer_model,
-            f.writer_effort,
-            f.writer_command,
-            f.writer_args,
-            f.writer_base_url,
-        ),
-        factchecker: build_spec(
-            f.factchecker_driver,
-            f.factchecker_model,
-            f.factchecker_effort,
-            f.factchecker_command,
-            f.factchecker_args,
-            f.factchecker_base_url,
-        ),
-        editor: build_spec(
-            f.editor_driver,
-            f.editor_model,
-            f.editor_effort,
-            f.editor_command,
-            f.editor_args,
-            f.editor_base_url,
-        ),
-        fast: build_spec(
-            f.fast_driver,
-            f.fast_model,
-            f.fast_effort,
-            f.fast_command,
-            f.fast_args,
-            f.fast_base_url,
-        ),
-    };
-    match atomic::write_json(std::path::Path::new("var/roles.json"), &roles) {
-        Ok(()) => "Конфигурация ACP-агентов сохранена в var/roles.json".into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub(super) struct PingForm {
-    driver: String,
-    model: String,
-    effort: String,
-    command: String,
-    args: String,
-    base_url: String,
-}
-
-pub(super) async fn ping_agent(Form(f): Form<PingForm>) -> Response {
-    let Some(spec) = build_spec(f.driver, f.model, f.effort, f.command, f.args, f.base_url) else {
-        return (StatusCode::BAD_REQUEST, "Укажите имя модели").into_response();
-    };
-    match factory::router::ping_backend(&spec).await {
-        Ok((ms, reply)) => format!("OK · {ms} мс · ответ: {}", cut(&reply, 80)).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, format!("Ошибка: {e}")).into_response(),
-    }
 }
 
 #[derive(Deserialize, Default)]
@@ -586,6 +253,7 @@ pub(super) async fn save_style_files(Form(f): Form<StyleFilesForm>) -> Response 
 pub(super) struct ConfigForm {
     toml: String,
 }
+
 /// Сохраняет magazine.toml после проверки; прежняя версия остаётся в var/backups.
 pub(super) async fn save_config(Form(f): Form<ConfigForm>) -> Response {
     let saved = crate::parse(&f.toml).and_then(|_| {
@@ -616,79 +284,6 @@ pub(super) async fn save_config(Form(f): Form<ConfigForm>) -> Response {
 pub(super) async fn delete_feedback(Route(id): Route<i64>) -> Response {
     match memory::delete_feedback(id) {
         Ok(()) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub(super) struct SourcesForm {
-    hn: String,
-    lobsters: String,
-    papers: String,
-    feeds: String,
-    pulse_feeds: String,
-    repos: String,
-    authors: String,
-    topics: String,
-}
-
-pub(super) async fn save_sources(Form(f): Form<SourcesForm>) -> Response {
-    let lines = |raw: &str| -> Vec<String> {
-        raw.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(str::to_owned)
-            .collect()
-    };
-    let feeds = lines(&f.feeds);
-    let pulse_feeds = lines(&f.pulse_feeds);
-    let repos = lines(&f.repos);
-    let mut authors = std::collections::BTreeMap::new();
-    for line in lines(&f.authors) {
-        if let Some((name, url)) = line.split_once('|') {
-            let n = name.trim();
-            let u = url.trim();
-            if !n.is_empty() && u.starts_with("http") {
-                authors.insert(n.to_owned(), u.to_owned());
-            }
-        }
-    }
-    let mut topics = std::collections::BTreeMap::new();
-    for line in lines(&f.topics) {
-        if let Some((name, rest)) = line.split_once(':') {
-            let n = name.trim();
-            let kws: Vec<String> = rest
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
-            if !n.is_empty() && !kws.is_empty() {
-                topics.insert(n.to_owned(), kws);
-            }
-        }
-    }
-    let ov = crate::SourcesOverride {
-        feeds: feeds.clone(),
-        pulse_feeds: pulse_feeds.clone(),
-        repos: repos.clone(),
-        authors: authors.clone(),
-        topics: topics.clone(),
-        hn: !f.hn.is_empty(),
-        lobsters: !f.lobsters.is_empty(),
-        papers: !f.papers.is_empty(),
-    };
-    match atomic::write_json(std::path::Path::new("var/sources.json"), &ov) {
-        Ok(()) => format!(
-            "Источники сохранены: {} RSS Пульса, {} GitHub-репо, {} RSS выпуска, {} эссеистов, {} тем",
-            pulse_feeds.len(),
-            repos.len(),
-            feeds.len(),
-            authors.len(),
-            topics.len()
-        )
-        .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
