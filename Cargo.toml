@@ -12,8 +12,8 @@ axum = "0.8"
 chrono = "0.4"
 feed-rs = "2"
 futures-core = "0.3"
-millwright-core = { path = "../millwright/crates/millwright-core" }
-millwright-drivers = { path = "../millwright/crates/millwright-drivers" }
+millwright-core = { git = "ssh://git@github.com/bes-dev/millwright.git", branch = "main" }
+millwright-drivers = { git = "ssh://git@github.com/bes-dev/millwright.git", branch = "main" }
 reqwest = {version="0.12",default-features=false,features=["rustls-tls","gzip","json"]}
 rusqlite = {version="0.32",features=["bundled"]}
 scraper = "0.24"

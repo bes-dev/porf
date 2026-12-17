@@ -1,6 +1,6 @@
 # PORF
 
-**Personal Observatory for Research & Features** — self-hosted движок AI-генеративных онлайн-СМИ на Rust. В одном компактном исполняемом файле живут сборщик источников, универсальный графовый движок тёмных фабрик [**Millwright**](../millwright/README.md) (`millwright-core` + `millwright-drivers`, Kam–Ullman статический верификатор, ACP v1 / OpenAI), живой **Пульс**, планировщик, SQLite (WAL + FTS5), PNG-генератор OpenGraph-карточек и веб-приложение. Node и Python для запуска не нужны.
+**Personal Observatory for Research & Features** — self-hosted движок AI-генеративных онлайн-СМИ на Rust. В одном компактном исполняемом файле живут сборщик источников, универсальный графовый движок тёмных фабрик [**Millwright**](https://github.com/bes-dev/millwright) (`millwright-core` + `millwright-drivers`, Kam–Ullman статический верификатор, Model Stylesheets, ACP v1 / OpenAI), живой **Пульс**, планировщик, SQLite (WAL + FTS5), PNG-генератор OpenGraph-карточек и модульное веб-приложение. Node и Python для запуска не нужны.
 
 [Эксплуатация и серверный деплой (Docker / Caddy / systemd)](deploy/DEPLOY.md) · [Хостинг и бэкапы](docs/hosting.md) · [Пульс, сюжеты и сигналы](docs/pulse.md) · [Движок DarkFactory и ACP](docs/darkfactory.md)
 
@@ -66,6 +66,9 @@ cargo build --release --locked
 | `porf research "Тема"` | Запустить граф расследования и опубликовать разбор в последний выпуск |
 | `porf retry RUN_ID` | Продолжить прерванное или утверждённое расследование с места остановки |
 | `porf replay RUN_ID STATE` | Перезапустить прогон с выбранного этапа (`draft`, `qa_loop`, `polish` и др.), сохранив предыдущие артефакты |
+| `porf fork SRC DST STATE` | Создать time-travel форк прогона `SRC` в `DST` начиная с этапа `STATE` (Millwright) |
+| `porf diff RUN_A RUN_B` | Сравнить два прогона по SHA-256 хешам артефактов, длительности шагов, токенам и скалярам |
+| `porf graph ID [dot\|mermaid]` | Экспортировать DAG-граф (`porf-newsroom`, `porf-edition`, `porf-scout`) в Mermaid или Graphviz DOT |
 | `porf mcp-pulse [DIR]` | Запустить read-only MCP stdio сервер для доступа внешних агентов к Пульсу |
 | `porf proof` / `porf audit` / `porf export` | Перевычитка обложки, аудит цитат и автономный HTML/JSON экспорт |
 | `porf run` / `porf serve` | Сайт с планировщиком (`run`) или без (`serve`) |

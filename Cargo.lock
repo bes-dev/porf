@@ -952,6 +952,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "millwright-core"
 version = "0.1.0"
+source = "git+ssh://git@github.com/bes-dev/millwright.git?branch=main#bcd0bde57bdce544d7ea553acacb0b56fb591e97"
 dependencies = [
  "anyhow",
  "chrono",
@@ -966,6 +967,7 @@ dependencies = [
 [[package]]
 name = "millwright-drivers"
 version = "0.1.0"
+source = "git+ssh://git@github.com/bes-dev/millwright.git?branch=main#bcd0bde57bdce544d7ea553acacb0b56fb591e97"
 dependencies = [
  "anyhow",
  "chrono",

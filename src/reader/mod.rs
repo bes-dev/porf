@@ -1,0 +1,367 @@
+//! Веб-сервер PORF: модульный Axum-роутер, объединяющий публичное издание,
+//! Кабинет (Mission Control), SSE-мониторинг, фиды/SEO и API фабрик Millwright.
+
+mod actions;
+mod auth;
+mod desk_page;
+mod feeds;
+mod front;
+mod html;
+mod journal_page;
+mod public;
+mod pulse_page;
+mod runs_page;
+
+use actions::*;
+use auth::*;
+use feeds::*;
+pub use html::export;
+pub(crate) use html::render_chart_svg;
+use html::*;
+use public::*;
+
+use super::*;
+use axum::{
+    Router,
+    extract::{Form, Path as Route, Query},
+    http::StatusCode,
+    response::{
+        Html, IntoResponse, Response,
+        sse::{Event as SseEvent, KeepAlive, Sse},
+    },
+    routing::{get, post},
+};
+use rusqlite::OptionalExtension;
+use std::sync::{Mutex, OnceLock};
+use std::{collections::HashSet, fmt::Write};
+
+fn render(page: Result<Html<String>>) -> Response {
+    match page {
+        Ok(h) => h.into_response(),
+        Err(e) => {
+            warn!("web", "{e}");
+            (StatusCode::NOT_FOUND, i18n::say("Страница недоступна")).into_response()
+        }
+    }
+}
+/// Кусок страницы, который скрипт подгружает отдельно: переводится так же, как страница.
+fn fragment(html: Result<String>) -> Response {
+    render(html.map(|h| Html(i18n::page(h))))
+}
+async fn blocking_render<F>(f: F) -> Response
+where
+    F: FnOnce() -> Result<Html<String>> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(r) => render(r),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn blocking_fragment<F>(f: F) -> Response
+where
+    F: FnOnce() -> Result<String> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(r) => fragment(r),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub async fn serve(scheduled: bool) -> Result<()> {
+    let addr = config()
+        .map(|c| c.server.bind)
+        .unwrap_or_else(|_| "127.0.0.1:47853".into());
+    let app = Router::new()
+        .route(
+            "/desk",
+            get(move || async move { blocking_render(move || desk_page::page(scheduled)).await }),
+        )
+        .route(
+            "/desk/obs-panel",
+            get(|| async { blocking_fragment(journal_page::obs_panel).await }),
+        )
+        .route("/desk/style-files", post(desk_page::save_style_files))
+        .route(
+            "/desk/edit/{id}",
+            get(|Route(id): Route<String>| async move {
+                blocking_render(move || desk_page::edit_article_page(&id)).await
+            })
+            .post(desk_page::save_article_edit),
+        )
+        .route("/desk/unpublish/{id}", post(desk_page::unpublish_article))
+        .route(
+            "/desk/feedback/delete/{id}",
+            post(desk_page::delete_feedback),
+        )
+        .route("/events", get(live_events))
+        .route("/stream/events", get(sse_events))
+        .route(
+            "/runs/{id}",
+            get(|Route(id): Route<String>| async move {
+                blocking_render(move || runs_page::page(&id)).await
+            }),
+        )
+        .route(
+            "/runs/{id}/fragment",
+            get(|Route(id): Route<String>| async move {
+                blocking_fragment(move || runs_page::body_fragment(&id)).await
+            }),
+        )
+        .route("/runs/{id}/cancel", post(runs_page::cancel))
+        .route("/runs/{id}/retry", post(runs_page::retry))
+        .route("/runs/{id}/approve", post(runs_page::approve))
+        .route("/runs/{id}/replay/{state}", post(runs_page::replay))
+        .route("/channels/test", post(channel_test))
+        .route("/investigate", post(order_investigation))
+        .route("/stream/post", post(stream_post))
+        .route("/stream/investigate/{id}", post(stream_investigate))
+        .route("/stream/save/{id}", post(stream_save))
+        .route("/stream/delete/{id}", post(stream_delete))
+        .route("/stream/check", get(stream_check))
+        .route(
+            "/notebook",
+            get(|| async { blocking_render(notebook).await }),
+        )
+        .route(
+            "/porfiry",
+            get(|| async { axum::response::Redirect::permanent("/notebook") }),
+        )
+        .route(
+            "/pulse",
+            get(|| async { blocking_render(pulse_page::page).await }),
+        )
+        .route("/pulse/like/{id}", post(pulse_page::heart_update))
+        .route("/pulse/refresh", post(pulse_page::refresh))
+        .route("/signals/status", post(pulse_page::signal_status))
+        .route(
+            "/entity/{slug}",
+            get(|Route(slug): Route<String>| async move {
+                blocking_render(move || pulse_page::entity_page(&slug)).await
+            }),
+        )
+        .route("/health", get(health))
+        .route("/metrics", get(prometheus_metrics))
+        .route("/api/graphs/{id}/dot", get(api_graph_dot))
+        .route("/api/graphs/{id}/mermaid", get(api_graph_mermaid))
+        .route("/api/runs/diff", get(api_diff_runs))
+        .route("/api/runs/{id}/fork", post(api_fork_run))
+        .route(
+            "/api/pulse",
+            get(|| async {
+                match tokio::task::spawn_blocking(pulse_page::api).await {
+                    Ok(Ok(v)) => axum::Json(v).into_response(),
+                    Ok(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response(),
+                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+                }
+            }),
+        )
+        .route("/assets/style.css", get(asset_css))
+        .route("/assets/reader.js", get(asset_js))
+        .route("/og/site.png", get(og_site_png))
+        .route("/og/{id}", get(og_article_png))
+        .route("/subscribe", post(subscribe_email))
+        .route("/subscribe/confirm/{token}", get(confirm_subscribe))
+        .route(
+            "/unsubscribe/{token}",
+            get(unsubscribe_confirm_page).post(unsubscribe_email_post),
+        )
+        .route("/favicon.svg", get(favicon_svg))
+        .route("/manifest.webmanifest", get(manifest_json))
+        .route("/robots.txt", get(robots_txt))
+        .route("/sitemap.xml", get(sitemap_xml))
+        .route("/feed.xml", get(feed))
+        .route("/feed/{section}", get(section_feed))
+        .route("/feed.json", get(feed_json))
+        .route("/opml.xml", get(opml_export))
+        .route("/opml/import", post(opml_import))
+        .route("/saved/notes.md", get(export_notes_md))
+        .route("/control/{action}", post(control))
+        .route("/build", post(build))
+        .route(
+            "/",
+            get(|| async {
+                match tokio::task::spawn_blocking(front::home).await {
+                    Ok(r) => render(r),
+                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+                }
+            }),
+        )
+        .route(
+            "/issue/{n}",
+            get(|Route(n): Route<i64>| async move {
+                match tokio::task::spawn_blocking(move || issue_page(n)).await {
+                    Ok(r) => render(r),
+                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+                }
+            }),
+        )
+        .route("/issue/{n}/epub", get(download_epub))
+        .route(
+            "/read/{id}",
+            get(
+                |Route(id): Route<String>, headers: axum::http::HeaderMap| async move {
+                    let srv = config().map(|c| c.server).unwrap_or_default();
+                    let is_admin = !srv.public || has_admin_auth(&headers, &srv);
+                    match tokio::task::spawn_blocking(move || reading(&id, is_admin)).await {
+                        Ok(r) => render(r),
+                        Err(e) => {
+                            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+                        }
+                    }
+                },
+            ),
+        )
+        .route(
+            "/section",
+            get(|Query(s): Query<Search>| async move {
+                blocking_render(move || listing("Рубрика", &s.q)).await
+            }),
+        )
+        .route(
+            "/essays",
+            get(|Query(filter): Query<Filter>| async move {
+                blocking_render(move || essays_page(filter)).await
+            }),
+        )
+        .route(
+            "/essay/{id}",
+            get(|Route(id): Route<String>| async move {
+                blocking_render(move || essay_page(&id)).await
+            }),
+        )
+        .route("/translate/{id}", post(translate_post))
+        .route("/refresh-essays", post(refresh_posts))
+        .route(
+            "/archive",
+            get(|| async { blocking_render(|| listing("Архив", "")).await }),
+        )
+        .route(
+            "/saved",
+            get(|| async { blocking_render(|| listing("Моя полка", "")).await }),
+        )
+        .route(
+            "/search",
+            get(|Query(s): Query<Search>| async move {
+                blocking_render(move || listing("Поиск", &s.q)).await
+            }),
+        )
+        .route("/action/{id}", post(update))
+        .route(
+            "/journal",
+            get(|| async { blocking_render(journal_page::page).await }),
+        )
+        .route(
+            "/journal/panels",
+            get(|| async { blocking_fragment(journal_page::panels).await }),
+        )
+        .route(
+            "/journal/rows",
+            get(|Query(f): Query<journal::Filter>| async move {
+                blocking_fragment(move || journal_page::rows(&f)).await
+            }),
+        )
+        .route(
+            "/journal/{id}",
+            get(|Route(id): Route<i64>| async move {
+                blocking_fragment(move || journal_page::detail(id)).await
+            }),
+        )
+        .route("/login", post(login_submit))
+        .route("/logout", post(logout_submit))
+        .route("/control/run/{job}", post(run_job))
+        .route("/channels", post(channel_action))
+        .route("/desk/config", post(desk_page::save_config))
+        .layer(axum::middleware::from_fn(access_guard));
+    if let Ok(d) = db()
+        && let Ok(n) = factory::runtime::mark_interrupted(&d)
+        && n > 0
+    {
+        warn!("web", "Помечено прерванных прогонов фабрики: {n}");
+    }
+    let socket = tokio::net::TcpListener::bind(&addr).await?;
+    if scheduled {
+        config()?;
+        tokio::spawn(ops::schedule());
+    }
+    info!("web", "http://{addr}");
+    axum::serve(socket, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    factory::runtime::cancel_all_active();
+    flush_pageviews();
+    if let Ok(d) = db() {
+        let _ = factory::runtime::mark_interrupted(&d);
+    }
+    info!("web", "Сервер остановлен");
+    journal::flush();
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chart_svg_renders_bars_and_ignores_header_row() {
+        let rows = vec![
+            vec!["Модель".into(), "Ток/с".into()],
+            vec!["Alpha".into(), "120.5".into()],
+            vec!["Beta".into(), "60".into()],
+        ];
+        let svg = render_chart_svg(&rows, "Скорость");
+        assert!(svg.contains("<svg class=\"datachart\""));
+        assert!(svg.contains("Alpha"));
+        assert!(svg.contains("120.5"));
+        assert!(!svg.contains("Модель"));
+    }
+
+    #[test]
+    fn public_read_paths_protect_admin_routes() {
+        assert!(is_public_read_path("/"));
+        assert!(is_public_read_path("/read/abc"));
+        assert!(is_public_read_path("/feed.json"));
+        assert!(is_public_read_path("/entity/openai"));
+        assert!(is_public_read_path("/assets/style.css"));
+        assert!(is_public_read_path("/healthz"));
+        assert!(is_public_read_path("/og/site.png"));
+        assert!(!is_public_read_path("/saved"));
+        assert!(!is_public_read_path("/essays"));
+        assert!(!is_public_read_path("/essay/123"));
+        assert!(!is_public_read_path("/desk"));
+        assert!(!is_public_read_path("/journal"));
+        assert!(!is_public_read_path("/runs/inv-1"));
+        assert!(!is_public_read_path("/health"));
+        assert!(!is_public_read_path("/stream/events"));
+        assert!(!is_public_read_path("/api/pulse"));
+    }
+
+    #[test]
+    fn opml_parser_extracts_unique_https_feeds() {
+        let xml = r#"<opml><body><outline text="A" xmlUrl="https://a.example.org/rss"/><outline text="Dup" xmlUrl="https://a.example.org/rss"/><outline text="Bad" xmlUrl="http://insecure.test/rss"/></body></opml>"#;
+        let parsed = parse_opml_urls(xml);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, "https://a.example.org/rss");
+        assert_eq!(parsed[0].1, "A");
+    }
+}

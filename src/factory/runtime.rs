@@ -5,9 +5,9 @@
 
 pub use millwright_core::runtime::{
     AgentOutcome, BoxFuture, EventHub, EventSink, FactoryEvent, FactoryExecutor, NodeCtx,
-    RunDetail, RunResult, StepLog, approve_run, cancel_all_active, cancel_run, ensure_schema,
-    get_run, is_done, list_runs, mark_interrupted, read_stage_json, rollup_children, set_parent,
-    write_stage_json,
+    RunDetail, RunResult, StepLog, approve_run, cancel_all_active, cancel_run, diff_runs,
+    ensure_schema, get_run, is_done, list_runs, mark_interrupted, read_stage_json, rollup_children,
+    set_parent, write_stage_json,
 };
 
 use anyhow::Result;
@@ -73,6 +73,28 @@ pub fn rewind_run(
 ) -> Result<()> {
     let work_root = Path::new("var/factory").join(run_id);
     millwright_core::rewind_run(conn, graph, run_id, target_state, &work_root)
+}
+
+pub fn fork_run(
+    conn: &Connection,
+    graph: &FactoryGraph,
+    source_run_id: &str,
+    new_run_id: &str,
+    from_state: &str,
+    overrides: &std::collections::BTreeMap<String, millwright_core::Scalar>,
+) -> Result<()> {
+    let src_root = Path::new("var/factory").join(source_run_id);
+    let dst_root = Path::new("var/factory").join(new_run_id);
+    millwright_core::fork_run(
+        conn,
+        graph,
+        source_run_id,
+        new_run_id,
+        from_state,
+        &src_root,
+        &dst_root,
+        overrides,
+    )
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

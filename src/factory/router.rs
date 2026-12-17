@@ -194,7 +194,19 @@ fn build_router(c: &Config) -> ModelRouter {
 }
 
 fn to_mw_opts<'a>(c: &Config, opts: &'a CallOptions<'a>) -> MwCallOptions<'a> {
-    let spec = c.roles.for_role(opts.role, &c.model);
+    let mut spec = c.roles.for_role(opts.role, &c.model);
+    if !c.stylesheet.rules.is_empty() {
+        for sel in [
+            "*".to_owned(),
+            format!("role={}", opts.role),
+            "graph=porf-newsroom".to_owned(),
+            format!("graph=porf-newsroom#{}", opts.role),
+        ] {
+            if let Some(patch) = c.stylesheet.rules.get(&sel) {
+                spec.apply_overlay(patch);
+            }
+        }
+    }
     MwCallOptions {
         graph_id: "porf",
         state: opts.role,
