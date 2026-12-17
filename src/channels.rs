@@ -37,7 +37,11 @@ pub fn classify(raw: &str) -> (String, &'static str, String) {
     let raw = raw.trim();
     let repo = raw.split('/').collect::<Vec<_>>();
     if !raw.contains("://") && repo.len() == 2 && repo.iter().all(|s| !s.is_empty()) {
-        (pulse::release_feed(raw), "release", raw.to_owned())
+        (
+            format!("https://github.com/{raw}/releases.atom"),
+            "release",
+            raw.to_owned(),
+        )
     } else if raw.contains("hn.algolia.com") {
         (raw.to_owned(), "hn", String::new())
     } else {

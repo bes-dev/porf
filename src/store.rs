@@ -1,7 +1,7 @@
 //! Доменные структуры издания (`Issue`, `Article`, `Story`, `Block`, `Evidence`, `Source`),
 //! SQLite-хранилище, FTS5-индексация, буферизованная аналитика просмотров и реестр графов PORF.
 
-use crate::{desk, factory, memory, newsroom, ops, profile, scout};
+use crate::{desk, factory, memory, newsroom, ops, profile};
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -311,7 +311,6 @@ pub(crate) fn graph_for_id(graph_id: &str) -> Option<factory::ir::FactoryGraph> 
     match graph_id {
         "porf-newsroom" => Some(newsroom::investigation_graph()),
         "porf-edition" => Some(desk::edition::graph()),
-        "porf-scout" => Some(scout::graph()),
         _ => None,
     }
 }

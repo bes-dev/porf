@@ -12,8 +12,8 @@ pub(crate) use crate::store::{
     record_pageview, replace_issue,
 };
 pub(crate) use crate::{
-    channels, cms, delivery, desk, entities, essays, factory, i18n, journal, memory, newsroom, og,
-    ops, profile, pulse, reader, scout, signals, stories, topics, voice,
+    channels, cms, delivery, desk, essays, factory, i18n, journal, memory, newsroom, og, ops,
+    profile, pulse, reader, topics, voice,
 };
 pub(crate) use anyhow::{Context, Result, bail, ensure};
 pub(crate) use chrono::{Datelike, Local, Timelike};

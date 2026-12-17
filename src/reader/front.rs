@@ -228,28 +228,11 @@ pub(super) fn home() -> Result<Html<String>> {
     let now = pulse::now();
     let today = Local::now().date_naive().to_string();
     let likes = pulse::likes().unwrap_or_default();
-    let clustered = c
-        .pulse
-        .as_ref()
-        .and_then(|p| stories::recent(p, now - 14 * 86400, now).ok());
-    let wire_items: Vec<(Item, usize, Option<String>)> = if let Some(list) = clustered {
-        let mut seen_repos = HashSet::new();
-        list.into_iter()
-            .filter_map(|st| {
-                let lead = st.lead().clone();
-                if lead.kind == "release" && !seen_repos.insert(lead.source.clone()) {
-                    return None;
-                }
-                Some((lead, st.sources, st.blindspot))
-            })
-            .collect()
-    } else {
-        let raw_wire = pulse::unique(pulse::items(now - 14 * 86400, now + 60).unwrap_or_default());
-        curate_wire(raw_wire)
-            .into_iter()
-            .map(|i| (i, 1, None))
-            .collect()
-    };
+    let raw_wire = pulse::unique(pulse::items(now - 14 * 86400, now + 60).unwrap_or_default());
+    let wire_items: Vec<(Item, usize, Option<String>)> = curate_wire(raw_wire)
+        .into_iter()
+        .map(|i| (i, 1, None))
+        .collect();
     let latest_stamp = wire_items.first().map(|(i, _, _)| i.at).unwrap_or(0);
 
     let starred_ids: HashSet<String> = d
@@ -472,23 +455,14 @@ pub(super) fn home() -> Result<Html<String>> {
 </div>"#,
     );
 
-    if let Some(b) = pulse::latest().ok().flatten() {
-        write!(
-            s,
-            r#"<a class="pr-brief" href="/pulse"><label>Сводка дня</label><b>{}</b><p>{}</p></a>"#,
-            esc(&b.digest.title),
-            snippet(&b.digest.intro, 110)
-        )?;
-    }
-
-    for x in signals::recent(2)
+    for x in pulse::recent_signals(3, false)
         .unwrap_or_default()
         .iter()
-        .filter(|x| now - x.at < 86400)
+        .filter(|x| now - x.at < 2 * 86400)
     {
         write!(
             s,
-            r#"<a class="pr-brief pr-signal" href="/pulse#headlines"><label>Сигнал</label><b>{}</b><p>{}</p></a>"#,
+            r#"<a class="pr-brief pr-signal" href="/pulse#headlines"><label>Seismograph</label><b>{}</b><p>{}</p></a>"#,
             esc(&x.title),
             esc(&x.detail)
         )?;
@@ -637,29 +611,6 @@ pub(super) fn find_more(q: &str, s: &mut String) -> Result<bool> {
         return Ok(false);
     }
     let mut found = false;
-    for (n, i) in archive()? {
-        if let Some(w) = pulse::weekly(n)? {
-            for section in w.sections {
-                for note in section.digest.notes {
-                    let text = format!("{} {} {}", section.digest.title, note.title, note.text)
-                        .to_lowercase();
-                    if terms.iter().all(|word| text.contains(word)) {
-                        found = true;
-                        s.push_str(
-                            &Row {
-                                date: &i.date,
-                                kind: "weekly",
-                                source: format!("{NAME} № {n:03} · {}", section.digest.title),
-                                title: &note.title,
-                                url: format!("/issue/{n}#note-{}", note.id),
-                            }
-                            .html(),
-                        );
-                    }
-                }
-            }
-        }
-    }
     for (n, l) in voice::letters()? {
         let text = format!(
             "{PERSONA} {} {} {}",

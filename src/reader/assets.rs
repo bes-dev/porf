@@ -264,11 +264,9 @@ pub(super) async fn prometheus_metrics() -> Response {
             .iter()
             .map(|m| m.cost_usd)
             .sum();
-        let (p_ok, p_tot) = pulse::scan()
-            .ok()
-            .flatten()
-            .map(|s| (s.1, s.2))
-            .unwrap_or((0, 0));
+        let open_sigs = pulse::recent_signals(200, false)
+            .map(|v| v.len())
+            .unwrap_or(0);
         Ok(format!(
             "# HELP porf_issues_total Total published issues\n\
              # TYPE porf_issues_total gauge\n\
@@ -288,10 +286,9 @@ pub(super) async fn prometheus_metrics() -> Response {
              # HELP porf_pageviews_7d Privacy-first article views in last 7 days\n\
              # TYPE porf_pageviews_7d gauge\n\
              porf_pageviews_7d {views7}\n\
-             # HELP porf_pulse_sources_ok Healthy Pulse sources in last scan\n\
-             # TYPE porf_pulse_sources_ok gauge\n\
-             porf_pulse_sources_ok {p_ok}\n\
-             porf_pulse_sources_total {p_tot}\n\
+             # HELP porf_signals_open Open Seismograph signals in inbox\n\
+             # TYPE porf_signals_open gauge\n\
+             porf_signals_open {open_sigs}\n\
              # HELP porf_factory_runs_30d Dark Factory runs in last 30 days by status\n\
              # TYPE porf_factory_runs_30d gauge\n\
              porf_factory_runs_30d{{status=\"done\"}} {}\n\

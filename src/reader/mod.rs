@@ -143,12 +143,6 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/pulse/like/{id}", post(pulse_page::heart_update))
         .route("/pulse/refresh", post(pulse_page::refresh))
         .route("/signals/status", post(pulse_page::signal_status))
-        .route(
-            "/entity/{slug}",
-            get(|Route(slug): Route<String>| async move {
-                blocking_render(move || pulse_page::entity_page(&slug)).await
-            }),
-        )
         .route("/health", get(health))
         .route("/metrics", get(prometheus_metrics))
         .route("/api/graphs/{id}/dot", get(api_graph_dot))

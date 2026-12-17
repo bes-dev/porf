@@ -13,35 +13,6 @@ pub(super) fn issue_page(n: i64) -> Result<Html<String>> {
         number(num, &i)?
     );
     s.push_str(&sections(i.articles.iter().map(|a| a.section.clone())));
-    let week = pulse::weekly(num)?;
-    if let Some(w) = &week {
-        write!(
-            s,
-            r#"<div class="toc-week"><label>Материалов в номере · {}</label>"#,
-            i.articles.len()
-                + w.essays.len()
-                + w.sections
-                    .iter()
-                    .map(|x| x.digest.notes.len())
-                    .sum::<usize>()
-                + usize::from(voice::letters()?.iter().any(|(id, _)| *id == num))
-        )?;
-        for (idx, sec) in w.sections.iter().enumerate() {
-            write!(
-                s,
-                r##"<a href="#week-{idx}">{} · {}</a>"##,
-                esc(&sec.digest.title),
-                sec.digest.notes.len()
-            )?;
-        }
-        if !w.essays.is_empty() {
-            s.push_str(r##"<a href="#translations">Переводы</a>"##)
-        }
-        if voice::letters()?.iter().any(|(id, _)| *id == num) {
-            s.push_str(r##"<a href="#after">Колонка</a>"##)
-        }
-        s.push_str("</div>");
-    }
     if let Some(lead) = i.articles.first() {
         s.push_str(&card(&d, lead, 0, true)?);
     }
@@ -55,9 +26,6 @@ pub(super) fn issue_page(n: i64) -> Result<Html<String>> {
         s.push_str(&card(&d, a, j, false)?)
     }
     s.push_str("</div>");
-    if let Some(w) = week {
-        pulse_page::week(&mut s, num, &w, false)?
-    }
     Ok(shell(&i.title, s))
 }
 pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {

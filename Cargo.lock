@@ -1141,7 +1141,6 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "scraper",
- "seismograph-core",
  "serde",
  "serde_json",
  "sha2",
@@ -1480,20 +1479,6 @@ dependencies = [
  "precomputed-hash",
  "selectors",
  "tendril",
-]
-
-[[package]]
-name = "seismograph-core"
-version = "0.1.0"
-source = "git+ssh://git@github.com/bes-dev/seismograph.git?branch=main#847fab26f3782ecca24789a030a81fede1ff4598"
-dependencies = [
- "anyhow",
- "chrono",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
 ]
 
 [[package]]

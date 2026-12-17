@@ -92,9 +92,6 @@ fn sources_card(since: i64) -> Result<String> {
     let c = crate::config()?;
     let mut known: HashSet<String> = c.feeds.iter().chain(&c.discovery_feeds).cloned().collect();
     known.extend(c.authors.values().cloned());
-    if c.pulse.is_some() {
-        known.extend(pulse::lineup(&c)?.into_iter().map(|l| l.url));
-    }
     let list: Vec<_> = journal::sources(since)?
         .into_iter()
         .filter(|s| known.contains(&s.url))

@@ -1,6 +1,6 @@
 # PORF
 
-**Personal Observatory for Research & Features** — self-hosted движок AI-генеративных онлайн-СМИ на Rust. В одном компактном исполняемом файле живут сборщик источников, универсальный графовый движок тёмных фабрик [**Millwright**](https://github.com/bes-dev/millwright) (`millwright-core` + `millwright-drivers`, Kam–Ullman статический верификатор, Model Stylesheets, ACP v1 / OpenAI), живой **Пульс** (с webhook-шлюзом приёма кросс-доменных сигналов от внешнего монитора [**Seismograph**](https://github.com/bes-dev/seismograph) на `POST /api/seismograph/signal`), планировщик, SQLite (WAL + FTS5), PNG-генератор OpenGraph-карточек и модульное веб-приложение. Node и Python для запуска не нужны.
+**Personal Observatory for Research & Features** — self-hosted движок AI-генеративных онлайн-СМИ и взрослая AI-CMS на Rust. В одном компактном исполняемом файле живут редакционный цех на базе [**Millwright**](https://github.com/bes-dev/millwright) (`millwright-core` + `millwright-drivers`, Kam–Ullman статический верификатор, Model Stylesheets, ACP v1 / OpenAI), тонкий шлюз входящих сигналов от внешнего монитора [**Seismograph**](https://github.com/bes-dev/seismograph) (`POST /api/seismograph/signal` + опциональный pull по `pulse.seismograph_url`), планировщик, SQLite (пул WAL-соединений + FTS5), PNG-генератор OpenGraph-карточек и модульное веб-приложение. Node и Python для запуска не нужны.
 
 [Эксплуатация и серверный деплой (Docker / Caddy / systemd)](deploy/DEPLOY.md) · [Хостинг и бэкапы](docs/hosting.md) · [Пульс, сюжеты и сигналы](docs/pulse.md) · [Движок DarkFactory и ACP](docs/darkfactory.md)
 
@@ -69,13 +69,12 @@ cargo build --release --locked
 | `porf replay RUN_ID STATE` | Перезапустить прогон с выбранного этапа (`draft`, `qa_loop`, `polish` и др.), сохранив предыдущие артефакты |
 | `porf fork SRC DST STATE` | Создать time-travel форк прогона `SRC` в `DST` начиная с этапа `STATE` (Millwright) |
 | `porf diff RUN_A RUN_B` | Сравнить два прогона по SHA-256 хешам артефактов, длительности шагов, токенам и скалярам |
-| `porf graph ID [dot\|mermaid]` | Экспортировать DAG-граф (`porf-newsroom`, `porf-edition`, `porf-scout`) в Mermaid или Graphviz DOT |
-| `porf mcp-pulse [DIR]` | Запустить read-only MCP stdio сервер для доступа внешних агентов к Пульсу |
-| `porf mcp-publish [DIR]` | Запустить Publishing MCP сервер (Headless AI-CMS — также доступен на `POST /mcp/publish`) для внешнего оркестратора [Millwright](https://github.com/bes-dev/millwright) (`packs/porf-editorial`) |
+| `porf graph ID [dot\|mermaid]` | Экспортировать DAG-граф (`porf-newsroom`, `porf-edition`) в Mermaid или Graphviz DOT |
+| `porf mcp-publish [DIR]` | Запустить Publishing MCP сервер (Headless AI-CMS — 14 инструментов, также доступен на `POST /mcp/publish`) для внешнего оркестратора [Millwright](https://github.com/bes-dev/millwright) (`packs/porf-editorial`) |
 | `porf proof` / `porf audit` / `porf export` | Перевычитка обложки, аудит цитат и автономный HTML/JSON экспорт |
 | `porf run` / `porf serve` | Сайт с планировщиком (`run`) или без (`serve`) |
 | `porf pause` / `porf resume` / `porf tick` | Управление планировщиком |
-| `porf pulse` / `porf brief` / `porf weekly` | Ручной прогон Пульса, сводки и недельной подборки |
+| `porf pulse` | Синхронизировать входящие сигналы из внешнего [Seismograph](https://github.com/bes-dev/seismograph) (`pulse.seismograph_url`) |
 | `porf essays` / `porf translate ID` / `porf column` | Эссеисты, переводы и еженедельная колонка |
 | `porf backup` | Проверенная резервная копия SQLite (локально + выгрузка в S3/R2 при `[backup_s3]`) |
 
@@ -90,11 +89,10 @@ cargo build --release --locked
 Все ключевые процессы идут как статически проверяемые версионируемые графы Dark Factory с сохранением состояния в SQLite, контрактами артефактов (`NodePolicy`), нативным `Parallel` fan-out, мгновенной отменой (`CancelSignal`) и time-travel replay:
 - **Статья (`porf-newsroom@v2`)** — единственный конвейер написания статей (для номера, очерков инициативы, разбора по лайкам и ручных спецразборов): загрузка/добор источников в Source Vault → полевое расследование (`reporter` с MCP) → проверка дословности цитат и Kill Switch → Beat Sheet (`editor`) → черновик (`writer`) → цикл ОТК (Rust-линтер + кросс-модельный `factchecker` + точечная правка) → заголовок и лид (`polish`) → опциональное утверждение редактором (`WaitHuman`) → публикация.
 - **Выпуск (`porf-edition@v2`)** — полный цикл номера (`gather → ideas → plan → write → extras → cover → publish → done`) с graceful degradation при частичных сбоях и автоматической email/Telegram-доставкой.
-- **Разведка источников (`porf-scout@v1`)** — еженедельный поиск и проверка новых лент по интересам и темам Пульса (`[pulse.scout]`).
 
-### Сюжеты и сигналы Пульса
+### Интеграция с Seismograph (сигналы и заявки)
 
-Записи разных источников об одном событии собираются в сюжет с числом независимых источников и весом. Сигнал возникает, когда сюжет набрал `sources` независимых источников за сутки или тема выросла в `spike_ratio` раз против среднего дня за неделю (не меньше `spike_min` сюжетов; первые 8 суток наблюдений всплески не считаются). Пороги — в `[pulse.signals]`, машинный JSON — на `/api/pulse`.
+Мониторинг источников, кросс-доменная кластеризация, Z-score/EWMA аномалии, NER и Blindspot-анализ полностью вынесены в отдельный сервис [**Seismograph**](https://github.com/bes-dev/seismograph). PORF принимает сигналы по push-webhook (`POST /api/seismograph/signal`) и/или подтягивает их по pull (`pulse.seismograph_url`), показывает их на `/pulse` с кнопкой мгновенного запуска расследования в Millwright (`⚡`), а отмеченные сердечком ♥ материалы превращает в рубрику «По вашим лайкам». Машинный JSON доступен на `/api/pulse`.
 
 ## Доступ, безопасность и эксплуатация
 

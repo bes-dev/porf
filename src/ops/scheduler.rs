@@ -69,7 +69,6 @@ async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
             "Источники" => desk::scout(c).await,
             "Эссеисты" => essays::daily(c).await,
             "Колонка" => voice::column().await,
-            "Обзор недели" => weekly(c).await,
             "Копия" => {
                 let c_clone = c.clone();
                 tokio::task::spawn_blocking(move || backup(&c_clone))
@@ -77,7 +76,6 @@ async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
                     .context("Сбой задачи бэкапа")??;
                 upload_latest_backup_s3(c).await
             }
-            "Разведка" => scout::run().await,
             _ => bail!("Неизвестная задача"),
         }
     })
@@ -114,40 +112,35 @@ pub fn plan(c: &Config) -> Result<Vec<(&'static str, String)>> {
     } else {
         jobs.push(("Источники", today.clone()));
     }
-    if let Some(date) = published {
-        if !c.authors.is_empty() {
-            jobs.push(("Колонка", date.clone()));
-        }
-        if c.pulse.is_some() {
-            jobs.push(("Обзор недели", date));
-        }
+    if let Some(date) = published
+        && !c.authors.is_empty()
+    {
+        jobs.push(("Колонка", date));
     }
     jobs.push(("Эссеисты", today.clone()));
     if c.backup_days > 0 {
         jobs.push(("Копия", today));
     }
-    if c.pulse.as_ref().is_some_and(|p| p.scout.enabled) {
-        jobs.push(("Разведка", now.format("%G-W%V").to_string()));
-    }
     Ok(jobs)
 }
-pub const MANUAL: [&str; 9] = [
-    "Разведка",
+pub const MANUAL: [&str; 6] = [
     "Пульс",
-    "Сводка",
     "Источники",
     "Эссеисты",
     "Номер",
     "Колонка",
-    "Обзор недели",
     "Копия",
 ];
 /// Ручной запуск в обход паузы и отсрочки после ошибок.
 pub async fn run_now(name: &str) -> Result<()> {
     let c = config()?;
     match name {
-        "Пульс" => traced(name, pulse::sweep(&c)).await,
-        "Сводка" => traced(name, pulse::brief(&c)).await,
+        "Пульс" => {
+            traced(name, async {
+                pulse::sync_seismograph(&c).await.map(|_| ())
+            })
+            .await
+        }
         _ => {
             let slot = plan(&c)?
                 .into_iter()
@@ -175,7 +168,31 @@ pub async fn schedule() {
         info!("scheduler", "Планировщик уже запущен");
         return;
     };
-    tokio::spawn(pulse::monitor());
+    tokio::spawn(async {
+        loop {
+            if !paused()
+                && let Ok(c) = config()
+            {
+                if c.telegram.is_some() {
+                    let _ = delivery::telegram_poll(&c).await;
+                }
+                if c.pulse
+                    .as_ref()
+                    .is_some_and(|p| !p.seismograph_url.trim().is_empty())
+                {
+                    let _ = pulse::sync_seismograph(&c).await;
+                    let mins = c
+                        .pulse
+                        .as_ref()
+                        .map(|p| p.interval_minutes.max(1))
+                        .unwrap_or(5);
+                    tokio::time::sleep(Duration::from_secs(u64::from(mins) * 60)).await;
+                    continue;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
     loop {
         if let Err(e) = tick().await {
             warn!("scheduler", "Планировщик: {e:#}");
@@ -226,8 +243,6 @@ pub fn status() -> Result<serde_json::Value> {
         run_map.insert(job, (slot, state, note, changed, superseded));
     }
 
-    let scan = pulse::scan()?;
-    let latest_brief = pulse::latest().ok().flatten();
     let active_list = journal::active();
     let active_names: HashSet<&str> = active_list.iter().map(|(_, _, w)| w.as_str()).collect();
 
@@ -264,30 +279,6 @@ pub fn status() -> Result<serde_json::Value> {
                     .trim()
                     .to_owned();
             }
-        }
-        if name == "Пульс"
-            && let Some((st, ok, total, ref failed)) = scan
-            && st >= ts
-        {
-            ts = st;
-            state = if ok > 0 {
-                "done".into()
-            } else {
-                "error".into()
-            };
-            detail = if failed.is_empty() {
-                format!("{ok}/{total} источников")
-            } else {
-                format!("{ok}/{total} (ошибки: {failed})")
-            };
-        }
-        if name == "Сводка"
-            && let Some(ref b) = latest_brief
-            && b.stamp >= ts
-        {
-            ts = b.stamp;
-            state = "done".into();
-            detail = b.digest.title.clone();
         }
         if name == "Номер"
             && state == "idle"
@@ -332,9 +323,6 @@ pub fn status() -> Result<serde_json::Value> {
         .optional()?
         .unwrap_or_default();
     let runs = factory::runtime::list_runs(&d, 20).unwrap_or_default();
-    let pulse_scan = scan.as_ref().map(|(stamp, ok, total, failed)| {
-        json!({"stamp": stamp, "ok": ok, "total": total, "failed": failed})
-    });
     let active: Vec<_> = active_list
         .into_iter()
         .map(|(started, scope, what)| json!({"started": started, "scope": scope, "what": what}))
@@ -347,7 +335,9 @@ pub fn status() -> Result<serde_json::Value> {
         .map(|m| m.cost_usd)
         .sum();
     let eval = factory::runtime::eval_stats(&d, now_s - 30 * 86400).unwrap_or_default();
-    let open_signals = signals::recent(30).map(|v| v.len()).unwrap_or(0);
+    let open_signals = pulse::recent_signals(30, false)
+        .map(|v| v.len())
+        .unwrap_or(0);
     let candidate_channels = channels::all()
         .unwrap_or_default()
         .into_iter()
@@ -357,11 +347,6 @@ pub fn status() -> Result<serde_json::Value> {
         let mut known: HashSet<String> =
             c.feeds.iter().chain(&c.discovery_feeds).cloned().collect();
         known.extend(c.authors.values().cloned());
-        if c.pulse.is_some()
-            && let Ok(lines) = pulse::lineup(&c)
-        {
-            known.extend(lines.into_iter().map(|l| l.url));
-        }
         journal::sources(day_ms)
             .unwrap_or_default()
             .into_iter()
@@ -371,8 +356,8 @@ pub fn status() -> Result<serde_json::Value> {
     Ok(json!({
         "now": now_s,
         "issues_count": issues_count,
-        "pulse_checked": scan.map(|s| s.0),
-        "pulse_scan": pulse_scan,
+        "pulse_checked": serde_json::Value::Null,
+        "pulse_scan": serde_json::Value::Null,
         "pulse_interval": c.pulse.as_ref().map(|p| p.interval_minutes).unwrap_or(0),
         "pending_likes": pulse::likes()?.values().filter(|(_, a)| a.is_none()).count(),
         "open_signals": open_signals,
@@ -398,12 +383,6 @@ pub async fn once() -> Result<()> {
     let _ = cms::publish_due_scheduled();
     let _lock = lock("scheduler")?;
     tick().await
-}
-
-pub async fn weekly(c: &Config) -> Result<()> {
-    let (n, i) = archive()?.into_iter().next().context("Нет номера")?;
-    pulse::edition(c, n, &i).await?;
-    export(&i)
 }
 
 #[cfg(test)]

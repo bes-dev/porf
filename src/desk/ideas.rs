@@ -209,17 +209,12 @@ pub(super) async fn board(c: &Config, date: &str) -> Result<Board> {
     }
     let mut history = vec![];
     let mut excluded = HashSet::new();
-    for (n, i) in archive()? {
+    for (_, i) in archive()? {
         for a in i.articles {
             if history.len() < 40 {
                 history.push(json!([i.date, a.section, a.story.title, a.story.lead]));
             }
             excluded.extend(a.sources.into_iter().map(|s| s.id));
-        }
-        if let Some(w) = pulse::weekly(n)? {
-            for section in w.sections {
-                excluded.extend(section.sources.into_iter().map(|x| x.id));
-            }
         }
     }
     let questions: Vec<_> = voice::letters()?
@@ -233,7 +228,7 @@ pub(super) async fn board(c: &Config, date: &str) -> Result<Board> {
         for (x, article) in pulse::likes()?.into_values() {
             if article.is_none() {
                 likes.insert(x.id.clone());
-                docs.push(x.as_source())
+                docs.push(x.source())
             }
         }
     }
@@ -259,7 +254,7 @@ pub(super) async fn board(c: &Config, date: &str) -> Result<Board> {
                 wire.iter()
                     .filter(|x| x.kind == kind && x.text.len() > 300)
                     .take(32)
-                    .map(|i| i.as_source()),
+                    .map(|i| i.source()),
             );
         }
     }

@@ -71,7 +71,7 @@ papers=false
         ),
     )
     .unwrap();
-    run("brief");
+    run("pulse");
     let d = Connection::open(root.join("var/porf.sqlite")).unwrap();
     let src = json!({"id":"base","title":"Test","url":"https://example.org","date":"","text":"A passage from the source. ".repeat(170)});
     d.execute("INSERT INTO sources VALUES('base',?)", [src.to_string()])

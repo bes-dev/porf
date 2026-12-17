@@ -285,16 +285,14 @@ pub(super) async fn opml_export() -> Response {
         esc(&NAME.to_string())
     );
     let mut seen = HashSet::new();
-    if let Ok(lines) = pulse::lineup(&c) {
-        xml.push_str(r#"<outline text="Pulse" title="Pulse">"#);
-        for l in lines {
-            if seen.insert(l.url.clone()) {
-                let title = if l.label.is_empty() { &l.url } else { &l.label };
+    if !c.feeds.is_empty() {
+        xml.push_str(r#"<outline text="Editorial" title="Editorial">"#);
+        for url in &c.feeds {
+            if seen.insert(url.clone()) {
                 let _ = write!(
                     xml,
-                    r#"<outline type="rss" text="{0}" title="{0}" xmlUrl="{1}"/>"#,
-                    esc(title),
-                    esc(&l.url)
+                    r#"<outline type="rss" text="{0}" title="{0}" xmlUrl="{0}"/>"#,
+                    esc(url)
                 );
             }
         }

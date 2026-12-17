@@ -248,7 +248,7 @@ fn dispatch_publish_tool(name: &str, args: &Value) -> Result<Value> {
         }
         "porf_pulse_snapshot" => {
             let limit = args["limit"].as_u64().unwrap_or(15).clamp(1, 50) as usize;
-            let signals = crate::signals::recent_filtered(limit, false).unwrap_or_default();
+            let signals = crate::pulse::recent_signals(limit, false).unwrap_or_default();
             let now = crate::pulse::now();
             let items: Vec<_> = crate::pulse::items(now - 48 * 3600, now + 60)
                 .unwrap_or_default()

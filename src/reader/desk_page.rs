@@ -397,13 +397,6 @@ fn exec_surface(c: &Config) -> Vec<(String, String, Vec<String>)> {
             }
         }
     }
-    if let Some(ref p) = c.pulse {
-        for w in &p.watchers {
-            if w.kind == "command" {
-                out.push((format!("watcher:{}", w.name), w.url.clone(), vec![]));
-            }
-        }
-    }
     out
 }
 

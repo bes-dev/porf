@@ -12,7 +12,6 @@ mod cms;
 mod config;
 mod delivery;
 mod desk;
-mod entities;
 mod essays;
 mod eval;
 mod factory;
@@ -28,10 +27,7 @@ mod presets;
 mod profile;
 mod pulse;
 mod reader;
-mod scout;
-mod signals;
 mod store;
-mod stories;
 mod tools;
 mod topics;
 mod voice;
@@ -117,12 +113,6 @@ async fn main() -> Result<()> {
             }
             mcp::serve_stdio(std::path::Path::new(dir)).await?;
         }
-        "mcp-pulse" => {
-            if let Some(home) = args.get(1) {
-                std::env::set_current_dir(home)?;
-            }
-            mcp::serve_pulse_stdio().await?;
-        }
         "mcp-publish" => {
             if let Some(home) = args.get(1) {
                 std::env::set_current_dir(home)?;
@@ -133,9 +123,7 @@ async fn main() -> Result<()> {
             let gid = args.get(1).map(String::as_str).unwrap_or("porf-newsroom");
             let fmt = args.get(2).map(String::as_str).unwrap_or("mermaid");
             let g = graph_for_id(gid).with_context(|| {
-                format!(
-                    "Неизвестный граф '{gid}' (доступны: porf-newsroom, porf-edition, porf-scout)"
-                )
+                format!("Неизвестный граф '{gid}' (доступны: porf-newsroom, porf-edition)")
             })?;
             factory::check::analyze(&g)?;
             if fmt == "dot" {
@@ -205,13 +193,13 @@ async fn main() -> Result<()> {
                     println!("{} · {}", done.run_id, done.final_state);
                 }
                 "porf-edition" => desk::issue_resume(run).await?,
-                "porf-scout" => scout::resume(run).await?,
                 other => bail!("Неизвестный граф {other}"),
             }
         }
-        "brief" => pulse::brief(&config()?).await?,
-        "weekly" => ops::weekly(&config()?).await?,
-        "pulse" => pulse::sweep(&config()?).await?,
+        "pulse" => {
+            let n = pulse::sync_seismograph(&config()?).await?;
+            println!("Синхронизировано сигналов из Seismograph: {n}");
+        }
         "column" => voice::column().await?,
         "proof" => voice::reproof().await?,
         "issue" => desk::issue().await?,
@@ -243,7 +231,7 @@ async fn main() -> Result<()> {
             reader::export(&i)?
         }
         _ => bail!(
-            "porf [init [PRESET]|check|eval [--json] [--live TOPIC]|graph ID [dot|mermaid]|fork SRC DST STATE|diff A B|audit|pause|resume|tick|retry RUN|replay RUN STATE|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|mcp-pulse|mcp-publish|search QUERY|research TOPIC]"
+            "porf [init [PRESET]|check|eval [--json] [--live TOPIC]|graph ID [dot|mermaid]|fork SRC DST STATE|diff A B|audit|pause|resume|tick|retry RUN|replay RUN STATE|backup|column|pulse|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|mcp-publish|search QUERY|research TOPIC]"
         ),
     }
     Ok(())

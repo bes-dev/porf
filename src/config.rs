@@ -157,12 +157,8 @@ pub(crate) fn parse(raw: &str) -> Result<Config> {
     );
     if let Some(p) = &c.pulse {
         ensure!(
-            (5..=1440).contains(&p.interval_minutes),
-            "pulse.interval_minutes должен быть от 5 до 1440"
-        );
-        ensure!(
-            (1..=24).contains(&p.brief_hours),
-            "pulse.brief_hours должен быть от 1 до 24"
+            (1..=1440).contains(&p.interval_minutes),
+            "pulse.interval_minutes должен быть от 1 до 1440"
         );
     }
     if !c.topics.is_empty() {

@@ -13,7 +13,7 @@ use std::path::Path;
 pub use audit::audit;
 use audit::*;
 use fetch::*;
-pub(crate) use fetch::{canonical, clean, client, extract, load, load_conditional};
+pub(crate) use fetch::{canonical, clean, client, extract, load};
 pub use fetch::{scout, search};
 
 pub async fn model(c: &Config, prompt: &str) -> Result<String> {
@@ -228,13 +228,8 @@ async fn checkpoint(
 pub async fn issue() -> Result<()> {
     issue_for(&Local::now().date_naive().to_string()).await?;
     let c = config()?;
-    if c.pulse.as_ref().is_some_and(|p| {
-        p.papers || !p.repos.is_empty() || !p.feeds.is_empty() || !c.feeds.is_empty()
-    }) {
-        if !c.authors.is_empty() && essays::list()?.len() >= 2 {
-            voice::column().await?;
-        }
-        ops::weekly(&c).await?;
+    if !c.authors.is_empty() && essays::list()?.len() >= 2 {
+        voice::column().await?;
     }
     Ok(())
 }
@@ -278,7 +273,7 @@ async fn from_likes(
     let cl = client()?;
     let mut docs = vec![];
     for i in p.sources {
-        let mut s = i.as_source();
+        let mut s = i.source();
         if s.text.len() < 1000
             && i.kind == "news"
             && let Ok(full) = page(&cl, s.clone()).await

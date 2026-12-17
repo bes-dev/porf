@@ -252,28 +252,12 @@ pub(super) fn card(d: &Connection, a: &Article, j: usize, hero: bool) -> Result<
     ))
 }
 pub(super) fn number(n: i64, i: &Issue) -> Result<String> {
-    let extra = if let Some(w) = pulse::weekly(n)? {
-        let notes: usize = w
-            .sections
-            .iter()
-            .flat_map(|x| &x.digest.notes)
-            .map(|a| a.text.split_whitespace().count())
-            .sum();
-        let translations: usize = w
-            .essays
-            .iter()
-            .filter_map(|(id, _, _)| essays::get(id).ok())
-            .map(|p| p.translation.split_whitespace().count())
-            .sum();
-        let col = voice::letters()?
-            .iter()
-            .find(|(num, _)| *num == n)
-            .map(|(_, l)| l.paragraphs.join(" ").split_whitespace().count())
-            .unwrap_or_default();
-        (notes + translations + col).div_ceil(185)
-    } else {
-        0
-    };
+    let extra = voice::letters()?
+        .iter()
+        .find(|(num, _)| *num == n)
+        .map(|(_, l)| l.paragraphs.join(" ").split_whitespace().count())
+        .unwrap_or_default()
+        .div_ceil(185);
     Ok(format!(
         r#"<div class="line"><label>Выпуск № {n:03} &nbsp; / &nbsp; {}</label><label>{} мин чтения</label></div>"#,
         day(&i.date),
@@ -499,13 +483,6 @@ pub fn export_to(i: &Issue, path: &str) -> Result<()> {
             art(j, &a.id),
             prose(a)
         )?;
-    }
-    if let Some((n, _)) = archive()?
-        .into_iter()
-        .find(|(_, published)| published.date == i.date && published.title == i.title)
-        && let Some(w) = pulse::weekly(n)?
-    {
-        pulse_page::week(&mut html, n, &w, true)?;
     }
     atomic::write(
         std::path::Path::new(path),

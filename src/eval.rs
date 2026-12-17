@@ -6,7 +6,7 @@
 
 use crate::{
     Block, Evidence, Source, Story, archive, db, desk, factory, journal, linter, newsroom, og,
-    scout, tools,
+    tools,
 };
 use anyhow::Result;
 use chrono::Local;
@@ -31,11 +31,7 @@ pub struct EvalReport {
 }
 
 fn check_graphs() -> CheckItem {
-    let graphs = [
-        newsroom::investigation_graph(),
-        desk::edition::graph(),
-        scout::graph(),
-    ];
+    let graphs = [newsroom::investigation_graph(), desk::edition::graph()];
     let mut parts = Vec::new();
     for g in &graphs {
         match factory::check::analyze(g) {
