@@ -187,7 +187,7 @@ fn render_pulse_rail_item(
 
     let dig = if i.kind != "essay" {
         format!(
-            r#"<button class="ss-act ss-dig" data-dig="{}" title="Разобрать в DarkFactory">⚡</button>"#,
+            r#"<button class="ss-act ss-dig" data-dig="{}" title="Отправить в редакцию">→</button>"#,
             i.id
         )
     } else {
@@ -534,7 +534,7 @@ pub(super) fn home() -> Result<Html<String>> {
 
         write!(
             s,
-            r#"<a class="lead-split" href="{}" target="_blank" rel="noreferrer"><div class="lead-copy"><label>Главный сюжет · {} · {}</label><h1>{}</h1><p>{}</p></div><div class="lead-art">{}</div></a>"#,
+            r#"<a class="lead-split" href="{}" target="_blank" rel="noreferrer"><div class="lead-copy"><label>Из Пульса · {} · {}</label><h1>{}</h1><p>{}</p></div><div class="lead-art">{}</div></a>"#,
             esc(&lead.url),
             esc(&lead.source),
             relative_time(lead.at, now),
@@ -710,7 +710,7 @@ pub(super) fn home() -> Result<Html<String>> {
             starred,
         ));
     }
-    s.push_str(r#"</div></div><div class="pr-foot"><span>♡ номер · ☆ полка · ⚡ разбор</span><a href="/pulse">Все события ↗</a></div></aside></div>"#);
+    s.push_str(r#"</div></div><div class="pr-foot"><span>♡ в план · ☆ полка · → разбор</span><a href="/pulse">Все события ↗</a></div></aside></div>"#);
 
     Ok(shell("Главная", s))
 }

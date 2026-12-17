@@ -168,7 +168,7 @@ effort = "low"
 # model = "qwen4-35b-a3b"
 
 [domain]
-niche = "AI Engineering, Agent Harnesses, Multi-Agent Systems & AI Security"
+niche = "ИИ-инженерия, агентные харнессы, мультиагентные системы и безопасность ИИ"
 audience = "Инженеры, архитекторы агентных систем и исследователи, которые сами собирают и ломают ИИ-системы"
 out_of_scope = ["крипто-спекуляции", "общий хайп без бенчмарков и кода", "корпоративный PR без первоисточников"]
 tracked_entities = ["OpenAI", "Anthropic", "Google DeepMind", "vLLM", "llama.cpp", "MCP", "ACP", "Qwen", "DeepSeek"]

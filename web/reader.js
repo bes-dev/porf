@@ -220,7 +220,7 @@ if($('#tweetstream')){
     const r=await fetch('/stream/investigate/'+id,{method:'POST'});
     db.textContent=r.ok?'✓':'!';
     db.title=await r.text();
-   }catch{db.disabled=false;db.textContent='⚡'}
+   }catch{db.disabled=false;db.textContent='→'}
    return;
   }
   const del=e.target.closest('[data-del-note]');

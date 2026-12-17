@@ -355,7 +355,7 @@ pub(super) fn prose(a: &Article) -> String {
                 let (label, cls) = match b.kind.as_str() {
                     "news" => ("ЧТО ПРОИЗОШЛО · ФАКТЫ", "sf-news"),
                     "view" => ("АНАЛИЗ РЕДАКЦИИ", "sf-view"),
-                    "opposite" => ("ДРУГОЙ РАКУРС · OPPOSITE SIDES", "sf-opposite"),
+                    "opposite" => ("ДРУГОЙ РАКУРС", "sf-opposite"),
                     "doubt" => ("ЗОНА СОМНЕНИЙ", "sf-doubt"),
                     _ => ("ОБНОВЛЕНИЕ СЮЖЕТА", "sf-update"),
                 };
@@ -373,9 +373,9 @@ pub(super) fn prose(a: &Article) -> String {
             }
             "info" | "warning" | "tldr" => {
                 let label = match b.kind.as_str() {
-                    "warning" => "WARNING",
-                    "tldr" => "TL;DR",
-                    _ => "INFO",
+                    "warning" => "ВНИМАНИЕ",
+                    "tldr" => "КОРОТКО",
+                    _ => "СПРАВКА",
                 };
                 write!(
                     s,
@@ -498,7 +498,7 @@ pub(super) fn render_liquid_article(a: &Article) -> String {
     if !a.blindspot.trim().is_empty() {
         let _ = write!(
             brief_html,
-            r#"<div class="box warning"><label>BLINDSPOT · СЛЕПАЯ ЗОНА</label><p>{}</p></div>"#,
+            r#"<div class="box warning"><label>СЛЕПАЯ ЗОНА</label><p>{}</p></div>"#,
             esc(&a.blindspot)
         );
     }
@@ -549,7 +549,9 @@ pub(super) fn render_liquid_article(a: &Article) -> String {
     }
     full_html.push_str(&prose(a));
     if !a.perspectives.is_empty() {
-        full_html.push_str(r#"<section class="opposite-wrap"><h3>Другие ракурсы · Opposite Sides</h3><div class="opposite-grid">"#);
+        full_html.push_str(
+            r#"<section class="opposite-wrap"><h3>Другие ракурсы</h3><div class="opposite-grid">"#,
+        );
         for p in &a.perspectives {
             let src_link = if p.url.trim().is_empty() {
                 esc(&p.source)
@@ -577,7 +579,7 @@ pub(super) fn render_liquid_article(a: &Article) -> String {
 
     let mut src_html = String::from(r#"<div class="liquid-pane" data-depth="sources" hidden>"#);
     if !a.evidence.is_empty() {
-        src_html.push_str("<h3>Верифицированные цитаты (Evidence)</h3>");
+        src_html.push_str("<h3>Подтверждённые цитаты</h3>");
         for (j, e) in a.evidence.iter().enumerate() {
             let src_link = a
                 .sources

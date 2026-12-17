@@ -137,7 +137,14 @@ pub fn page(html: String) -> String {
         let tail = &rest[lt..];
         let gt = tail.find('>').map_or(tail.len(), |i| i + 1);
         let mut tag = tail[..gt].to_owned();
-        for name in ["placeholder", "aria-label", "title", "alt"] {
+        for name in [
+            "placeholder",
+            "aria-label",
+            "title",
+            "alt",
+            "data-on",
+            "data-off",
+        ] {
             let open = format!(" {name}=\"");
             if let Some(a) = tag.find(&open).map(|a| a + open.len())
                 && let Some(len) = tag[a..].find('"')

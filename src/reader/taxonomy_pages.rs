@@ -190,6 +190,18 @@ pub(super) fn author_page(slug: &str) -> Result<Html<String>> {
 
 // =============================== ENTITY PAGES (Particle-style) ===============================
 
+fn entity_kind_ru(kind: &str) -> &'static str {
+    match kind {
+        "company" => "Компания",
+        "model" => "Модель",
+        "protocol" => "Протокол",
+        "repo" => "Репозиторий",
+        "person" => "Персона",
+        "regulation" => "Регулятор",
+        _ => "Тема",
+    }
+}
+
 pub(super) fn entities_index_page() -> Result<Html<String>> {
     let entities = cms::list_entities(120)?;
     let c = config().ok();
@@ -231,7 +243,7 @@ pub(super) fn entities_index_page() -> Result<Html<String>> {
                 esc(&e.kind),
                 esc(&e.name.to_lowercase()),
                 esc(&e.slug),
-                esc(&e.kind),
+                entity_kind_ru(&e.kind),
                 i18n::plural(e.count, ["сюжет", "сюжета", "сюжетов"]),
                 esc(&e.name),
                 esc(&cut(&e.summary, 130)),
@@ -292,7 +304,7 @@ pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
   <div><h2>Живые сюжеты и разборы</h2>{}</div>
   <aside class="ent-wire-col"><div class="ed-kicker"><label>Радар Пульса · 30 дней</label></div><div class="sig-list">{wire_html}</div></aside>
 </div>"#,
-        esc(&ent.kind),
+        entity_kind_ru(&ent.kind),
         esc(&ent.name),
         items.len(),
         i18n::plural(items.len(), ["сюжет", "сюжета", "сюжетов"])

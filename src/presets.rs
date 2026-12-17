@@ -79,7 +79,7 @@ pages = []
 searches = []
 
 [domain]
-niche = "Specialized Analytical Vertical (customize niche & scope)"
+niche = "Специализированная аналитическая вертикаль (задайте нишу и контур)"
 audience = "Практики и исследователи предметной области"
 out_of_scope = ["кликбейт", "пересказы без первоисточников", "PR-пресс-релизы"]
 tracked_entities = []
@@ -163,7 +163,7 @@ pages = []
 searches = ["agentic LLM evaluation"]
 
 [domain]
-niche = "AI Engineering, Agent Infrastructure & Developer Systems"
+niche = "ИИ-инженерия, агентная инфраструктура и системная разработка"
 audience = "ML-инженеры, архитекторы агентных систем и технические основатели"
 out_of_scope = ["крипто-спекуляции", "общий лайфстайл", "PR без первоисточников и бенчмарков"]
 tracked_entities = ["OpenAI", "Anthropic", "Google DeepMind", "vLLM", "MCP", "Rust", "NVIDIA"]
@@ -230,7 +230,7 @@ pages = []
 searches = []
 
 [domain]
-niche = "Macro Markets, Rates & Corporate Capital Allocation"
+niche = "Макроэкономика, рынки капитала и корпоративная аллокация"
 audience = "Портфельные управляющие, финансовые аналитики и частные инвесторы"
 out_of_scope = ["мемкоины", "сигналы для дейтрейдинга", "кликбейтные прогнозы"]
 tracked_entities = ["Federal Reserve", "ECB", "SEC", "TSMC", "US Treasury"]
@@ -298,7 +298,7 @@ pages = []
 searches = ["phase 3 clinical trial gene therapy"]
 
 [domain]
-niche = "Biotech, Clinical Trials & Computational Biology"
+niche = "Биотехнологии, клинические испытания и вычислительная биология"
 audience = "Исследователи, врачи, биоинформатики и венчурные инвесторы в Life Sciences"
 out_of_scope = ["БАДы и wellness-советы", "неподтверждённые пресс-релизы без данных фаз I–III"]
 tracked_entities = ["FDA", "EMA", "CRISPR", "GLP-1", "AlphaFold"]
@@ -366,7 +366,7 @@ pages = []
 searches = []
 
 [domain]
-niche = "Geopolitics, Supply Chains, Energy & Strategic Security"
+niche = "Геополитика, цепочки поставок, энергетика и стратегическая безопасность"
 audience = "Аналитики рисков, руководители международных компаний и исследователи политики"
 out_of_scope = ["партийные перепалки", "неподтверждённые слухи в соцсетях"]
 tracked_entities = ["EU", "NATO", "OPEC+", "WTO", "TSMC", "Suez / Hormuz"]
