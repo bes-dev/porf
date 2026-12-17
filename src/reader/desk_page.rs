@@ -396,7 +396,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
               <dt>Фабрика</dt><dd>{graph_info}</dd>
               <dt>Доступ</dt><dd>{auth_status}</dd>
               <dt>Telegram</dt><dd>{tg_status}</dd>
-              <dt>Фиды</dt><dd><a href="/feed.xml">RSS ↗</a> · <a href="/podcast.xml">Подкаст ↗</a></dd>
+              <dt>Фиды</dt><dd><a href="/feed.xml">RSS ↗</a></dd>
             </dl>
           </div>
         </div>

@@ -14,7 +14,6 @@ pub enum Scalar {
     Int(i64),
     Float(f64),
     Str(String),
-    List(Vec<String>),
 }
 
 impl Scalar {
@@ -24,7 +23,6 @@ impl Scalar {
             Self::Int(n) => *n != 0,
             Self::Float(x) => *x != 0.0,
             Self::Str(s) => !s.is_empty(),
-            Self::List(v) => !v.is_empty(),
         }
     }
 
@@ -40,13 +38,6 @@ impl Scalar {
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s.as_str()),
-            _ => None,
-        }
-    }
-
-    pub fn as_list(&self) -> Option<&[String]> {
-        match self {
-            Self::List(v) => Some(v.as_slice()),
             _ => None,
         }
     }

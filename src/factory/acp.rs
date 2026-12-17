@@ -328,10 +328,6 @@ impl AcpClient {
         Ok(Self { conn })
     }
 
-    pub fn alive(&self) -> bool {
-        self.conn.alive()
-    }
-
     pub async fn close(&self) {
         self.conn.close().await;
     }

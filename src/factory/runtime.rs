@@ -3,12 +3,11 @@
 
 use super::check;
 use super::guard::{self, Scalar, ScalarBus};
-use super::ir::{FactoryGraph, InstanceVec, StateKind, Visibility, stage_dir};
+use super::ir::{FactoryGraph, InstanceVec, StateKind, stage_dir};
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -105,7 +104,6 @@ pub struct NodeCtx {
     pub instance: InstanceVec,
     pub work_root: PathBuf,
     pub bus: ScalarBus,
-    pub graph: Arc<FactoryGraph>,
     pub produced: BTreeMap<String, Vec<InstanceVec>>,
 }
 
@@ -135,22 +133,6 @@ impl NodeCtx {
             }
         }
         best.map(|v| stage_dir(&self.work_root, stage, v))
-    }
-
-    /// Reads all artifact directories of producer `stage` visible to this node (polyhedral rule).
-    pub fn dirs(&self, stage: &str) -> Vec<PathBuf> {
-        match self.graph.visibility(stage, &self.state) {
-            Visibility::Single => self.dir(stage).into_iter().collect(),
-            Visibility::Collection => self
-                .produced
-                .get(stage)
-                .map(|list| {
-                    list.iter()
-                        .map(|v| stage_dir(&self.work_root, stage, v))
-                        .collect()
-                })
-                .unwrap_or_default(),
-        }
     }
 
     pub fn emit(&self, kind: &str, msg: impl Into<String>) {
@@ -518,7 +500,6 @@ fn execute_scope<'a>(
                         instance: instance.clone(),
                         work_root: work_root.to_path_buf(),
                         bus: bus.clone(),
-                        graph: graph.clone(),
                         produced: produced.clone(),
                     };
                     executor.run_code(&handler, &mut ctx).await?;
@@ -551,7 +532,6 @@ fn execute_scope<'a>(
                         instance: instance.clone(),
                         work_root: work_root.to_path_buf(),
                         bus: bus.clone(),
-                        graph: graph.clone(),
                         produced: produced.clone(),
                     };
                     let outcome = executor
@@ -657,75 +637,6 @@ fn execute_scope<'a>(
                     }
                     *cur_state = next;
                 }
-                StateKind::Parallel {
-                    over,
-                    branch_entry,
-                    concurrency,
-                    next,
-                } => {
-                    let val = guard::eval(&guard::parse(&over)?, bus)?;
-                    let items = val
-                        .as_list()
-                        .with_context(|| {
-                            format!("Parallel '{}' ожидал список в '{over}'", def.name)
-                        })?
-                        .to_vec();
-                    let sem = Arc::new(tokio::sync::Semaphore::new(concurrency.max(1)));
-                    let mut set = tokio::task::JoinSet::new();
-                    for (idx, item) in items.into_iter().enumerate() {
-                        let sem = sem.clone();
-                        let g = graph.clone();
-                        let ex = executor.clone();
-                        let rid = run_id.to_owned();
-                        let ttl = title.to_owned();
-                        let entry = branch_entry.clone();
-                        let mut b_bus = bus.clone();
-                        b_bus.set_data("item", Scalar::Str(item));
-                        b_bus.set_data("branch_idx", Scalar::Int(idx as i64));
-                        let mut b_vec = instance.clone();
-                        b_vec.push(idx);
-                        let mut b_prod = produced.clone();
-                        let wr = work_root.to_path_buf();
-                        let dp = db_path.to_path_buf();
-                        set.spawn(async move {
-                            let _permit = sem.acquire().await?;
-                            let mut st = entry;
-                            let mut req = 0u64;
-                            let mut tok = 0u64;
-                            execute_scope(
-                                g,
-                                ex,
-                                &rid,
-                                &ttl,
-                                &mut st,
-                                b_vec,
-                                &mut b_bus,
-                                &mut b_prod,
-                                &mut req,
-                                &mut tok,
-                                &wr,
-                                &dp,
-                                false,
-                            )
-                            .await?;
-                            Ok::<_, anyhow::Error>((b_prod, req, tok))
-                        });
-                    }
-                    while let Some(res) = set.join_next().await {
-                        let (b_prod, req, tok) = res??;
-                        *requests += req;
-                        *tokens += tok;
-                        for (stage, vecs) in b_prod {
-                            let entry = produced.entry(stage).or_default();
-                            for v in vecs {
-                                if !entry.contains(&v) {
-                                    entry.push(v);
-                                }
-                            }
-                        }
-                    }
-                    *cur_state = next;
-                }
             }
         }
     })
@@ -745,9 +656,4 @@ pub fn write_stage_json<T: Serialize>(dir: &Path, file: &str, value: &T) -> Resu
     std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
     std::fs::rename(tmp, path)?;
     Ok(())
-}
-
-/// Helper to expose `FactoryEvent` list as JSON.
-pub fn recent_events_json(since: u64) -> Value {
-    json!(hub().since(since))
 }

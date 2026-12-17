@@ -362,61 +362,6 @@ pub(super) async fn write(c: &Config, date: &str, board: &Board) -> Result<Vec<A
     out.sort_by_key(|a| a.section != lead);
     Ok(out)
 }
-pub async fn supplement() -> Result<()> {
-    let lock = fs::File::create("var/desk.lock")?;
-    lock.try_lock()?;
-    let (n, mut i) = archive()?.into_iter().next().context("Нет выпуска")?;
-    let complete = [personal(), discovery()]
-        .iter()
-        .all(|section| i.articles.iter().any(|a| a.section == *section));
-    if complete && !i.ideas.is_empty() {
-        return Ok(());
-    }
-    let old = serde_json::to_string(&i)?;
-    let c = config()?;
-    ensure!(c.editorial_initiative, "Редколлегия отключена");
-    let b = board(&c, &i.date).await?;
-    let new = if complete {
-        ensure!(
-            b.winners().iter().all(|(label, p)| i
-                .articles
-                .iter()
-                .any(|a| a.section == *label && a.thread == p.question)),
-            "План не совпадает с опубликованными статьями"
-        );
-        vec![]
-    } else {
-        ensure!(
-            !i.articles
-                .iter()
-                .any(|a| [personal(), discovery()].contains(&a.section)),
-            "Одна из рубрик уже существует"
-        );
-        write(&c, &i.date, &b).await?
-    };
-    atomic::write_json(
-        std::path::Path::new(&format!("var/jobs/before-ideas-{}.json", digest(&old))),
-        &i,
-    )?;
-    i.ideas = b.record();
-    i.articles.extend(new);
-    audit(&i)?;
-    let mut d = db()?;
-    let tx = d.transaction()?;
-    ensure!(
-        tx.execute(
-            "UPDATE issues SET doc=? WHERE num=? AND doc=?",
-            params![serde_json::to_string(&i)?, n, old]
-        )? == 1,
-        "Номер изменился"
-    );
-    for a in &i.articles {
-        tx.execute("DELETE FROM search WHERE id=?", [&a.id])?;
-    }
-    index_articles(&tx, &i)?;
-    tx.commit()?;
-    ops::export(&i)
-}
 
 #[cfg(test)]
 mod tests {

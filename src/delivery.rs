@@ -1,11 +1,10 @@
 //! Delivery channels for PORF:
 //! - Pure-Rust EPUB3 generator (Store ZIP + IEEE CRC32, zero external crates).
 //! - Two-way Telegram Bot (broadcasts Pulse briefs & Issues, ingests forwarded URLs/topics).
-//! - Podcast RSS 2.0 feed (`/podcast.xml`) + optional audio synthesis hook.
 
 use crate::{Article, Config, Issue, cut, desk, digest, pulse};
-use crate::{LANG, NAME, PERSONA, PERSONA_OF};
-use anyhow::{Context, Result, ensure};
+use crate::{LANG, NAME, PERSONA};
+use anyhow::{Result, ensure};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,15 +36,6 @@ impl TelegramConfig {
         }
         None
     }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct AudioConfig {
-    /// Optional shell command to synthesize text from stdin to output file `$1`.
-    #[serde(default)]
-    pub tts_command: String,
-    #[serde(default)]
-    pub base_url: String,
 }
 
 fn esc_xml(s: &str) -> String {
@@ -303,17 +293,6 @@ pub fn build_epub(num: i64, issue: &Issue) -> Vec<u8> {
     zip.finish()
 }
 
-pub fn export_latest_epub() -> Result<String> {
-    let (num, issue) = crate::archive()?
-        .into_iter()
-        .next()
-        .context("Нет выпусков для EPUB")?;
-    let bytes = build_epub(num, &issue);
-    let path = format!("var/{}.epub", issue.date);
-    fs::write(&path, bytes)?;
-    Ok(path)
-}
-
 /// Sends a message to Telegram if `[telegram]` is configured in `magazine.toml`.
 pub async fn telegram_send(c: &Config, text: &str) -> Result<()> {
     let Some(tg) = &c.telegram else {
@@ -433,48 +412,6 @@ pub async fn telegram_poll(c: &Config) -> Result<usize> {
         let _ = fs::write(offset_file, max_id.to_string());
     }
     Ok(handled)
-}
-
-/// Builds a valid Podcast RSS 2.0 feed from audio files in `var/audio/`.
-pub fn podcast_rss(c: &Config) -> String {
-    let base = c
-        .audio
-        .as_ref()
-        .map(|a| a.base_url.trim_end_matches('/').to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("http://{}", c.server.bind));
-    let mut xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>{NAME} · Аудиовыпуски</title><link>{base}/</link><description>Аудиодайджесты и колонки {PERSONA_OF}</description><language>ru</language>"#
-    );
-    if let Ok(entries) = fs::read_dir("var/audio") {
-        let mut files: Vec<_> = entries
-            .flatten()
-            .filter(|e| {
-                e.path()
-                    .extension()
-                    .and_then(|x| x.to_str())
-                    .is_some_and(|ext| matches!(ext, "mp3" | "m4a"))
-            })
-            .collect();
-        files.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
-        for f in files.into_iter().take(30) {
-            let name = f.file_name().to_string_lossy().into_owned();
-            let len = f.metadata().map(|m| m.len()).unwrap_or_default();
-            let mime = if name.ends_with(".m4a") {
-                "audio/mp4"
-            } else {
-                "audio/mpeg"
-            };
-            let url = format!("{base}/audio/{}", esc_xml(&name));
-            let _ = write!(
-                xml,
-                "<item><title>{}</title><guid>{url}</guid><enclosure url=\"{url}\" length=\"{len}\" type=\"{mime}\"/></item>",
-                esc_xml(&name)
-            );
-        }
-    }
-    xml.push_str("</channel></rss>");
-    xml
 }
 
 #[cfg(test)]

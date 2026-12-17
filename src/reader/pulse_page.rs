@@ -27,17 +27,6 @@ fn kind(i: &Item) -> &str {
         _ => "Новость",
     }
 }
-#[allow(dead_code)]
-pub(super) fn strip() -> Result<String> {
-    let Some(b) = pulse::latest()? else {
-        return Ok(String::new());
-    };
-    Ok(format!(
-        r#"<a class="flash" href="/pulse"><b>Пульс</b><span>{}</span><time>{} ↗</time></a>"#,
-        esc(&b.digest.title),
-        datetime(b.stamp)
-    ))
-}
 fn notes(snap: &Snapshot, likes: Option<&Likes>) -> String {
     let mut s = String::new();
     for n in &snap.digest.notes {

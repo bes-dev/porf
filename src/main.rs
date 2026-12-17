@@ -73,8 +73,6 @@ struct Config {
     #[serde(default)]
     telegram: Option<delivery::TelegramConfig>,
     #[serde(default)]
-    audio: Option<delivery::AudioConfig>,
-    #[serde(default)]
     editorial_initiative: bool,
     #[serde(default)]
     discovery_feeds: Vec<String>,
@@ -397,46 +395,10 @@ async fn main() -> Result<()> {
             }
             mcp::serve_stdio(std::path::Path::new(dir)).await?;
         }
-        "reset" => {
-            for entry in fs::read_dir("var")?.flatten() {
-                if entry.file_name() == "bin" {
-                    continue;
-                }
-                let p = entry.path();
-                if p.is_dir() {
-                    let _ = fs::remove_dir_all(&p);
-                } else {
-                    let _ = fs::remove_file(&p);
-                }
-            }
-            fs::create_dir_all("var/jobs")?;
-            db()?;
-            println!("Издание очищено. Можно начинать с чистого листа.");
-        }
-        "epub" => {
-            println!("{}", delivery::export_latest_epub()?);
-        }
-        "factory" => {
-            let g = newsroom::investigation_graph();
-            let rep = factory::check::analyze(&g)?;
-            println!(
-                "Граф '{}' проверен: {} достижимых состояний, финалов: {:?}",
-                g.id,
-                rep.reachable.len(),
-                rep.finals
-            );
-            for r in factory::runtime::list_runs(&db()?, 10)? {
-                println!(
-                    "{} · [{}] {} ({}) · req={} tok={} · {}",
-                    r.run_id, r.status, r.title, r.state, r.requests, r.tokens, r.note
-                );
-            }
-        }
         "essays" => essays::refresh(&config()?).await?,
         "translate" => essays::translate(args.get(2).context("Укажите ID текста")?).await?,
         "backup" => ops::backup(&config()?)?,
         "scout" => desk::scout(&config()?).await?,
-        "status" => println!("{}", serde_json::to_string_pretty(&ops::status()?)?),
         "tick" => ops::once().await?,
         "pause" => ops::toggle_pause(true)?,
         "resume" => ops::toggle_pause(false)?,
@@ -445,11 +407,9 @@ async fn main() -> Result<()> {
             let done = newsroom::resume(run).await?;
             println!("{} · {}", done.run_id, done.final_state);
         }
-        "investigate" => desk::investigation(&args[2..]).await?,
         "brief" => pulse::brief(&config()?).await?,
         "weekly" => ops::weekly(&config()?).await?,
         "pulse" => pulse::sweep(&config()?).await?,
-        "ideas" => desk::ideas::supplement().await?,
         "column" => voice::column().await?,
         "proof" => voice::reproof().await?,
         "issue" => desk::issue().await?,
@@ -472,7 +432,7 @@ async fn main() -> Result<()> {
             reader::export(&i)?
         }
         _ => bail!(
-            "porf [login|logout|check|audit|status|pause|resume|tick|backup|ideas|column|pulse|brief|weekly|investigate TOPIC ID ID|essays|translate ID|proof|serve|run|scout|issue|export|epub|reset|factory|mcp DIR|search QUERY|research TOPIC]"
+            "porf [login|logout|check|audit|pause|resume|tick|retry RUN|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|search QUERY|research TOPIC]"
         ),
     }
     Ok(())

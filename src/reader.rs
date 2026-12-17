@@ -105,7 +105,7 @@ fn art(index: usize, id: &str) -> String {
 }
 fn shell(title: &str, body: String) -> Html<String> {
     Html(i18n::page(format!(
-        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="alternate" type="application/rss+xml" href="/feed.xml"><link rel="alternate" type="application/rss+xml" href="/podcast.xml" title="{NAME} Podcast"><title>{} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><style>{CSS}</style><body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav"><a href="/pulse">Пульс</a><a href="/porfiry">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/podcast.xml">Подкаст</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={};{JS}</script></body></html>"#,
+        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="alternate" type="application/rss+xml" href="/feed.xml"><title>{} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><style>{CSS}</style><body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav"><a href="/pulse">Пульс</a><a href="/porfiry">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={};{JS}</script></body></html>"#,
         esc(title),
         i18n::script()
     )))
@@ -753,10 +753,6 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/pulse", get(|| async { render(pulse_page::page()) }))
         .route("/pulse/like/{id}", post(pulse_page::heart_update))
         .route("/pulse/refresh", post(pulse_page::refresh))
-        .route(
-            "/pulse/check",
-            get(|| async { axum::Json(pulse::scan().ok().flatten().map(|x| x.0)) }),
-        )
         .route("/health", get(health))
         .route(
             "/api/pulse",
@@ -768,8 +764,6 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             }),
         )
         .route("/feed.xml", get(feed))
-        .route("/podcast.xml", get(podcast_feed))
-        .route("/audio/{name}", get(serve_audio))
         .route("/control/{action}", post(control))
         .route("/settings", post(preferences))
         .route("/build", post(build))
@@ -1286,36 +1280,6 @@ async fn download_epub(Route(n): Route<i64>) -> Response {
         bytes,
     )
         .into_response()
-}
-
-async fn podcast_feed() -> Response {
-    let Ok(c) = config() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    (
-        [(
-            axum::http::header::CONTENT_TYPE,
-            "application/rss+xml; charset=utf-8",
-        )],
-        delivery::podcast_rss(&c),
-    )
-        .into_response()
-}
-
-async fn serve_audio(Route(name): Route<String>) -> Response {
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let path = std::path::Path::new("var/audio").join(&name);
-    let Ok(bytes) = tokio::fs::read(&path).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let mime = if name.ends_with(".m4a") {
-        "audio/mp4"
-    } else {
-        "audio/mpeg"
-    };
-    ([(axum::http::header::CONTENT_TYPE, mime)], bytes).into_response()
 }
 
 #[derive(Deserialize, Default)]

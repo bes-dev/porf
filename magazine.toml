@@ -195,10 +195,6 @@ token = ""
 # bot_token_env = "PORF_TELEGRAM_TOKEN"
 # chat_id = "123456789"
 
-# Опционально: подкаст-фид /podcast.xml для аудиофайлов из var/audio/
-# [audio]
-# base_url = "http://127.0.0.1:47853"
-
 [pulse.topics]
 "Харнессы и агенты" = ["codex", "agent", "harness", "claude code", "mcp", "tool use", "langgraph"]
 "Коллективный ИИ" = ["multi-agent", "multiagent", "swarm", "coordination", "agent team"]

@@ -12,8 +12,6 @@ use std::collections::{BTreeSet, VecDeque};
 pub struct AnalysisReport {
     pub reachable: BTreeSet<String>,
     pub finals: BTreeSet<String>,
-    pub declared_writes: BTreeSet<String>,
-    pub guard_reads: BTreeSet<(String, String)>,
 }
 
 pub fn analyze(graph: &FactoryGraph) -> Result<AnalysisReport> {
@@ -88,29 +86,6 @@ pub fn analyze(graph: &FactoryGraph) -> Result<AnalysisReport> {
                     queue.push_back(br.target.clone());
                 }
             }
-            StateKind::Parallel {
-                over,
-                branch_entry,
-                concurrency,
-                next,
-            } => {
-                ensure!(
-                    *concurrency >= 1,
-                    "Parallel '{name}' требует concurrency >= 1"
-                );
-                let ast = guard::parse(over)?;
-                collect_vars(&ast, &mut guard_reads);
-                ensure!(
-                    graph.states.contains_key(branch_entry),
-                    "Parallel '{name}' ссылается на неизвестную ветку '{branch_entry}'"
-                );
-                ensure!(
-                    graph.states.contains_key(next),
-                    "Parallel '{name}' ведёт в неизвестное '{next}'"
-                );
-                queue.push_back(branch_entry.clone());
-                queue.push_back(next.clone());
-            }
             StateKind::Loop {
                 body_entry,
                 max_iters,
@@ -164,12 +139,7 @@ pub fn analyze(graph: &FactoryGraph) -> Result<AnalysisReport> {
         }
     }
 
-    Ok(AnalysisReport {
-        reachable,
-        finals,
-        declared_writes,
-        guard_reads,
-    })
+    Ok(AnalysisReport { reachable, finals })
 }
 
 #[cfg(test)]
@@ -220,14 +190,6 @@ mod tests {
 
         let report = analyze(&g).unwrap();
         assert_eq!(report.finals.len(), 3);
-        assert_eq!(
-            g.visibility("check", "route"),
-            super::super::ir::Visibility::Collection
-        );
-        assert_eq!(
-            g.visibility("ingest", "check"),
-            super::super::ir::Visibility::Single
-        );
 
         // Unbounded loop must fail static analysis.
         let bad_loop = FactoryGraph::new("bad", "l")

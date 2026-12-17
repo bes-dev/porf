@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Universal Rust DarkFactory Engine.
 //!
 //! Inspired by `reharness` (Reasoning Compiler) and `rehive` (ACP v1 swarm runtime):
