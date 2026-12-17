@@ -121,8 +121,6 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
         path,
         "/" | "/section"
             | "/pulse"
-            | "/notebook"
-            | "/porfiry"
             | "/search"
             | "/tags"
             | "/authors"
@@ -140,8 +138,7 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
             | "/favicon.svg"
             | "/manifest.webmanifest"
             | "/healthz"
-    ) || path.starts_with("/issue/")
-        || path.starts_with("/read/")
+    ) || path.starts_with("/read/")
         || path.starts_with("/a/")
         || path.starts_with("/p/")
         || path.starts_with("/media/")
@@ -398,7 +395,6 @@ pub(super) async fn access_guard(
         && !res.headers().contains_key(axum::http::header::ETAG)
         && !path.starts_with("/assets/")
         && !path.starts_with("/og/")
-        && !path.ends_with("/epub")
     {
         let (mut parts, body) = res.into_parts();
         if let Ok(bytes) = axum::body::to_bytes(body, 2 * 1024 * 1024).await {

@@ -10,7 +10,6 @@ pub mod atomic;
 mod cms;
 mod config;
 mod delivery;
-mod essays;
 mod eval;
 mod i18n;
 mod linter;
@@ -25,7 +24,6 @@ mod profile;
 mod pulse;
 mod reader;
 mod store;
-mod topics;
 mod voice;
 
 pub use config::{AlertsConfig, ServerConfig};
@@ -113,13 +111,8 @@ async fn main() -> Result<()> {
                 );
             }
         }
-        "export" => {
-            let (_, i) = archive()?.into_iter().next().context("Нет выпусков")?;
-            atomic::write_json(std::path::Path::new(&format!("var/{}.json", i.date)), &i)?;
-            reader::export(&i)?
-        }
         _ => bail!(
-            "porf [init [PRESET]|serve|run|mcp-publish|acp|eval [--json]|audit|pulse|backup|tick|pause|resume|export]"
+            "porf [init [PRESET]|serve|run|mcp-publish|acp|eval [--json]|audit|pulse|backup|tick|pause|resume]"
         ),
     }
     Ok(())

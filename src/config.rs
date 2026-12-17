@@ -1,6 +1,6 @@
 //! Загрузка, валидация и кэширование конфигурации издания (`magazine.toml`).
 
-use crate::{delivery, linter, ops, profile, pulse, topics};
+use crate::{delivery, linter, ops, profile, pulse};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::{
@@ -12,15 +12,6 @@ use std::{
 
 fn default_retention() -> usize {
     7
-}
-fn default_articles() -> usize {
-    4
-}
-fn default_weekday() -> u32 {
-    7
-}
-fn default_hour() -> u32 {
-    8
 }
 pub(crate) fn default_bind() -> String {
     "127.0.0.1:47853".into()
@@ -136,74 +127,26 @@ pub(crate) struct Config {
     pub lint: linter::LintConfig,
     #[serde(default)]
     pub pulse: Option<pulse::Settings>,
-    #[serde(default)]
-    pub section_keywords: std::collections::BTreeMap<String, Vec<String>>,
-    #[serde(default)]
-    pub topics: Vec<topics::Topic>,
     #[serde(default = "default_retention")]
     pub backup_days: usize,
-    #[serde(default)]
-    pub authors: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub sections: Vec<String>,
     #[serde(default)]
     pub interests: String,
     #[serde(default)]
     pub voice: String,
-    #[serde(default = "default_articles")]
-    pub articles: usize,
     #[serde(default)]
     pub feeds: Vec<String>,
-    #[serde(default = "default_weekday")]
-    pub weekday: u32,
-    #[serde(default = "default_hour")]
-    pub hour: u32,
 }
 
 /// Разбирает и подробно проверяет текст `magazine.toml`.
 pub(crate) fn parse(raw: &str) -> Result<Config> {
     let c: Config = toml::from_str(raw)?;
-    ensure!(
-        (1..=7).contains(&c.weekday),
-        "weekday должен быть от 1 (пн) до 7 (вс)"
-    );
-    ensure!(c.hour < 24, "hour должен быть от 0 до 23");
     ensure!(c.backup_days <= 90, "backup_days должен быть от 0 до 90");
-    ensure!(
-        (1..=8).contains(&c.articles),
-        "articles должен быть от 1 до 8"
-    );
-    ensure!(
-        c.sections.is_empty()
-            || (c.sections.len() == c.articles
-                && c.sections
-                    .iter()
-                    .collect::<std::collections::HashSet<_>>()
-                    .len()
-                    == c.articles),
-        "sections ({}) должен содержать ровно articles ({}) уникальных рубрик",
-        c.sections.len(),
-        c.articles
-    );
     if let Some(p) = &c.pulse {
         ensure!(
             (1..=1440).contains(&p.interval_minutes),
             "pulse.interval_minutes должен быть от 1 до 1440"
-        );
-    }
-    if !c.topics.is_empty() {
-        ensure!(!c.sections.is_empty(), "topics требуют заданного sections");
-        ensure!(
-            c.topics
-                .iter()
-                .all(|t| !t.name.is_empty() && !c.sections.contains(&t.name))
-                && c.topics
-                    .iter()
-                    .map(|t| &t.name)
-                    .collect::<std::collections::HashSet<_>>()
-                    .len()
-                    == c.topics.len(),
-            "Имена topics должны быть непустыми, уникальными и не пересекаться с sections"
         );
     }
     ensure!(

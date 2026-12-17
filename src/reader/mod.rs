@@ -24,8 +24,6 @@ use article_page::*;
 use assets::*;
 use auth::*;
 use feeds::*;
-pub use html::export;
-pub(crate) use html::render_chart_svg;
 use html::*;
 use public::*;
 use taxonomy_pages::*;
@@ -112,14 +110,6 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/stream/save/{id}", post(stream_save))
         .route("/stream/delete/{id}", post(stream_delete))
         .route("/stream/check", get(stream_check))
-        .route(
-            "/notebook",
-            get(|| async { blocking_render(notebook).await }),
-        )
-        .route(
-            "/porfiry",
-            get(|| async { axum::response::Redirect::permanent("/notebook") }),
-        )
         .route(
             "/pulse",
             get(|| async { blocking_render(pulse_page::page).await }),
@@ -364,16 +354,6 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             }),
         )
         .route(
-            "/issue/{n}",
-            get(|Route(n): Route<i64>| async move {
-                match tokio::task::spawn_blocking(move || issue_page(n)).await {
-                    Ok(r) => render(r),
-                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-                }
-            }),
-        )
-        .route("/issue/{n}/epub", get(download_epub))
-        .route(
             "/read/{id}",
             get(
                 |Route(id): Route<String>, headers: axum::http::HeaderMap| async move {
@@ -392,18 +372,6 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             "/section",
             get(|Query(s): Query<Search>| async move {
                 blocking_render(move || listing("Рубрика", &s.q)).await
-            }),
-        )
-        .route(
-            "/essays",
-            get(|Query(filter): Query<Filter>| async move {
-                blocking_render(move || essays_page(filter)).await
-            }),
-        )
-        .route(
-            "/essay/{id}",
-            get(|Route(id): Route<String>| async move {
-                blocking_render(move || essay_page(&id)).await
             }),
         )
         .route(
@@ -510,6 +478,9 @@ mod tests {
         assert!(is_public_read_path("/news-sitemap.xml"));
         assert!(is_public_read_path("/preview/id/sig"));
         assert!(!is_public_read_path("/archive"));
+        assert!(!is_public_read_path("/notebook"));
+        assert!(!is_public_read_path("/porfiry"));
+        assert!(!is_public_read_path("/issue/1"));
         assert!(!is_public_read_path("/saved"));
         assert!(!is_public_read_path("/essays"));
         assert!(!is_public_read_path("/essay/123"));

@@ -115,5 +115,4 @@ pub const NAME: Word = Word(|p| p.name);
 pub const TAGLINE: Word = Word(|p| p.tagline.join(" ").replace('&', "&amp;"));
 pub const TAGLINE_LINES: Word = Word(|p| p.tagline.join("<br>").replace('&', "&amp;"));
 pub const PERSONA: Word = Word(|p| p.persona);
-pub const PERSONA_OF: Word = Word(|p| p.persona_of);
 pub const LANG: Word = Word(|p| p.lang);

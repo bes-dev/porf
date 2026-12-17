@@ -27,8 +27,8 @@ document.addEventListener('keydown',e=>{
  if(e.key==='3')$('[data-depth-btn=sources]')?.click();
 });
 const page=location.pathname;
-const active=page.startsWith('/entity/')?'/entities':page.startsWith('/digest/')?'/digests':page.startsWith('/essay/')?'/essays':page;
-document.querySelectorAll('header a').forEach(a=>{if(a.pathname===active)a.setAttribute('aria-current','page')});
+const active=page.startsWith('/a/')||page.startsWith('/read/')?'/':page.startsWith('/entity/')?'/entities':page.startsWith('/digest/')?'/digests':page;
+document.querySelectorAll('header .main-nav a, header .cab-link').forEach(a=>{if(a.pathname===active)a.setAttribute('aria-current','page')});
 
 function reveal(){
  const target=document.getElementById(location.hash.slice(1));
@@ -101,17 +101,11 @@ if(article&&$('#clip')){
  }
 }
 
-// 4. Essays language toggle & background POST buttons
-document.querySelectorAll('[data-lang]').forEach(button=>button.onclick=()=>{
- document.querySelectorAll('[data-lang]').forEach(b=>{
-  b.setAttribute('aria-pressed',String(b===button));
-  document.getElementById(b.dataset.lang).hidden=b!==button;
- });
-});
+// 4. Background POST buttons
 document.querySelectorAll('[data-post]').forEach(button=>button.onclick=async()=>{
  button.disabled=true;
  const status=button.closest('section,main')?.querySelector('output')||$('output');
- if(status)status.textContent=button.dataset.post.startsWith('/translate/')?'Перевод может занять несколько минут. Вкладку можно закрыть.':'Обновляю ленты…';
+ if(status)status.textContent='Обновляю ленты…';
  try{
   const res=await fetch(button.dataset.post,{method:'POST'});
   if(!res.ok)throw Error(await res.text());

@@ -1,41 +1,7 @@
-//! Редакционный голос, стайлгайд (отдаётся внешним агентам через `porf_editorial_context`)
-//! и read-only чтение колонок редактора (`letters`).
+//! Редакционный голос и стайлгайд (отдаётся внешним агентам через `porf_editorial_context`).
 
 use crate::prelude::*;
 use std::path::Path;
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct ReadingPick {
-    pub id: String,
-    #[serde(default)]
-    pub why: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Letter {
-    #[serde(default)]
-    pub date: String,
-    pub title: String,
-    #[serde(default)]
-    pub paragraphs: Vec<String>,
-    #[serde(default)]
-    pub question: String,
-    #[serde(default)]
-    pub reading: Vec<ReadingPick>,
-}
-
-pub fn letters() -> Result<Vec<(i64, Letter)>> {
-    let d = db()?;
-    let mut q = d.prepare("SELECT issue, doc FROM letters ORDER BY issue DESC")?;
-    let mut out = Vec::new();
-    for row in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
-        let (n, raw) = row?;
-        if let Ok(l) = serde_json::from_str::<Letter>(&raw) {
-            out.push((n, l));
-        }
-    }
-    Ok(out)
-}
 
 pub fn style_files() -> (String, String) {
     let p = profile::get();

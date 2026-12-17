@@ -150,22 +150,20 @@ pub(super) async fn ask_story_question(
     }
 }
 
-/// Запрос сборки выпуска внешним оркестраторам (Millwright / агенты) через исходящий webhook `edition.requested`.
+/// Сборка свежего авто-дайджеста без LLM прямо из Центра управления (`/desk`).
 pub(super) async fn build() -> Response {
-    let section = profile::get().special_section.clone();
-    cms::fire_webhook_event(
-        "edition.requested",
-        json!({
-            "requested_at": Local::now().timestamp(),
-            "special_section": section,
-        }),
-    );
-    info!("cms", "Отправлен webhook edition.requested");
-    (
-        StatusCode::ACCEPTED,
-        "Запрос на выпуск отправлен подключённым агентам (webhook edition.requested)",
-    )
-        .into_response()
+    let base = public_base();
+    match tokio::task::spawn_blocking(move || cms::build_digest("daily", 24, 0.0, "", "", &base))
+        .await
+    {
+        Ok(Ok(d)) => (
+            StatusCode::OK,
+            format!("Дайджест «{}» собран (/digest/{})", d.title, d.slug),
+        )
+            .into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 pub(super) async fn run_job(Route(job): Route<String>) -> Response {
@@ -259,30 +257,6 @@ pub(super) async fn order_investigation(Form(f): Form<InvestigateForm>) -> Respo
     }
     emit_investigation_request(&topic, &urls, "desk");
     format!("Заявка «{topic}» отправлена внешним агентам (webhook investigation.requested).")
-        .into_response()
-}
-
-pub(super) async fn download_epub(Route(n): Route<i64>) -> Response {
-    let Ok(Some(issue)) = get_issue(n) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let date = issue.date.clone();
-    let Ok(bytes) = tokio::task::spawn_blocking(move || delivery::build_epub(n, &issue)).await
-    else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let slug = profile::slug();
-    let disp = format!("attachment; filename=\"{slug}-{n:03}-{date}.epub\"");
-    (
-        [
-            (
-                axum::http::header::CONTENT_TYPE,
-                "application/epub+zip".to_owned(),
-            ),
-            (axum::http::header::CONTENT_DISPOSITION, disp),
-        ],
-        bytes,
-    )
         .into_response()
 }
 

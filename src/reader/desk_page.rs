@@ -207,14 +207,6 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     };
 
     let obs_html = journal_page::obs_panel()?;
-    let ideas_block = {
-        let raw = ideas_panel()?;
-        if raw.is_empty() {
-            String::new()
-        } else {
-            format!(r#"<div class="cab-card">{raw}</div>"#)
-        }
-    };
     let porfiry_esc = esc(&porfiry_md);
     let xakep_esc = esc(&xakep_md);
     let config_esc = esc(&fs::read_to_string("magazine.toml").unwrap_or_default());
@@ -229,7 +221,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     </div>
     <div class="mc-head-actions">
       <button type="button" class="btn-primary" id="mc-open-inv">+ Заказать материал</button>
-      <button type="button" class="btn-ghost" id="mc-build-btn">Запросить выпуск</button>
+      <button type="button" class="btn-ghost" id="mc-build-btn">Собрать дайджест</button>
       <button type="button" class="btn-ghost" data-control="{toggle_action}">{toggle_label}</button>
       <a class="cab-jump" href="/desk/frontpage">Главная</a>
       <a class="cab-jump" href="/desk/taxonomy">Таксономия</a>
@@ -383,7 +375,6 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
             </div>
             <div id="feedback-list">{fb_html}</div>
           </div>
-          {ideas_block}
         </div>
       </div>
     </section>

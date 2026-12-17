@@ -1,14 +1,5 @@
 use super::*;
-use essays::Summary as Post;
 use pulse::{Item, datetime};
-
-fn title(p: &Post) -> &str {
-    if p.russian.is_empty() {
-        &p.title
-    } else {
-        &p.russian
-    }
-}
 
 fn clean_excerpt(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -85,35 +76,6 @@ fn kind_label(kind: &str) -> &'static str {
         "essay" => "Эссе",
         _ => "Новость",
     }
-}
-
-fn essay_tile(p: &Post) -> String {
-    let lang_badge = if p.ready {
-        format!(" · {}", profile::get().lang.to_uppercase())
-    } else {
-        String::new()
-    };
-    let intro = snippet(&p.intro, 110);
-    let intro_html = if intro.is_empty() {
-        String::new()
-    } else {
-        format!("<p>{intro}</p>")
-    };
-    format!(
-        r#"<a class="essay-tile" href="/essay/{}"><span class="et-meta">{} · {}{lang_badge}</span><h4>{}</h4>{intro_html}</a>"#,
-        p.id,
-        esc(&p.author),
-        day(&p.date),
-        esc(title(p))
-    )
-}
-
-fn column(n: i64, l: &voice::Letter) -> String {
-    format!(
-        r#"<a class="ed-quote" href="/notebook#column-{n}"><label>Колонка {PERSONA_OF}</label><h3>{}</h3><p>{}</p><span>Читать целиком ↗</span></a>"#,
-        esc(&l.title),
-        snippet(l.paragraphs.first().map_or("", String::as_str), 165)
-    )
 }
 
 /// Deduplicates noisy CI/nightly releases (e.g. llama.cpp b13390..b13380) to at most 1 per repo.
@@ -222,9 +184,6 @@ fn render_pulse_rail_item(
 pub(super) fn home() -> Result<Html<String>> {
     let d = db()?;
     let c = config()?;
-    let issues = archive()?;
-    let letters = voice::letters()?;
-    let posts = essays::catalog(&c, None)?;
     let now = pulse::now();
     let today = Local::now().date_naive().to_string();
     let likes = pulse::likes().unwrap_or_default();
@@ -249,29 +208,17 @@ pub(super) fn home() -> Result<Html<String>> {
 
     let stream = cms::list_public_stream(36).unwrap_or_default();
     let all_entities = cms::list_entities(12).unwrap_or_default();
-    let latest_digest = cms::list_digests(1).ok().and_then(|mut v| v.pop());
     let niche_label = if !c.domain.niche.trim().is_empty() {
         c.domain.niche.trim().to_owned()
     } else {
         profile::get().tagline.join(" · ")
     };
 
-    // Vertical Domain Telemetry Ribbon (Specialist Micro-Media Header Bar)
-    let digest_link = match &latest_digest {
-        Some(dig) => format!(
-            r#"<a href="/digest/{}">{} ↗</a>"#,
-            esc(&dig.slug),
-            esc(&dig.title)
-        ),
-        None => r#"<a href="/digests">Дайджесты</a>"#.into(),
-    };
+    // Pure Newspaper Dateline Strip (no duplicate nav links — main-nav is the single top menu)
     let mut s = format!(
         r#"<div class="domain-ribbon">
-  <div class="dr-left">
-    <span class="dr-niche">{}</span>
-    <div class="dr-stats"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> в Пульсе</span><span>·</span><span>{}</span></div>
-  </div>
-  <div class="dr-links">{digest_link}<a href="/entities">Сущности</a><a href="/tags">Теги</a><a href="/authors">Авторы</a></div>
+  <span class="dr-niche">{}</span>
+  <div class="dr-stats"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> в Пульсе</span><span>·</span><span>{}</span></div>
 </div>
 <div class="front-stage" data-latest="{latest_stamp}">"#,
         esc(&niche_label),
@@ -522,7 +469,6 @@ pub(super) fn home() -> Result<Html<String>> {
             }
             s.push_str("</div></section>");
         }
-        let _ = &issues;
     } else if !wire_items.is_empty() {
         let lead = wire_items
             .iter()
@@ -568,28 +514,7 @@ pub(super) fn home() -> Result<Html<String>> {
         }
         s.push_str("</div>");
     }
-
-    // Lower Editorial Tier: Opinion / Porfiry + 2×2 Essayists Grid
-    s.push_str(r#"<section class="ed-lower"><div class="ed-opinion">"#);
-    if let Some((n, l)) = letters.first() {
-        s.push_str(&column(*n, l));
-    } else if let Some(t) = topics::next(&c)? {
-        write!(
-            s,
-            r##"<a class="ed-quote" href="/notebook#themes"><label>Вопрос редакции · {}</label><h3>{}</h3><span>Записная книжка ↗</span></a>"##,
-            esc(&t.name),
-            esc(&t.question)
-        )?;
-    }
     s.push_str("</div>");
-    if !posts.is_empty() {
-        s.push_str(r#"<div class="ed-essays"><div class="ed-kicker"><label>Эссеисты</label><a href="/essays">Все ↗</a></div><div class="essays-grid">"#);
-        for p in posts.iter().take(4) {
-            s.push_str(&essay_tile(p));
-        }
-        s.push_str("</div></div>");
-    }
-    s.push_str("</section></div>");
 
     // ===== RIGHT ZONE: UNIFIED «ПУЛЬС» LIVE RAIL =====
     s.push_str(r#"<aside class="pulse-rail" id="tweetstream">"#);
@@ -715,40 +640,6 @@ pub(super) fn home() -> Result<Html<String>> {
     Ok(shell("Главная", s))
 }
 
-struct Row<'a> {
-    date: &'a str,
-    kind: &'static str,
-    source: String,
-    title: &'a str,
-    url: String,
-}
-impl<'a> Row<'a> {
-    fn essay(p: &'a Post) -> Self {
-        Self {
-            date: &p.date,
-            kind: if !p.ready { "original" } else { "translated" },
-            source: p.author.clone(),
-            title: title(p),
-            url: format!("/essay/{}", p.id),
-        }
-    }
-    fn html(&self) -> String {
-        let info = match self.kind {
-            "original" => "Перевод по запросу",
-            "translated" => "Переведено",
-            _ => "",
-        };
-        format!(
-            r#"<a class="row" data-kind="{}" href="{}"><time>{}</time><div><span>{}</span><h3>{}</h3></div><small>{info}</small></a>"#,
-            self.kind,
-            self.url,
-            day(self.date),
-            esc(&self.source),
-            esc(self.title)
-        )
-    }
-}
-
 pub(super) fn find_more(q: &str, s: &mut String) -> Result<bool> {
     let terms: Vec<_> = q
         .split_whitespace()
@@ -759,22 +650,54 @@ pub(super) fn find_more(q: &str, s: &mut String) -> Result<bool> {
         return Ok(false);
     }
     let mut found = false;
-    for (n, l) in voice::letters()? {
-        let text = format!(
-            "{PERSONA} {} {} {}",
-            l.title,
-            l.paragraphs.join(" "),
-            l.question
-        )
-        .to_lowercase();
-        if terms.iter().all(|word| text.contains(word)) {
-            s.push_str(&column(n, &l));
+    if let Ok(ents) = cms::list_entities(120) {
+        let ent_hits: Vec<_> = ents
+            .into_iter()
+            .filter(|e| {
+                let hay = format!("{} {} {}", e.name, e.kind, e.summary).to_lowercase();
+                terms.iter().all(|w| hay.contains(w))
+            })
+            .take(8)
+            .collect();
+        if !ent_hits.is_empty() {
+            s.push_str("<h2>Сущности</h2>");
+            for e in ent_hits {
+                let _ = write!(
+                    s,
+                    r#"<a class="row" href="/entity/{}"><time>{}</time><div><span>{}</span><h3>{}</h3><p>{}</p></div><small>Досье ↗</small></a>"#,
+                    esc(&e.slug),
+                    i18n::plural(e.count, ["сюжет", "сюжета", "сюжетов"]),
+                    esc(&e.kind),
+                    esc(&e.name),
+                    esc(&cut(&e.summary, 140)),
+                );
+            }
             found = true;
         }
     }
-    for p in essays::catalog(&config()?, Some(&terms))? {
-        s.push_str(&Row::essay(&p).html());
-        found = true
+    if let Ok(digests) = cms::list_digests(30) {
+        let dig_hits: Vec<_> = digests
+            .into_iter()
+            .filter(|d| {
+                let hay = format!("{} {}", d.title, d.intro).to_lowercase();
+                terms.iter().all(|w| hay.contains(w))
+            })
+            .take(5)
+            .collect();
+        if !dig_hits.is_empty() {
+            s.push_str("<h2>Дайджесты</h2>");
+            for d in dig_hits {
+                let _ = write!(
+                    s,
+                    r#"<a class="row" href="/digest/{}"><time>{}</time><div><span>Дайджест</span><h3>{}</h3><p>{}</p></div><small>Открыть ↗</small></a>"#,
+                    esc(&d.slug),
+                    datetime(d.created_at),
+                    esc(&d.title),
+                    esc(&cut(&d.intro, 140)),
+                );
+            }
+            found = true;
+        }
     }
     let now = pulse::now();
     let mut wire_hits = Vec::new();
@@ -801,91 +724,6 @@ pub(super) fn find_more(q: &str, s: &mut String) -> Result<bool> {
             );
         }
         found = true;
-    }
-    Ok(found)
-}
-
-pub(super) fn related(
-    id: &str,
-    section: Option<&str>,
-    next: Option<&str>,
-    text: &str,
-) -> Result<String> {
-    let c = config()?;
-    let topics: Vec<_> = c.topics.iter().filter(|t| t.matches(text)).collect();
-    let mut links = Vec::new();
-    for (_, i) in archive()? {
-        for a in i.articles {
-            if a.id == id || Some(a.id.as_str()) == next {
-                continue;
-            }
-            let candidate = format!("{} {} {}", a.section, a.story.title, a.story.lead);
-            if topics
-                .iter()
-                .any(|t| t.name == a.section || t.matches(&candidate))
-            {
-                links.push(format!(
-                    r#"<a class="brief" href="/read/{}"><span>{NAME} · {}</span><h3>{}</h3></a>"#,
-                    a.id,
-                    esc(&a.section),
-                    esc(&a.story.title)
-                ));
-                break;
-            }
-        }
-        if !links.is_empty() {
-            break;
-        }
-    }
-    let mut posts = essays::catalog(&c, None)?;
-    let author = posts.iter().find(|p| p.id == id).map(|p| p.author.clone());
-    let words = section.and_then(|name| c.section_keywords.get(name));
-    posts.sort_by_cached_key(|p| {
-        (
-            !words.is_some_and(|tags| in_section(p, tags)),
-            !topics
-                .iter()
-                .any(|t| t.matches(&format!("{} {} {}", p.title, p.russian, p.intro))),
-            Some(&p.author) != author.as_ref(),
-            !p.ready,
-        )
-    });
-    for p in posts.iter().filter(|p| p.id != id).take(3 - links.len()) {
-        links.push(essay_tile(p))
-    }
-    Ok(format!(
-        r##"<section class="next"><div class="shelf"><h2>Читать дальше</h2><a href="/">На главную ↗</a></div><div>{}</div></section>"##,
-        links.join("")
-    ))
-}
-
-fn in_section(p: &Post, keywords: &[String]) -> bool {
-    let text = format!("{} {} {}", p.title, p.russian, p.intro).to_lowercase();
-    keywords
-        .iter()
-        .any(|k| !k.is_empty() && text.contains(&k.to_lowercase()))
-}
-
-pub(super) fn section_essays(section: &str, s: &mut String) -> Result<bool> {
-    let c = config()?;
-    let Some(words) = c.section_keywords.get(section).or_else(|| {
-        c.topics
-            .iter()
-            .find(|t| t.name == section)
-            .map(|t| &t.keywords)
-    }) else {
-        return Ok(false);
-    };
-    let mut found = false;
-    for p in essays::catalog(&c, None)?
-        .iter()
-        .filter(|p| in_section(p, words))
-    {
-        if !found {
-            s.push_str("<h2>Эссе по теме</h2>");
-            found = true;
-        }
-        s.push_str(&Row::essay(p).html());
     }
     Ok(found)
 }
@@ -926,23 +764,5 @@ mod tests {
     fn previews_are_safe_at_word_boundaries() {
         assert_eq!(snippet("Шаг <2> дальше", 10), "Шаг &lt;2&gt;…");
         assert_eq!(snippet("Текст & ещё", 20), "Текст &amp; ещё");
-    }
-    #[test]
-    fn essay_language_is_visible_in_the_index() {
-        let mut p = Post {
-            id: "abc".into(),
-            title: "A".into(),
-            date: "2026-03".into(),
-            author: "Автор".into(),
-            russian: "Б".into(),
-            intro: String::new(),
-            ready: false,
-        };
-        let row = Row::essay(&p);
-        assert_eq!(row.kind, "original");
-        assert_eq!(row.title, "Б");
-        assert!(row.html().contains("/essay/abc"));
-        p.ready = true;
-        assert_eq!(Row::essay(&p).kind, "translated");
     }
 }

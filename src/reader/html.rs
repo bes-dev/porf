@@ -193,7 +193,7 @@ pub(super) fn shell_meta(meta: PageMeta<'_>, body: String) -> Html<String> {
     let cv = css_ver();
     let jv = js_ver();
     Html(i18n::page(format!(
-        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta property="og:image" content="{og_img_esc}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{og_img_esc}">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav">{sub_form}{page_links}<a href="/pulse">Пульс</a><a href="/notebook">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/news-sitemap.xml">News Sitemap</a><a href="/opml.xml">OPML</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
+        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta property="og:image" content="{og_img_esc}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{og_img_esc}">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/">Сюжеты</a><a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav">{sub_form}{page_links}<a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/tags">Теги</a><a href="/authors">Авторы</a><a href="/pulse">Пульс</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/news-sitemap.xml">News Sitemap</a><a href="/opml.xml">OPML</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
         title_esc = esc(meta.title),
         desc_esc = esc(&desc),
         og_type = esc(meta.og_type),
@@ -234,9 +234,9 @@ pub(super) fn card(d: &Connection, a: &Article, j: usize, hero: bool) -> Result<
         String::new()
     };
     Ok(format!(
-        r#"<a class="card {}" href="/read/{}">{}<div><label>{}{} &nbsp; / &nbsp; {} мин{}</label><h2>{}</h2><p>{}</p><strong>{} &nbsp; ↗</strong></div></a>"#,
+        r#"<a class="card {}" href="{}">{}<div><label>{}{} &nbsp; / &nbsp; {} мин{}</label><h2>{}</h2><p>{}</p><strong>{} &nbsp; ↗</strong></div></a>"#,
         if hero { "hero" } else { "" },
-        a.id,
+        esc(&a.canonical_path()),
         art(j, &a.id),
         if m.star { "★ " } else { "" },
         esc(&a.section),
@@ -249,19 +249,6 @@ pub(super) fn card(d: &Connection, a: &Article, j: usize, hero: bool) -> Result<
         } else {
             "Читать"
         }
-    ))
-}
-pub(super) fn number(n: i64, i: &Issue) -> Result<String> {
-    let extra = voice::letters()?
-        .iter()
-        .find(|(num, _)| *num == n)
-        .map(|(_, l)| l.paragraphs.join(" ").split_whitespace().count())
-        .unwrap_or_default()
-        .div_ceil(185);
-    Ok(format!(
-        r#"<div class="line"><label>Выпуск № {n:03} &nbsp; / &nbsp; {}</label><label>{} мин чтения</label></div>"#,
-        day(&i.date),
-        extra + i.articles.iter().map(minutes).sum::<usize>()
     ))
 }
 pub(super) fn sections(names: impl IntoIterator<Item = String>) -> String {
@@ -654,40 +641,4 @@ pub(super) fn heading(a: &Article) -> String {
         esc(&a.story.title),
         esc(&a.story.lead)
     )
-}
-pub fn export(i: &Issue) -> Result<()> {
-    export_to(i, &format!("var/{}.html", i.date))
-}
-pub fn export_to(i: &Issue, path: &str) -> Result<()> {
-    let mut html = format!(
-        "<!doctype html><html lang={LANG}><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'><title>{}</title><style>{CSS}</style><main><h1>{NAME} · {}</h1><p>{}</p>",
-        esc(&i.title),
-        esc(&i.title),
-        esc(&i.letter)
-    );
-    html.push_str("<ol class=toc>");
-    for (j, a) in i.articles.iter().enumerate() {
-        write!(
-            html,
-            r##"<li><a href="#article-{j}">{} · {}</a></li>"##,
-            esc(&a.section),
-            esc(&a.story.title)
-        )?;
-    }
-    html.push_str("</ol>");
-    for (j, a) in i.articles.iter().enumerate() {
-        write!(
-            html,
-            "<article id=article-{j}>{}{}{}</article>",
-            heading(a),
-            art(j, &a.id),
-            prose(a)
-        )?;
-    }
-    atomic::write(
-        std::path::Path::new(path),
-        i18n::page(format!("{html}</main></html>")).as_bytes(),
-        atomic::Options::default(),
-    )?;
-    Ok(())
 }

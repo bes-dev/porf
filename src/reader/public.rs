@@ -1,33 +1,7 @@
-//! Публичные и читательские страницы: выпуск, архив/поиск/полка, чтение статьи, эссеисты и записная книжка.
+//! Публичные и читательские списки: рубрика, поиск и личная полка.
 
 use super::*;
 
-pub(super) fn issue_page(n: i64) -> Result<Html<String>> {
-    let d = db()?;
-    let Some(i) = get_issue(n)? else {
-        return Ok(shell("Редакция","<h1>Готовим номер</h1><p>Запустите <code>porf issue</code> в каталоге журнала и обновите страницу.</p>".into()));
-    };
-    let num = n;
-    let mut s = format!(
-        r#"<div class="line"><a class="back" href="/">← Главная</a><a class="back" href="/issue/{num}/epub">Скачать EPUB ↓</a></div>{}"#,
-        number(num, &i)?
-    );
-    s.push_str(&sections(i.articles.iter().map(|a| a.section.clone())));
-    if let Some(lead) = i.articles.first() {
-        s.push_str(&card(&d, lead, 0, true)?);
-    }
-    write!(
-        s,
-        r#"<section class="letter"><div><label>От редактора</label><h3>{}</h3></div><p>{}<a class="signature" href="/notebook#column-{num}">Записная книжка {PERSONA_OF} ↗</a></p></section><div class="grid">"#,
-        esc(&i.title),
-        esc(&i.letter)
-    )?;
-    for (j, a) in i.articles.iter().enumerate().skip(1) {
-        s.push_str(&card(&d, a, j, false)?)
-    }
-    s.push_str("</div>");
-    Ok(shell(&i.title, s))
-}
 pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
     let d = db()?;
     let mut s = format!("<h1>{}</h1>", esc(mode));
@@ -79,7 +53,9 @@ pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
         let mut by_id = std::collections::HashMap::new();
         for (_, i) in &issues {
             for (j, a) in i.articles.iter().enumerate() {
-                by_id.insert(a.id.as_str(), (j, a, i.date.as_str()));
+                if a.is_public() {
+                    by_id.insert(a.id.as_str(), (j, a, i.date.as_str()));
+                }
             }
         }
         for (id, raw_snip) in &fts_ranked {
@@ -89,8 +65,8 @@ pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
                     .replace("[[/H]]", "</mark>");
                 write!(
                     s,
-                    r#"<a class="row" href="/read/{}"><time>{}</time><div><span>{} · {} мин</span><h3>{}</h3><p>{safe_snip}</p></div><small>Статья ↗</small></a>"#,
-                    a.id,
+                    r#"<a class="row" href="{}"><time>{}</time><div><span>{} · {} мин</span><h3>{}</h3><p>{safe_snip}</p></div><small>Читать ↗</small></a>"#,
+                    esc(&a.canonical_path()),
                     day(date),
                     esc(&a.section),
                     minutes(a),
@@ -103,6 +79,9 @@ pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
     }
     for (_, i) in issues {
         for (j, a) in i.articles.iter().enumerate() {
+            if !a.is_public() && mode != "Моя полка" {
+                continue;
+            }
             let m = marks(&d, &a.id)?;
             let saved = m.star
                 || m.follow
@@ -131,9 +110,6 @@ pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
     if mode == "Поиск" {
         found |= front::find_more(q, &mut s)?;
     }
-    if mode == "Рубрика" {
-        found |= front::section_essays(q, &mut s)?;
-    }
     if mode == "Моя полка" {
         found |= front::saved_wire(&d, &mut s)?;
     }
@@ -145,267 +121,4 @@ pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
         })
     }
     Ok(shell(mode, s))
-}
-
-pub(super) fn ideas_panel() -> Result<String> {
-    let mut out = String::new();
-    let Some((n, i)) = archive()?.into_iter().find(|(_, i)| !i.ideas.is_empty()) else {
-        return Ok(out);
-    };
-    write!(
-        out,
-        r#"<section id="ideas"><h3>Как {PERSONA} выбирал темы</h3><p>Планёрка № {n:03} · 20 идей. Доли показывают, сколько вопросов редакция рассмотрела в каждой группе.</p>"#
-    )?;
-    let labels = ["Постоянные интересы", "Тренды недели", "Личное", "Открытия"];
-    for (name, group) in labels.iter().zip(i.ideas) {
-        write!(
-            out,
-            r#"<details><summary>{name} · {}% · {}</summary><ol>"#,
-            group.len() * 5,
-            group.len()
-        )?;
-        for (question, why) in group {
-            write!(out, "<li><b>{}</b><p>{}</p>", esc(&question), esc(&why))?;
-            if let Some(article) = i
-                .articles
-                .iter()
-                .find(|a| a.thread == question && a.section == *name)
-            {
-                write!(
-                    out,
-                    "<a href=/read/{}>В номере · {} ↗</a>",
-                    article.id,
-                    esc(&article.story.title)
-                )?;
-            }
-            out.push_str("</li>");
-        }
-        out.push_str("</ol></details>");
-    }
-    out.push_str("</section>");
-    Ok(out)
-}
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub(super) struct Filter {
-    author: String,
-    ready: bool,
-}
-pub(super) fn essays_page(filter: Filter) -> Result<Html<String>> {
-    let c = config()?;
-    let mut s = String::from(
-        r#"<div class="essayhead"><h1>Эссеисты</h1></div><div class="sections"><a href="/essays">Все авторы</a><a href="/essays?ready=true">С переводом</a>"#,
-    );
-    for name in c.authors.keys() {
-        let u = reqwest::Url::parse_with_params("https://localhost/", [("author", name)])?;
-        write!(
-            s,
-            r#"<a aria-current="{}" href="/essays?{}">{}</a>"#,
-            filter.author == *name,
-            esc(u.query().unwrap_or_default()),
-            esc(name)
-        )?;
-    }
-    s.push_str("</div>");
-    let mut count = 0;
-    for p in essays::list()? {
-        if !c.authors.contains_key(&p.author)
-            || !filter.author.is_empty() && filter.author != p.author
-            || filter.ready && p.translation.is_empty()
-        {
-            continue;
-        }
-        count += 1;
-        let status = if p.translation.is_empty() {
-            "Перевод по запросу"
-        } else {
-            "Читать перевод"
-        };
-        let title = p.display_title();
-        write!(
-            s,
-            r#"<a class="post" href="/essay/{}"><div><strong>{}</strong><time>{}</time></div><div><h2>{}</h2><p>{}</p><label>{status} ↗</label></div></a>"#,
-            p.id,
-            esc(&p.author),
-            day(&p.date),
-            esc(title),
-            esc(&p.intro)
-        )?;
-    }
-    if count == 0 {
-        s.push_str("<p>Здесь пока нет публикаций. Попробуйте обновить ленты или выбрать другого автора.</p>")
-    }
-    Ok(shell("Эссеисты", s))
-}
-pub(super) fn render_post(text: &str) -> String {
-    let mut s = String::new();
-    for b in text.split("\n\n") {
-        if let Some(h) = b.strip_prefix("## ") {
-            write!(s, "<h3>{}</h3>", esc(h)).unwrap()
-        } else if b.starts_with("```") {
-            write!(s, "<pre>{}</pre>", esc(b.trim_matches('`'))).unwrap()
-        } else {
-            write!(s, "<p>{}</p>", esc(b)).unwrap()
-        }
-    }
-    s
-}
-pub(super) fn essay_page(id: &str) -> Result<Html<String>> {
-    let p = essays::get(id)?;
-    let title = p.display_title();
-    let mut s = format!(
-        r#"<a class="back" href="/essays">← Эссеисты</a><article class="essay"><label>{} &nbsp; / &nbsp; {}</label><h1>{}</h1><p class="lead">{}</p><div class="actions">"#,
-        esc(&p.author),
-        day(&p.date),
-        esc(title),
-        esc(&p.title)
-    );
-    let ready = !p.translation.is_empty();
-    if ready {
-        s.push_str(r#"<button data-lang="translated" aria-pressed="true">Перевод</button><button data-lang="original" aria-pressed="false">Оригинал</button>"#)
-    }
-    write!(
-        s,
-        r#"<a href="{}" target="_blank" rel="noreferrer">Сайт автора ↗</a></div><output role="status"></output>"#,
-        esc(&p.url)
-    )?;
-    if ready {
-        write!(
-            s,
-            r#"<div id="translated" lang="{LANG}"><small>Архивный перевод {NAME}</small>{}</div>"#,
-            render_post(&p.translation)
-        )?
-    }
-    write!(
-        s,
-        r#"<div id="original" {}>{}</div></article>"#,
-        if ready { "hidden" } else { "" },
-        render_post(&p.body)
-    )?;
-    s.push_str(&front::related(
-        id,
-        None,
-        None,
-        &format!("{} {} {}", p.title, p.russian, p.intro),
-    )?);
-    Ok(shell(title, s))
-}
-pub(super) fn notebook() -> Result<Html<String>> {
-    let issues = archive()?;
-    let c = config()?;
-    let authors = essays::list()?;
-    let next = topics::next(&c)?.map(|t| t.name.as_str());
-    let letters = voice::letters()?;
-    let themes_jump = if c.topics.is_empty() {
-        String::new()
-    } else {
-        format!(
-            r##"<a class="back" href="#themes">{} ↓</a>"##,
-            i18n::plural(
-                c.topics.len(),
-                ["направление", "направления", "направлений"]
-            )
-        )
-    };
-    let mut s = format!(r#"<div class="line"><label>Записная книжка</label>{themes_jump}</div>"#);
-    for (pos, (n, l)) in letters.iter().enumerate() {
-        if pos > 0 {
-            write!(
-                s,
-                "<details><summary>№ {n:03} · {}</summary>",
-                esc(&l.title)
-            )?;
-        }
-        write!(
-            s,
-            r#"<article class="column" id="column-{n}"><a href="/issue/{n}"><label>{PERSONA} · После сдачи № {n:03} ↗</label></a><h1>{}</h1>"#,
-            esc(&l.title)
-        )?;
-        for p in &l.paragraphs {
-            write!(s, "<p>{}</p>", esc(p))?
-        }
-        write!(
-            s,
-            "<blockquote>{}</blockquote><h3>Я бы прочитал следом</h3>",
-            esc(&l.question)
-        )?;
-        for pick in &l.reading {
-            if let Ok(p) = essays::get(&pick.id) {
-                write!(
-                    s,
-                    r#"<a class="choice" href="/essay/{}"><label>{} ↗</label><h3>{}</h3><p>{}</p></a>"#,
-                    p.id,
-                    esc(&p.author),
-                    esc(&p.russian),
-                    esc(&pick.why)
-                )?;
-            }
-        }
-        s.push_str("</article>");
-        if pos > 0 {
-            s.push_str("</details>")
-        }
-    }
-    if !c.topics.is_empty() {
-        let base_sections = if c.sections.is_empty() {
-            c.articles
-        } else {
-            c.sections.len()
-        };
-        write!(
-            s,
-            "<h2 id=themes>Направления исследований</h2><p>К {} постоянным рубрикам каждый раз добавляется одна из этих тем.</p><div class=topics>",
-            base_sections
-        )?;
-    } else {
-        s.push_str("<div class=topics>");
-    }
-    for t in &c.topics {
-        write!(
-            s,
-            "<section><label>{}</label><h3>{}</h3><p>{}</p>",
-            if next == Some(t.name.as_str()) {
-                "Следующий номер"
-            } else {
-                "В работе"
-            },
-            esc(&t.name),
-            esc(&t.question)
-        )?;
-        for a in issues
-            .iter()
-            .flat_map(|(_, i)| &i.articles)
-            .filter(|a| {
-                a.section == t.name || t.matches(&format!("{} {}", a.story.title, a.story.lead))
-            })
-            .take(2)
-        {
-            write!(
-                s,
-                "<a href=/read/{}>{NAME} · {} ↗</a>",
-                a.id,
-                esc(&a.story.title)
-            )?;
-        }
-        let mut related: Vec<_> = authors
-            .iter()
-            .filter(|p| {
-                c.authors.contains_key(&p.author)
-                    && t.matches(&format!("{} {} {}", p.title, p.russian, p.intro))
-            })
-            .collect();
-        related.sort_by_key(|p| p.translation.is_empty());
-        for p in related.iter().take(2) {
-            write!(
-                s,
-                "<a href=/essay/{}>{} · {} ↗</a>",
-                p.id,
-                esc(&p.author),
-                esc(p.display_title())
-            )?;
-        }
-        s.push_str("</section>");
-    }
-    s.push_str("</div>");
-    Ok(shell(&PERSONA.to_string(), s))
 }

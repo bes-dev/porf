@@ -1,21 +1,10 @@
+# PorfCMS v0.3 — Vertical Living Intelligence Micro-Media Engine
+# Чистая конфигурация специализированного ИИ-СМИ без легаси еженедельных выпусков.
+
 interests = """Как собрать, проверить и безопасно эксплуатировать ИИ-систему. Следим за инженерными решениями, воспроизводимыми результатами и тем, где они перестают работать. В новостях важнее всего последствия для инженера. В безопасности — только защита, приватность, аудит и управление доступом."""
-voice = "Порфирий пишет в стиле журнала «Хакер» для инженера, который сам собирает и ломает ИИ-системы: живой, складный, почти разговорный русский язык на «ты», разбор механики под капотом, сухой юмор, честный скепсис и точность лабораторного журнала. Без канцелярита, воды и ИИ-штампов."
-model = "codex/gpt-6.2-sol"
-daily_calls = 48
+voice = "Ясный, плотный инженерный стиль без канцелярита, воды и ИИ-штампов: механика под капотом, проверяемые первоисточники, честный скепсис и точность лабораторного журнала."
 backup_days = 7
 sections = ["Агенты и харнесс", "Роевые алгоритмы", "Открытые LLM и обвязка", "Новости ИИ", "ИИ и безопасность"]
-articles = 5
-feature_words = 1450
-# 20 story pitches: 8 regular, 5 current, 4 personal, 3 cross-disciplinary.
-editorial_initiative = true
-discovery_feeds = [
-  "https://www.quantamagazine.org/feed/",
-  "https://aeon.co/feed.rss",
-  "https://publicdomainreview.org/rss.xml",
-  "https://www.sciencedaily.com/rss/matter_energy/engineering.xml"
-]
-weekday = 7
-hour = 8
 feeds = [
   "https://huggingface.co/blog/feed.xml",
   "https://openai.com/news/rss.xml",
@@ -24,149 +13,20 @@ feeds = [
   "https://simonwillison.net/atom/everything/",
   "https://rss.arxiv.org/rss/cs.MA"
 ]
-pages = [
-  "https://openai.com/index/harness-engineering/",
-  "https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents",
-  "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
-  "https://www.anthropic.com/engineering/multi-agent-research-system",
-  "https://www.anthropic.com/engineering/code-execution-with-mcp",
-  "https://www.anthropic.com/engineering/claude-code-sandboxing",
-  "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents"
-]
-searches = ["LLM agent harness evaluation", "swarm intelligence multi agent language models", "open weight LLM inference serving", "AI agents privacy access control"]
 
-# New author posts in the last seven days. Set to 0 for manual translation.
-daily_translations = 2
-
-[authors]
-"Craig Mod" = "https://craigmod.com/index.xml"
-"Simon Willison" = "https://simonwillison.net/atom/entries/"
-"Steve Yegge" = "https://yegge.ai/feed.xml"
-"Gwern" = "https://gwern.net/blog/newest"
-"Maggie Appleton" = "https://maggieappleton.com/rss.xml"
-"Mitchell Hashimoto" = "https://mitchellh.com/feed.xml"
-"Ethan Mollick" = "https://www.oneusefulthing.org/feed"
-"Andrej Karpathy" = "https://karpathy.github.io/feed.xml"
-"Lilian Weng" = "https://lilianweng.github.io/index.xml"
-"Sebastian Raschka" = "https://magazine.sebastianraschka.com/feed"
-"Paul Graham" = "https://www.paulgraham.com/articles.html"
-"Dan Luu" = "https://danluu.com/atom.xml"
-"Julia Evans" = "https://jvns.ca/atom.xml"
-"Martin Kleppmann" = "https://martin.kleppmann.com/feed.rss"
-"Richard Sutton" = "http://www.incompleteideas.net/"
-
-[[topics]]
-name = "Память и контекст"
-question = "В журнале осталась вчерашняя запись. Как агент поймёт, что сегодня ей уже нельзя верить?"
-query = "long term memory evaluation LLM agents"
-keywords = ["agent memory", "context engineering", "recall-eval", "personalization", "planning with agents", "журнал"]
-
-[[topics]]
-name = "Самосовершенствование агентов"
-question = "Агент переписал собственную инструкцию и стал набирать больше баллов. Кто отложил для него задачу, которой он ещё не видел?"
-query = "self improving agents held out evaluation"
-keywords = ["self-improvement", "self improving", "reward hacking", "verification technique", "reinforcement learning"]
-
-[[topics]]
-name = "Оценка агентов"
-question = "Тесты зелёные. Что произойдёт, если отдать результат человеку, который писал задание?"
-query = "agent evaluation reproducibility benchmarks"
-keywords = ["benchmark", "verification", "eval", "проверка", "приёмк"]
-
-[[topics]]
-name = "Локальный ИИ"
-question = "Какую модель я бы оставил в ноутбуке, если завтра в поезде не окажется сети?"
-query = "on device inference quantization LLM"
-keywords = ["local llm", "on-device", "llama.cpp", "microgpt", "edge ai", "qwen"]
-
-[[topics]]
-name = "Экономика агентов"
-question = "Где в счёте за удачную задачу прячутся три неудачные попытки и полчаса чужого времени?"
-query = "cost efficiency language model routing"
-keywords = ["cost", "counting house", "organizational ai", "seats and sunsets", "стоимост", "счёт"]
-
-[[topics]]
-name = "Разработка ПО с агентами"
-question = "Какие части репозитория придётся переписать, если следующую смену заступает программа?"
-query = "agentic software engineering repository maintenance"
-keywords = ["software", "code review", "coding", "harness", "sqlite", "разработк"]
-
-[[topics]]
-name = "Распределённый интеллект"
-question = "Если четыре агента пришли к одному выводу, сколько независимых наблюдений за ним стоит?"
-query = "multi agent collective intelligence communication topology"
-keywords = ["collective", "swarm", "coordination", "multi-agent", "distributed", "голосован"]
-
-# Профиль издания: подставляется в задания моделям и в интерфейс.
+# Профиль издания
 [publication]
 name = "PORF"
 tagline = ["Personal Observatory", "for Research & Features"]
-persona = "Порфирий"
-persona_of = "Порфирия"          # родительный падеж: «колонка …»
+persona = "Редакция PORF"
+persona_of = "редакции PORF"
 reader = "инженер, который сам собирает ИИ-системы"
-style = "журнал «Хакер»"         # стилевой ориентир
+style = "инженерное аналитическое издание"
 policy = "В безопасности — только защитный аспект, без способов атаки."
 voice_file = "docs/porfiry.md"
 examples_file = "docs/xakep_examples.md"
 
-# Правила постоянных рубрик: brief — жанр для автора, plan — подсказка планёрке,
-# fresh_days — рубрике нужен источник не старше стольких дней.
-[section_rules."Агенты и харнесс"]
-brief = "Инженерный очерк. Проследи судьбу одного решения от первой ошибки до изменения рабочего процесса. Можешь один раз сказать о себе."
-plan = "сравни инженерные решения разных команд."
-
-[section_rules."Роевые алгоритмы"]
-brief = "Разбор эксперимента. Дай читателю сделать ставку на исход до раскрытия результата. Покажи, что меняет коммуникация."
-plan = "исследуй конкретный механизм координации и проверь, с чем его сравнивают."
-
-[section_rules."Открытые LLM и обвязка"]
-brief = "Записка из мастерской. Отправная точка — конкретное ограничение машины. Назови выбор и цену компромисса."
-plan = "рассматривай модели вместе с локальным запуском и лицензией."
-
-[section_rules."Новости ИИ"]
-brief = "Короткая хроника. Открой датой и событием, если дата известна. Укажи, что доступно сегодня. Сдержанный тон без первого лица."
-plan = "новость выбирай за неделю до даты номера."
-fresh_days = 7
-
-[section_rules."ИИ и безопасность"]
-brief = "Защитный разбор. Проследи границу доверия и практический вывод для владельца системы. Без описания способов атаки и эксплуатации."
-
-# Editorial tags for linking essays to the magazine's permanent sections.
-[section_keywords]
-"Агенты и харнесс" = ["agent", "harness", "агент", "харнесс"]
-"Роевые алгоритмы" = ["swarm", "multi-agent", "multiagent", "роев", "рой агент", "координаци"]
-"Открытые LLM и обвязка" = ["microgpt", "local llm", "open-weight", "open weight", "открытыми весами", "открытых модел", "llama.cpp"]
-"Новости ИИ" = ["astra", "fable", "cohere", "обзор новост", "анонсировал"]
-"ИИ и безопасность" = ["sandbox", "reward hacking", "cryptographic", "анонимн", "безопасност", "песочниц", "privacy"]
-
-[pulse]
-interval_minutes = 15
-brief_hours = 6
-feeds = ["https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"]
-repos = ["ggml-org/llama.cpp","vllm-project/vllm","ollama/ollama","openai/codex","langchain-ai/langgraph","zed-industries/zed","astral-sh/uv"]
-papers = true
-hn = true
-lobsters = true
-
-# Маршрутизация ролей (ACP v1 или OpenAI-совместимый HTTP)
-[roles.default]
-driver = "acp"
-command = "agy"
-args = ["acp", "--dangerously-skip-permissions"]
-model = "default"
-effort = "medium"
-
-[roles.fast]
-driver = "acp"
-command = "agy"
-args = ["acp", "--dangerously-skip-permissions"]
-model = "default"
-effort = "low"
-# Для полностью бесплатной локальной рутины (LM Studio / MLX / Ollama):
-# driver = "openai"
-# base_url = "http://127.0.0.1:1234/v1"
-# model = "qwen4-35b-a3b"
-
+# Доменная хартия специализированного микро-СМИ (Seismograph × Millwright × PorfCMS)
 [domain]
 niche = "ИИ-инженерия, агентные харнессы, мультиагентные системы и безопасность ИИ"
 audience = "Инженеры, архитекторы агентных систем и исследователи, которые сами собирают и ломают ИИ-системы"
@@ -177,15 +37,30 @@ signal_threshold = 6.5
 deep_threshold = 8.0
 breaking_threshold = 8.5
 
-[server]
-bind = "127.0.0.1:47853"
-# Задайте token и bind = "0.0.0.0:47853" (или ваш Tailscale IP), чтобы читать PORF с телефона/iPad:
-token = ""
+# Правила постоянных рубрик (отдаются внешним агентам через porf_editorial_context)
+[section_rules."Агенты и харнесс"]
+brief = "Инженерный разбор: проследи архитектурное решение от первой проблемы до изменения рабочего процесса."
+plan = "сравни инженерные решения разных команд."
 
-# Опционально: двусторонний Telegram-бот (сводки Пульса + пересылка ссылок и /research <тема>)
-# [telegram]
-# bot_token_env = "PORF_TELEGRAM_TOKEN"
-# chat_id = "123456789"
+[section_rules."Роевые алгоритмы"]
+brief = "Разбор эксперимента и механизма координации: покажи, что меняет коммуникация и с чем её сравнивают."
+plan = "исследуй конкретный механизм координации и проверь метрики."
+
+[section_rules."Открытые LLM и обвязка"]
+brief = "Практический разбор моделей, инференса и квантования: конкретные ограничения железа, лицензия и цена компромисса."
+plan = "рассматривай модели вместе с локальным запуском и бенчмарками."
+
+[section_rules."Новости ИИ"]
+brief = "Короткая хроника и факт-чек: дата, событие, что доступно сегодня, последствия для инженера."
+plan = "приоритизируй первоисточники и релизы последних 7 дней."
+fresh_days = 7
+
+[section_rules."ИИ и безопасность"]
+brief = "Защитный разбор: граница доверия, аудит и практический вывод для владельца системы без описания способов атаки."
+
+# Контур Пульса (приём сигналов от Seismograph)
+[pulse]
+interval_minutes = 15
 
 [pulse.topics]
 "Харнессы и агенты" = ["codex", "agent", "harness", "claude code", "mcp", "tool use", "langgraph"]
@@ -193,20 +68,7 @@ token = ""
 "Открытые модели" = ["qwen", "llama", "open weight", "open-weight", "open source", "deepseek", "mistral", "olmo", "nemotron"]
 "Инференс" = ["inference", "vllm", "ollama", "quantization", "llama.cpp", "gpu", "on-device"]
 "Оценка и память" = ["benchmark", "evaluation", "agent memory", "context window", "recall", "evals", "verification"]
-"Безопасность" = ["security", "privacy", "sandbox", "safety", "permissions", "audit", "secure", "vulnerabilit"]
-"Большие модели" = ["gpt-", "gpt‑", "astra", "gemini", "claude", "frontier model", "openai", "chatgpt"]
 
-# Сигналы: сюжет подхватили `sources` независимых источников за сутки или тема выросла
-# в `spike_ratio` раз против среднего дня за неделю (не меньше `spike_min` сюжетов).
-[pulse.signals]
-sources = 3
-spike_ratio = 2.0
-spike_min = 5
-
-# Разведка источников: раз в неделю агент ищет новые ленты по интересам и темам Пульса,
-# программа проверяет каждую на живость и попадание в темы и подключает прошедшие.
-[pulse.scout]
-enabled = true
-auto_connect = true
-max_new = 5
-mute_after = 40
+[server]
+bind = "127.0.0.1:47853"
+token = ""

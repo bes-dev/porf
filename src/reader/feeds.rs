@@ -63,24 +63,11 @@ pub(super) async fn sitemap_xml() -> Response {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#,
     );
-    for path in [
-        "/",
-        "/digests",
-        "/entities",
-        "/pulse",
-        "/essays",
-        "/notebook",
-    ] {
+    for path in ["/", "/digests", "/entities", "/tags", "/authors", "/pulse"] {
         let _ = write!(xml, "<url><loc>{}{path}</loc></url>", esc(&base));
     }
     if let Ok(issues) = archive() {
-        for (n, i) in issues {
-            let _ = write!(
-                xml,
-                "<url><loc>{}/issue/{n}</loc><lastmod>{}</lastmod></url>",
-                esc(&base),
-                esc(&i.date)
-            );
+        for (_, i) in issues {
             for a in i.articles.into_iter().filter(Article::is_public) {
                 let _ = write!(
                     xml,
@@ -90,6 +77,26 @@ pub(super) async fn sitemap_xml() -> Response {
                     esc(&i.date)
                 );
             }
+        }
+    }
+    if let Ok(entities) = cms::list_entities(200) {
+        for e in entities {
+            let _ = write!(
+                xml,
+                "<url><loc>{}/entity/{}</loc></url>",
+                esc(&base),
+                esc(&e.slug)
+            );
+        }
+    }
+    if let Ok(digests) = cms::list_digests(100) {
+        for d in digests {
+            let _ = write!(
+                xml,
+                "<url><loc>{}/digest/{}</loc></url>",
+                esc(&base),
+                esc(&d.slug)
+            );
         }
     }
     if let Ok(pages) = cms::list_pages() {
@@ -132,18 +139,6 @@ pub(super) async fn sitemap_xml() -> Response {
             );
         }
     }
-    if !config().map(|c| c.server.public).unwrap_or(false)
-        && let Ok(posts) = essays::list()
-    {
-        for p in posts.into_iter().take(120) {
-            let _ = write!(
-                xml,
-                "<url><loc>{}/essay/{}</loc></url>",
-                esc(&base),
-                esc(&p.id)
-            );
-        }
-    }
     xml.push_str("</urlset>");
     (
         [(
@@ -177,7 +172,7 @@ pub(super) fn render_rss(filter_section: Option<&str>) -> Result<String> {
         esc(&profile::get().tagline.join(" "))
     );
     let mut count = 0usize;
-    for (n, i) in issues {
+    for (_, i) in issues {
         let pub_date = rfc2822_date(&i.date);
         for a in i.articles.into_iter().filter(Article::is_public) {
             if let Some(sec) = filter_section
@@ -189,7 +184,7 @@ pub(super) fn render_rss(filter_section: Option<&str>) -> Result<String> {
             let html_body = prose(&a).replace("]]>", "]]]]><![CDATA[>");
             let _ = write!(
                 xml,
-                "<item><title>{}</title><link>{u}</link><guid>{u}</guid><category>{}</category>{}<description>{}</description><content:encoded><![CDATA[<p><em>Выпуск № {n:03}</em></p>{html_body}]]></content:encoded></item>",
+                "<item><title>{}</title><link>{u}</link><guid>{u}</guid><category>{}</category>{}<description>{}</description><content:encoded><![CDATA[{html_body}]]></content:encoded></item>",
                 esc(&a.story.title),
                 esc(&a.section),
                 if pub_date.is_empty() {
@@ -245,16 +240,16 @@ pub(super) async fn feed_json() -> Response {
     let base = public_base();
     let p = profile::get();
     let mut items = Vec::new();
-    for (n, i) in issues {
-        for a in i.articles {
+    for (_, i) in issues {
+        for a in i.articles.into_iter().filter(Article::is_public) {
             items.push(json!({
                 "id": a.id,
-                "url": format!("{base}/read/{}", a.id),
+                "url": format!("{base}{}", a.canonical_path()),
                 "title": a.story.title,
                 "summary": a.story.lead,
                 "content_html": prose(&a),
                 "date_published": format!("{}T08:00:00Z", i.date),
-                "tags": [a.section, format!("issue-{n:03}")],
+                "tags": [a.section, a.effective_format()],
                 "authors": [{ "name": p.persona }],
             }));
             if items.len() >= 40 {
@@ -299,20 +294,6 @@ pub(super) async fn opml_export() -> Response {
                 let _ = write!(
                     xml,
                     r#"<outline type="rss" text="{0}" title="{0}" xmlUrl="{0}"/>"#,
-                    esc(url)
-                );
-            }
-        }
-        xml.push_str("</outline>");
-    }
-    if !c.authors.is_empty() {
-        xml.push_str(r#"<outline text="Essayists" title="Essayists">"#);
-        for (author, url) in &c.authors {
-            if seen.insert(url.clone()) {
-                let _ = write!(
-                    xml,
-                    r#"<outline type="rss" text="{0}" title="{0}" xmlUrl="{1}"/>"#,
-                    esc(author),
                     esc(url)
                 );
             }
@@ -371,9 +352,9 @@ pub(super) async fn export_notes_md() -> Response {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let mut titles = std::collections::HashMap::new();
-    for (n, i) in &issues {
+    for (_, i) in &issues {
         for a in &i.articles {
-            titles.insert(a.id.as_str(), (n, i.date.as_str(), a.story.title.as_str()));
+            titles.insert(a.id.as_str(), (i.date.as_str(), a.story.title.as_str()));
         }
     }
     let mut md = format!("# Заметки и полка — {NAME}\n\n");
@@ -391,7 +372,7 @@ pub(super) async fn export_notes_md() -> Response {
             let (id, quote, note, answer) = row;
             let head = titles
                 .get(id.as_str())
-                .map(|(n, date, t)| format!("## {t} (№ {n:03}, {date})"))
+                .map(|(date, t)| format!("## {t} ({date})"))
                 .unwrap_or_else(|| format!("## {id}"));
             let _ = writeln!(md, "{head}\n");
             if !quote.trim().is_empty() {

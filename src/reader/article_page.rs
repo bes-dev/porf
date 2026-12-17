@@ -324,14 +324,7 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                 }
             }
         }
-        if let Some(next) = i.articles.get(j + 1).filter(|n| n.is_public()) {
-            write!(
-                s,
-                "<h3>Далее в номере</h3>{}",
-                card(&d, next, j + 1, false)?
-            )?;
-        }
-        if let Ok(rel) = cms::related_articles(id, &a.section, 4)
+        if let Ok(rel) = cms::related_articles(id, &a.section, 3)
             && !rel.is_empty()
         {
             s.push_str(
@@ -340,22 +333,16 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
             for r in rel {
                 let _ = write!(
                     s,
-                    r#"<a class="sec-card" href="{}"><label>{} · № {:03}</label><h4>{}</h4><p>{}</p></a>"#,
+                    r#"<a class="sec-card" href="{}"><label>{} · {}</label><h4>{}</h4><p>{}</p></a>"#,
                     esc(&r.href()),
                     esc(&r.section),
-                    r.issue_num,
+                    day(&r.date),
                     esc(&r.title),
                     esc(&cut(&r.lead, 110))
                 );
             }
             s.push_str("</div></section>");
         }
-        s.push_str(&front::related(
-            id,
-            Some(&a.section),
-            i.articles.get(j + 1).map(|a| a.id.as_str()),
-            &format!("{} {} {}", a.section, a.story.title, a.story.lead),
-        )?);
         let base = public_base();
         let canonical = a.canonical_path();
         let seo_t = if a.seo_title.is_empty() {

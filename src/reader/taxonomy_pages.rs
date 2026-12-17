@@ -10,11 +10,10 @@ fn render_summary_list(items: &[cms::ArticleSummary]) -> String {
     for a in items {
         let _ = write!(
             s,
-            r#"<a class="row" href="{}"><time>{}</time><div><span>{} · № {:03}</span><h3>{}</h3><p>{}</p></div><small>Читать ↗</small></a>"#,
+            r#"<a class="row" href="{}"><time>{}</time><div><span>{}</span><h3>{}</h3><p>{}</p></div><small>Читать ↗</small></a>"#,
             esc(&a.href()),
             day(&a.date),
             esc(&a.section),
-            a.issue_num,
             esc(&a.title),
             esc(&cut(&a.lead, 150))
         );

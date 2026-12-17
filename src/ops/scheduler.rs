@@ -2,23 +2,8 @@
 
 use super::*;
 use crate::prelude::*;
-use chrono::{Days, NaiveDate, NaiveDateTime};
 use rusqlite::OptionalExtension;
 use std::collections::HashSet;
-
-pub fn slot(now: NaiveDateTime, weekday: u32, hour: u32) -> NaiveDate {
-    let delta = (now.weekday().number_from_monday() + 7 - weekday) % 7;
-    let days = if delta == 0 && now.hour() < hour {
-        7
-    } else {
-        delta
-    };
-    now.date() - Days::new(days.into())
-}
-
-pub fn next_slot(c: &Config) -> NaiveDate {
-    slot(Local::now().naive_local(), c.weekday, c.hour) + Days::new(7)
-}
 
 fn last_published() -> Result<Option<String>> {
     Ok(db()?.query_row("SELECT max(day) FROM issues", [], |r| r.get(0))?)
@@ -361,9 +346,7 @@ pub fn status() -> Result<serde_json::Value> {
         "jobs": jobs,
         "services": services,
         "paused": paused(),
-        "latest": latest_issue,
-        "next": next_slot(&c).to_string(),
-        "hour": c.hour
+        "latest": latest_issue
     }))
 }
 
@@ -376,20 +359,6 @@ pub async fn once() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn catches_up_across_year_and_before_hour() {
-        for (time, expected) in [
-            ("2026-01-01 03:00", "2025-12-28"),
-            ("2026-12-13 07:59", "2026-12-06"),
-            ("2026-12-13 08:00", "2026-12-13"),
-            ("2026-12-15 09:00", "2026-12-13"),
-        ] {
-            assert_eq!(
-                slot(NaiveDateTime::parse_from_str(time, "%F %R").unwrap(), 7, 8).to_string(),
-                expected
-            );
-        }
-    }
 
     #[test]
     fn hmac_sha256_matches_rfc4231_test_vector() {

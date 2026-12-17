@@ -5,10 +5,6 @@ use crate::prelude::*;
 use chrono::NaiveDate;
 use std::path::Path;
 
-pub fn export(i: &Issue) -> Result<()> {
-    atomic::write_json(Path::new(&format!("var/{}.json", i.date)), i)?;
-    reader::export(i)
-}
 /// Удаляет секрет `token` из резервной копии `magazine.toml`, чтобы токены не лежали в открытом виде в `var/backups/`.
 pub fn redact_config_secrets(raw: &str) -> String {
     raw.lines()

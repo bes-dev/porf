@@ -1,7 +1,7 @@
 //! Доменные структуры издания (`Issue`, `Article`, `Story`, `Block`, `Evidence`, `Source`),
 //! SQLite-хранилище, FTS5-индексация, буферизованная аналитика просмотров и реестр графов PORF.
 
-use crate::{memory, net, ops};
+use crate::{memory, net};
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -540,7 +540,7 @@ pub(crate) fn replace_issue(num: i64, old: &str, i: &Issue) -> Result<()> {
     sync_articles_table(&tx, num, i)?;
     index_articles(&tx, i)?;
     tx.commit()?;
-    ops::export(i)
+    Ok(())
 }
 
 /// Retry-safe обновление отдельной статьи внутри выпуска (защита от конкурентных правок агентов/редакторов).
