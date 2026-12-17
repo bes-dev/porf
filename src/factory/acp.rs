@@ -334,10 +334,34 @@ async fn read_loop(stdout: ChildStdout, weak: std::sync::Weak<Connection>) {
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
+                let payload_str = msg["params"].to_string().to_ascii_lowercase();
+                let tool_title = msg["params"]["toolCall"]["title"]
+                    .as_str()
+                    .or_else(|| msg["params"]["toolCall"]["kind"].as_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let touches_secret = payload_str.contains("magazine.toml")
+                    || payload_str.contains("porf.sqlite")
+                    || payload_str.contains(".env")
+                    || payload_str.contains(".ssh")
+                    || payload_str.contains("/etc/");
+                let is_safe_tool = tool_title.contains("porf_")
+                    || tool_title.contains("search")
+                    || tool_title.contains("fetch")
+                    || tool_title.contains("web")
+                    || tool_title.contains("browse")
+                    || tool_title.contains("read");
                 let pick = |k: &str| options.iter().find(|o| o["kind"] == k);
-                let outcome = match pick("allow_once").or_else(|| pick("allow_always")) {
-                    Some(o) => json!({"outcome": "selected", "optionId": o["optionId"]}),
-                    None => json!({"outcome": "cancelled"}),
+                let outcome = if !touches_secret && is_safe_tool {
+                    match pick("allow_once").or_else(|| pick("allow_always")) {
+                        Some(o) => json!({"outcome": "selected", "optionId": o["optionId"]}),
+                        None => json!({"outcome": "cancelled"}),
+                    }
+                } else {
+                    match pick("reject_once").or_else(|| pick("reject_always")) {
+                        Some(o) => json!({"outcome": "selected", "optionId": o["optionId"]}),
+                        None => json!({"outcome": "cancelled"}),
+                    }
                 };
                 conn.answer(id, json!({"outcome": outcome}));
             }

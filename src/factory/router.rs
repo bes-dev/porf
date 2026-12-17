@@ -92,9 +92,13 @@ impl BackendSpec {
     }
 
     pub fn is_local(&self) -> bool {
-        self.effective_driver() == "openai"
-            && self.api_key_env.is_empty()
-            && (self.base_url.contains("127.0.0.1") || self.base_url.contains("localhost"))
+        if self.effective_driver() != "openai" || !self.api_key_env.is_empty() {
+            return false;
+        }
+        reqwest::Url::parse(&self.base_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+            .is_some_and(|h| matches!(h.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1"))
     }
 }
 
@@ -207,7 +211,7 @@ async fn complete_with_spec(
 ) -> Result<Completion> {
     let key = spec.key();
     if !spec.is_local() {
-        ops::check_quota(c.daily_calls)?;
+        ops::check_quota(c.daily_calls, c.daily_budget_usd)?;
     }
     let max_attempts = spec.retries.saturating_add(1);
     let base_backoff = if spec.backoff_ms > 0 {
@@ -262,7 +266,7 @@ async fn complete_with_spec(
         match attempt {
             Ok(mut comp) => {
                 if !spec.is_local() {
-                    let _ = ops::commit_call(c.daily_calls);
+                    let _ = ops::commit_calls(c.daily_calls, comp.usage.requests.max(1));
                 }
                 if opts.strip_markdown_json {
                     comp.text = strip_json_fence(&comp.text);
@@ -518,18 +522,37 @@ async fn call_openai_compat(
     let max_turns = if opts.tool_work_dir.is_some() { 8 } else { 1 };
     let mut final_text = String::new();
 
-    for _turn in 0..max_turns {
+    let is_reasoning = !spec.effort.is_empty()
+        || spec.model.starts_with("o1")
+        || spec.model.starts_with("o3")
+        || spec.model.starts_with("o4")
+        || spec.model.starts_with("gpt-5");
+
+    for turn in 0..max_turns {
+        let remaining = opts.timeout.saturating_sub(started.elapsed());
+        ensure!(
+            remaining > Duration::from_secs(1),
+            "Превышен общий таймаут OpenAI-цикла ({} с)",
+            opts.timeout.as_secs()
+        );
         let mut payload = json!({
             "model": spec.model,
             "messages": messages,
-            "temperature": 0.4
         });
-        if let Some(ref t) = tools {
+        if !is_reasoning {
+            payload["temperature"] = json!(0.4);
+        } else if !spec.effort.is_empty() {
+            payload["reasoning_effort"] = json!(spec.effort);
+        }
+        let allow_tools = turn + 1 < max_turns;
+        if let Some(ref t) = tools
+            && allow_tools
+        {
             payload["tools"] = Value::Array(t.clone());
         } else if spec.json_mode {
             payload["response_format"] = json!({"type": "json_object"});
         }
-        let mut req = client.post(&url).timeout(opts.timeout).json(&payload);
+        let mut req = client.post(&url).timeout(remaining).json(&payload);
         if let Some(ref key) = api_key {
             req = req.bearer_auth(key);
         }

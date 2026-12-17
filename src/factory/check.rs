@@ -170,7 +170,79 @@ pub fn analyze(graph: &FactoryGraph) -> Result<AnalysisReport> {
         graph.id
     );
 
+    let unreachable: Vec<&str> = graph
+        .states
+        .keys()
+        .filter(|k| !reachable.contains(*k))
+        .map(String::as_str)
+        .collect();
+    ensure!(
+        unreachable.is_empty(),
+        "Граф '{}' содержит недостижимые состояния: {}",
+        graph.id,
+        unreachable.join(", ")
+    );
+
+    // Reject unbounded cycles (cycles are only permitted via bounded StateKind::Loop).
+    let mut color: std::collections::BTreeMap<&str, u8> = std::collections::BTreeMap::new();
+    fn dfs_cycle<'a>(
+        graph: &'a FactoryGraph,
+        node: &'a str,
+        color: &mut std::collections::BTreeMap<&'a str, u8>,
+    ) -> Result<()> {
+        color.insert(node, 1);
+        let Some(def) = graph.states.get(node) else {
+            return Ok(());
+        };
+        let mut nexts: Vec<&str> = Vec::new();
+        match &def.kind {
+            StateKind::Code { next, .. }
+            | StateKind::Agent { next, .. }
+            | StateKind::WaitHuman { next, .. } => nexts.push(next.as_str()),
+            StateKind::Check {
+                on_true, on_false, ..
+            } => {
+                nexts.push(on_true.as_str());
+                nexts.push(on_false.as_str());
+            }
+            StateKind::Switch { branches } => {
+                for br in branches {
+                    nexts.push(br.target.as_str());
+                }
+            }
+            StateKind::Loop {
+                body_entry, next, ..
+            } => {
+                nexts.push(body_entry.as_str());
+                nexts.push(next.as_str());
+            }
+            StateKind::Parallel { branches, next, .. } => {
+                for br in branches {
+                    nexts.push(br.as_str());
+                }
+                nexts.push(next.as_str());
+            }
+            StateKind::Final { .. } => {}
+        }
+        for nxt in nexts {
+            match color.get(nxt).copied().unwrap_or(0) {
+                1 => bail!(
+                    "Обнаружен неограниченный цикл '{}' -> '{}' в графе '{}' (используйте StateKind::Loop)",
+                    node,
+                    nxt,
+                    graph.id
+                ),
+                0 => dfs_cycle(graph, nxt, color)?,
+                _ => {}
+            }
+        }
+        color.insert(node, 2);
+        Ok(())
+    }
+    dfs_cycle(graph, &graph.initial, &mut color)?;
+
     // Every config.* referenced in any guard must be explicitly declared in <inputs>.
+    const RUNTIME_DATA_KEYS: &[&str] = &["loop_iter", "parallel_ok", "human_approved"];
     for (ns, key) in &guard_reads {
         if ns == "config" && !declared_inputs.contains(key.as_str()) {
             bail!(
@@ -178,7 +250,11 @@ pub fn analyze(graph: &FactoryGraph) -> Result<AnalysisReport> {
                 graph.id
             );
         }
-        if ns == "data" && !declared_writes.is_empty() && !declared_writes.contains(key) {
+        if ns == "data"
+            && !declared_writes.is_empty()
+            && !declared_writes.contains(key)
+            && !RUNTIME_DATA_KEYS.contains(&key.as_str())
+        {
             bail!(
                 "Guard читает data.{key}, который ни один code-узел не объявил в writes (граф '{}')",
                 graph.id
@@ -365,5 +441,33 @@ mod tests {
             )
             .state("ok", StateKind::Final { success: true });
         assert!(analyze(&bad_cfg).is_err());
+
+        // Unreachable state must fail static analysis.
+        let unreachable = FactoryGraph::new("unreach", "ok")
+            .state("ok", StateKind::Final { success: true })
+            .state("orphan", StateKind::Final { success: false });
+        assert!(analyze(&unreachable).is_err());
+
+        // Unbounded cycle outside StateKind::Loop must fail static analysis.
+        let cycle = FactoryGraph::new("cyc", "a")
+            .state(
+                "a",
+                StateKind::Code {
+                    handler: "a".into(),
+                    contract: "".into(),
+                    next: "b".into(),
+                    writes: vec![],
+                },
+            )
+            .state(
+                "b",
+                StateKind::Check {
+                    expr: "1 == 1".into(),
+                    on_true: "a".into(),
+                    on_false: "ok".into(),
+                },
+            )
+            .state("ok", StateKind::Final { success: true });
+        assert!(analyze(&cycle).is_err());
     }
 }

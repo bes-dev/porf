@@ -28,6 +28,9 @@ pub struct EmailConfig {
     pub from: String,
     #[serde(default)]
     pub reply_to: String,
+    /// Требовать подтверждение почты (Double Opt-In). По умолчанию `true`, когда email настроен.
+    #[serde(default)]
+    pub require_confirm: Option<bool>,
 }
 
 impl EmailConfig {
@@ -46,9 +49,25 @@ impl EmailConfig {
             && (self.provider == "webhook" && !self.api_url.trim().is_empty()
                 || self.api_key().is_some())
     }
+
+    pub fn needs_confirm(&self) -> bool {
+        self.require_confirm.unwrap_or(true)
+    }
 }
 
-pub fn subscribe(raw_email: &str) -> Result<String> {
+fn random_token(prefix: &str, seed: &str) -> String {
+    let mut rnd = [0u8; 16];
+    let entropy = if let Ok(mut f) = fs::File::open("/dev/urandom")
+        && std::io::Read::read_exact(&mut f, &mut rnd).is_ok()
+    {
+        crate::ops::hex_lower(&rnd)
+    } else {
+        format!("{}", Local::now().timestamp_nanos_opt().unwrap_or(0))
+    };
+    digest(&format!("{prefix}:{seed}:{entropy}"))
+}
+
+pub fn subscribe(raw_email: &str, require_confirm: bool) -> Result<(String, String, bool)> {
     let email = raw_email.trim().to_ascii_lowercase();
     ensure!(
         email.len() >= 5
@@ -62,31 +81,161 @@ pub fn subscribe(raw_email: &str) -> Result<String> {
         domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.'),
         "Укажите корректный домен почты"
     );
-    let mut rnd = [0u8; 16];
-    let entropy = if let Ok(mut f) = fs::File::open("/dev/urandom")
-        && std::io::Read::read_exact(&mut f, &mut rnd).is_ok()
-    {
-        format!("{rnd:02x?}")
+    let unsub_token = random_token("unsub", &email);
+    let confirm_token = if require_confirm {
+        random_token("confirm", &email)
     } else {
-        format!("{}", Local::now().timestamp_nanos_opt().unwrap_or(0))
+        String::new()
     };
-    let token = digest(&format!("unsub:{email}:{entropy}"));
+    let status = if require_confirm { "pending" } else { "active" };
     let d = crate::db()?;
     d.execute(
-        "INSERT INTO subscribers(email,status,token,created_at) VALUES(?1,'active',?2,?3)
-         ON CONFLICT(email) DO UPDATE SET status='active'",
-        rusqlite::params![email, token, Local::now().timestamp()],
+        "INSERT INTO subscribers(email,status,token,confirm_token,created_at) VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(email) DO UPDATE SET status=?2, token=?3, confirm_token=?4",
+        rusqlite::params![
+            email,
+            status,
+            unsub_token,
+            confirm_token,
+            Local::now().timestamp()
+        ],
     )?;
-    Ok(email)
+    Ok((email, confirm_token, require_confirm))
+}
+
+pub fn confirm_subscription(token: &str) -> Result<bool> {
+    let t = token.trim();
+    if t.is_empty() {
+        return Ok(false);
+    }
+    let d = crate::db()?;
+    let n = d.execute(
+        "UPDATE subscribers SET status='active', confirm_token='' WHERE confirm_token=? AND status='pending'",
+        [t],
+    )?;
+    Ok(n > 0)
 }
 
 pub fn unsubscribe(token: &str) -> Result<bool> {
     let d = crate::db()?;
     let n = d.execute(
-        "UPDATE subscribers SET status='unsubscribed' WHERE token=? AND status='active'",
+        "UPDATE subscribers SET status='unsubscribed' WHERE token=? AND status IN ('active','pending')",
         [token.trim()],
     )?;
     Ok(n > 0)
+}
+
+async fn post_email(
+    cl: &reqwest::Client,
+    em: &EmailConfig,
+    to: &str,
+    subject: &str,
+    html: &str,
+    text: &str,
+    unsub_url: Option<&str>,
+) -> Result<()> {
+    let provider = if em.provider.is_empty() {
+        "resend"
+    } else {
+        em.provider.as_str()
+    };
+    let req = match provider {
+        "postmark" => {
+            let url = if em.api_url.is_empty() {
+                "https://api.postmarkapp.com/email"
+            } else {
+                em.api_url.as_str()
+            };
+            let mut r = cl.post(url).json(&json!({
+                "From": em.from,
+                "To": to,
+                "Subject": subject,
+                "HtmlBody": html,
+                "TextBody": text,
+                "ReplyTo": em.reply_to
+            }));
+            if let Some(k) = em.api_key() {
+                r = r.header("X-Postmark-Server-Token", k);
+            }
+            r
+        }
+        "webhook" => {
+            let mut r = cl.post(em.api_url.trim()).json(&json!({
+                "from": em.from,
+                "to": to,
+                "subject": subject,
+                "html": html,
+                "text": text,
+                "unsubscribe_url": unsub_url.unwrap_or_default()
+            }));
+            if let Some(k) = em.api_key() {
+                r = r.bearer_auth(k);
+            }
+            r
+        }
+        _ => {
+            let url = if em.api_url.is_empty() {
+                "https://api.resend.com/emails"
+            } else {
+                em.api_url.as_str()
+            };
+            let mut body = json!({
+                "from": em.from,
+                "to": [to],
+                "subject": subject,
+                "html": html,
+                "text": text
+            });
+            if let Some(u) = unsub_url {
+                body["headers"] = json!({
+                    "List-Unsubscribe": format!("<{u}>"),
+                    "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+                });
+            }
+            if !em.reply_to.is_empty() {
+                body["reply_to"] = json!(em.reply_to);
+            }
+            let mut r = cl.post(url).json(&body);
+            if let Some(k) = em.api_key() {
+                r = r.bearer_auth(k);
+            }
+            r
+        }
+    };
+    let resp = req.send().await?;
+    ensure!(
+        resp.status().is_success(),
+        "HTTP {} — {}",
+        resp.status(),
+        cut(&resp.text().await.unwrap_or_default(), 200)
+    );
+    Ok(())
+}
+
+pub async fn send_confirm_email(c: &Config, to: &str, confirm_token: &str) -> Result<()> {
+    let Some(ref em) = c.email else {
+        return Ok(());
+    };
+    if !em.is_ready() {
+        return Ok(());
+    }
+    let base = {
+        let u = c.server.public_url.trim().trim_end_matches('/');
+        if u.is_empty() {
+            format!("http://{}", c.server.bind)
+        } else {
+            u.to_owned()
+        }
+    };
+    let link = format!("{base}/subscribe/confirm/{confirm_token}");
+    let name_esc = esc(&NAME.to_string());
+    let subject = format!("Подтвердите подписку на {NAME}");
+    let html = crate::i18n::page(format!(
+        r#"<!doctype html><html lang="{LANG}"><body style="font-family:Georgia,serif;background:#fbfaf7;color:#141418;padding:24px"><div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e3e0d6;padding:28px"><h2 style="margin:0 0 12px">{name_esc}</h2><p>Нажмите кнопку ниже, чтобы подтвердить подписку на новые выпуски:</p><p style="margin:20px 0"><a href="{link}" style="display:inline-block;padding:10px 18px;background:#4c2fc9;color:#fff;text-decoration:none;border-radius:6px">Подтвердить подписку</a></p><p style="font-size:12px;color:#777">Если вы не запрашивали подписку, просто проигнорируйте это письмо.</p></div></body></html>"#
+    ));
+    let text = format!("Подтвердите подписку на {NAME}:\n{link}\n");
+    let cl = desk::client()?;
+    post_email(&cl, em, to, &subject, &html, &text, None).await
 }
 
 pub fn subscriber_count() -> usize {
@@ -153,92 +302,45 @@ pub async fn send_email_issue(c: &Config, num: i64, issue: &Issue) -> Result<usi
     }
     let cl = desk::client()?;
     let mut sent = 0usize;
-    let provider = if em.provider.is_empty() {
-        "resend"
-    } else {
-        em.provider.as_str()
-    };
+    let name_esc = esc(&NAME.to_string());
     for (email, token) in subs {
+        // Idempotency ledger: skip subscribers who already received this issue.
+        let already: bool = crate::db()
+            .ok()
+            .and_then(|d| {
+                d.query_row(
+                    "SELECT 1 FROM email_deliveries WHERE issue_num=? AND email=?",
+                    rusqlite::params![num, email],
+                    |_| Ok(true),
+                )
+                .ok()
+            })
+            .unwrap_or(false);
+        if already {
+            continue;
+        }
         let unsub_url = format!("{base}/unsubscribe/{token}");
-        let html = format!(
-            r#"<!doctype html><html lang="{LANG}"><body style="font-family:Georgia,serif;background:#fbfaf7;color:#141418;padding:24px"><div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e3e0d6;padding:28px"><h1 style="margin:0 0 8px;font-size:26px">{NAME} · №{num:03}</h1><p style="color:#666;margin:0 0 18px">{}</p><p style="font-size:16px;line-height:1.5">{}</p><ul style="list-style:none;padding:0;margin:20px 0">{list_html}</ul><hr style="border:0;border-top:1px solid #e3e0d6;margin:24px 0"><p style="font-size:12px;color:#777">Читать на сайте: <a href="{base}/issue/{num}">{base}/issue/{num}</a> · <a href="{unsub_url}">Отписаться</a></p></div></body></html>"#,
+        let html = crate::i18n::page(format!(
+            r#"<!doctype html><html lang="{LANG}"><body style="font-family:Georgia,serif;background:#fbfaf7;color:#141418;padding:24px"><div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e3e0d6;padding:28px"><h1 style="margin:0 0 8px;font-size:26px">{name_esc} · №{num:03}</h1><p style="color:#666;margin:0 0 18px">{}</p><p style="font-size:16px;line-height:1.5">{}</p><ul style="list-style:none;padding:0;margin:20px 0">{list_html}</ul><hr style="border:0;border-top:1px solid #e3e0d6;margin:24px 0"><p style="font-size:12px;color:#777">Читать на сайте: <a href="{base}/issue/{num}">{base}/issue/{num}</a> · <a href="{unsub_url}">Отписаться</a></p></div></body></html>"#,
             esc(&issue.title),
             esc(&issue.letter),
-        );
+        ));
         let text = format!(
             "{NAME} №{num:03} — {}\n\n{}\n\n{list_txt}\nЧитать выпуск: {base}/issue/{num}\nОтписаться: {unsub_url}\n",
             issue.title, issue.letter
         );
-        let req = match provider {
-            "postmark" => {
-                let url = if em.api_url.is_empty() {
-                    "https://api.postmarkapp.com/email"
-                } else {
-                    em.api_url.as_str()
-                };
-                let mut r = cl.post(url).json(&json!({
-                    "From": em.from,
-                    "To": email,
-                    "Subject": subject,
-                    "HtmlBody": html,
-                    "TextBody": text,
-                    "ReplyTo": em.reply_to
-                }));
-                if let Some(k) = em.api_key() {
-                    r = r.header("X-Postmark-Server-Token", k);
-                }
-                r
-            }
-            "webhook" => {
-                let mut r = cl.post(em.api_url.trim()).json(&json!({
-                    "from": em.from,
-                    "to": email,
-                    "subject": subject,
-                    "html": html,
-                    "text": text,
-                    "unsubscribe_url": unsub_url
-                }));
-                if let Some(k) = em.api_key() {
-                    r = r.bearer_auth(k);
-                }
-                r
-            }
-            _ => {
-                let url = if em.api_url.is_empty() {
-                    "https://api.resend.com/emails"
-                } else {
-                    em.api_url.as_str()
-                };
-                let mut body = json!({
-                    "from": em.from,
-                    "to": [email],
-                    "subject": subject,
-                    "html": html,
-                    "text": text,
-                    "headers": {
-                        "List-Unsubscribe": format!("<{unsub_url}>"),
-                        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
-                    }
-                });
-                if !em.reply_to.is_empty() {
-                    body["reply_to"] = json!(em.reply_to);
-                }
-                let mut r = cl.post(url).json(&body);
-                if let Some(k) = em.api_key() {
-                    r = r.bearer_auth(k);
-                }
-                r
-            }
-        };
-        match req.send().await {
-            Ok(resp) if resp.status().is_success() => {
+        match post_email(&cl, em, &email, &subject, &html, &text, Some(&unsub_url)).await {
+            Ok(()) => {
                 sent += 1;
-            }
-            Ok(resp) => {
-                warn!("email", "Сбой доставки {email}: {}", resp.status());
+                if let Ok(d) = crate::db() {
+                    let _ = d.execute(
+                        "INSERT OR IGNORE INTO email_deliveries(issue_num,email,sent_at) VALUES(?1,?2,?3)",
+                        rusqlite::params![num, email, Local::now().timestamp()],
+                    );
+                }
             }
             Err(e) => {
-                warn!("email", "Ошибка отправки {email}: {e}");
+                warn!("email", "Сбой доставки {email}: {e:#}");
             }
         }
         // Respect provider rate limits (e.g. Resend 2 req/sec default).
@@ -480,11 +582,13 @@ pub fn build_epub(num: i64, issue: &Issue) -> Vec<u8> {
         b"body{font-family:Georgia,serif;line-height:1.55;margin:5%}h1{font-size:1.6em}h2{font-size:1.25em;margin-top:1.4em}.sec{font-family:monospace;font-size:.8em;text-transform:uppercase;color:#5031bf}.lead{font-style:italic;color:#555}.box{border-left:3px solid #5031bf;padding:8px 12px;margin:12px 0;background:#f4f2ff}pre{background:#f3f3f7;padding:10px;overflow-x:auto;font-size:.85em}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:.9em}th,td{border:1px solid #ccc;padding:6px;text-align:left}",
     );
 
+    let name_esc = esc(&NAME.to_string());
+    let persona_esc = esc(&PERSONA.to_string());
     let cover = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{LANG}">
-<head><title>{NAME} № {num:03}</title><link rel="stylesheet" type="text/css" href="style.css"/></head>
-<body><p class="sec">{NAME} · Выпуск № {num:03} · {}</p><h1>{}</h1><p>{}</p></body></html>"#,
+<head><title>{name_esc} № {num:03}</title><link rel="stylesheet" type="text/css" href="style.css"/></head>
+<body><p class="sec">{name_esc} · Выпуск № {num:03} · {}</p><h1>{}</h1><p>{}</p></body></html>"#,
         esc(&issue.date),
         esc(&issue.title),
         esc(&issue.letter)
@@ -523,7 +627,7 @@ pub fn build_epub(num: i64, issue: &Issue) -> Vec<u8> {
         r#"<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{LANG}">
 <head><title>Содержание</title></head>
-<body><nav epub:type="toc"><h1>{NAME} № {num:03}</h1><ol>{nav_items}</ol></nav></body></html>"#
+<body><nav epub:type="toc"><h1>{name_esc} № {num:03}</h1><ol>{nav_items}</ol></nav></body></html>"#
     );
     zip.add("OEBPS/nav.xhtml", nav.as_bytes());
 
@@ -533,8 +637,8 @@ pub fn build_epub(num: i64, issue: &Issue) -> Vec<u8> {
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="uid">urn:{slug}:issue:{num}:{}</dc:identifier>
-    <dc:title>{NAME} № {num:03} · {}</dc:title>
-    <dc:creator>{PERSONA} · {NAME}</dc:creator>
+    <dc:title>{name_esc} № {num:03} · {}</dc:title>
+    <dc:creator>{persona_esc} · {name_esc}</dc:creator>
     <dc:language>{LANG}</dc:language>
     <meta property="dcterms:modified">{}T08:00:00Z</meta>
   </metadata>

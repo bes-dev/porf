@@ -597,7 +597,7 @@ pub(super) async fn approve(Route(id): Route<String>) -> Response {
     tokio::spawn(async move {
         let res = match graph_id.as_str() {
             "porf-newsroom" => newsroom::resume(&run_id).await.map(|_| ()),
-            "porf-edition" => desk::issue().await,
+            "porf-edition" => desk::issue_resume(&run_id).await,
             "porf-scout" => scout::resume(&run_id).await,
             _ => Err(anyhow::anyhow!("Неизвестный граф {graph_id}")),
         };
@@ -628,7 +628,7 @@ pub(super) async fn retry(Route(id): Route<String>) -> Response {
     tokio::spawn(async move {
         let res = match graph_id.as_str() {
             "porf-newsroom" => newsroom::resume(&run_id).await.map(|_| ()),
-            "porf-edition" => desk::issue().await,
+            "porf-edition" => desk::issue_resume(&run_id).await,
             "porf-scout" => scout::resume(&run_id).await,
             _ => Err(anyhow::anyhow!("Неизвестный граф {graph_id}")),
         };
@@ -666,7 +666,7 @@ pub(super) async fn replay(Route((id, state)): Route<(String, String)>) -> Respo
     tokio::spawn(async move {
         let res = match graph_id.as_str() {
             "porf-newsroom" => newsroom::resume(&run_id).await.map(|_| ()),
-            "porf-edition" => desk::issue().await,
+            "porf-edition" => desk::issue_resume(&run_id).await,
             "porf-scout" => scout::resume(&run_id).await,
             _ => Err(anyhow::anyhow!("Неизвестный граф {graph_id}")),
         };

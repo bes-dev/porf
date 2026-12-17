@@ -81,6 +81,85 @@ pub fn subscribe() -> tokio::sync::broadcast::Receiver<LiveEntry> {
     live_tx().subscribe()
 }
 
+enum JournalCmd {
+    Write {
+        at: i64,
+        level: String,
+        scope: String,
+        ctx: String,
+        msg: String,
+        data: String,
+        body: String,
+    },
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+fn writer_tx() -> &'static std::sync::mpsc::SyncSender<JournalCmd> {
+    static TX: OnceLock<std::sync::mpsc::SyncSender<JournalCmd>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<JournalCmd>(1024);
+        let _ = std::thread::Builder::new()
+            .name("porf-journal".into())
+            .spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        JournalCmd::Write {
+                            at,
+                            level,
+                            scope,
+                            ctx,
+                            msg,
+                            data,
+                            body,
+                        } => {
+                            let Some(Ok(d)) = store().map(Mutex::lock) else {
+                                continue;
+                            };
+                            let has_detail = !data.is_empty() || !body.is_empty();
+                            let _ = d.execute(
+                                "INSERT INTO journal(at,level,scope,ctx,msg,data,body) VALUES(?,?,?,?,?,?,?)",
+                                params![at, level, scope, ctx, msg, data, body],
+                            );
+                            let row_id = d.last_insert_rowid();
+                            let _ = live_tx().send(LiveEntry {
+                                id: row_id,
+                                at,
+                                level,
+                                scope,
+                                ctx,
+                                msg,
+                                detail: has_detail,
+                            });
+                            if row_id % 500 == 0 {
+                                let day = 86_400_000;
+                                let _ =
+                                    d.execute("DELETE FROM journal WHERE at<?", [at - KEEP_DAYS * day]);
+                                let _ = d.execute(
+                                    "UPDATE journal SET body='' WHERE body!='' AND at<?",
+                                    [at - KEEP_BODY_DAYS * day],
+                                );
+                            }
+                        }
+                        JournalCmd::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
+
+pub fn flush() {
+    if cfg!(test) {
+        return;
+    }
+    let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+    if writer_tx().try_send(JournalCmd::Flush(ack_tx)).is_ok() {
+        let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+    }
+}
+
 pub fn write(level: &str, scope: &str, msg: &str, data: Value, body: &str) {
     let ctx = context();
     let now = Local::now();
@@ -93,9 +172,6 @@ pub fn write(level: &str, scope: &str, msg: &str, data: Value, body: &str) {
     if cfg!(test) {
         return;
     }
-    let Some(Ok(d)) = store().map(Mutex::lock) else {
-        return;
-    };
     let at = now.timestamp_millis();
     let data = if data.is_null() {
         String::new()
@@ -103,29 +179,15 @@ pub fn write(level: &str, scope: &str, msg: &str, data: Value, body: &str) {
         data.to_string()
     };
     let short_msg = cut(msg, 2000);
-    let has_detail = !data.is_empty() || !body.is_empty();
-    let _ = d.execute(
-        "INSERT INTO journal(at,level,scope,ctx,msg,data,body) VALUES(?,?,?,?,?,?,?)",
-        params![at, level, scope, ctx, short_msg, data, cut(body, 400_000)],
-    );
-    let row_id = d.last_insert_rowid();
-    let _ = live_tx().send(LiveEntry {
-        id: row_id,
+    let _ = writer_tx().try_send(JournalCmd::Write {
         at,
         level: level.to_owned(),
         scope: scope.to_owned(),
         ctx,
         msg: short_msg,
-        detail: has_detail,
+        data,
+        body: cut(body, 400_000),
     });
-    if row_id % 500 == 0 {
-        let day = 86_400_000;
-        let _ = d.execute("DELETE FROM journal WHERE at<?", [at - KEEP_DAYS * day]);
-        let _ = d.execute(
-            "UPDATE journal SET body='' WHERE body!='' AND at<?",
-            [at - KEEP_BODY_DAYS * day],
-        );
-    }
 }
 
 type Op = (u64, i64, String, String);

@@ -48,7 +48,8 @@ fn minutes(a: &Article) -> usize {
         .max(1)
 }
 fn art(index: usize, id: &str) -> String {
-    let seed = usize::from_str_radix(&id[..4], 16).unwrap_or_default();
+    let prefix: String = id.chars().take(4).collect();
+    let seed = usize::from_str_radix(&prefix, 16).unwrap_or_default();
     let (bg, ink, sun) = [
         ("#a79aff", "#171544", "#ff6239"),
         ("#ffa36a", "#63163d", "#ffe391"),
@@ -767,16 +768,23 @@ fn reading(id: &str, is_admin: bool) -> Result<Html<String>> {
             i.articles.get(j + 1).map(|a| a.id.as_str()),
             &format!("{} {} {}", a.section, a.story.title, a.story.lead),
         )?);
+        let base = public_base();
         let ld = json!({
             "@context": "https://schema.org",
             "@type": "NewsArticle",
             "headline": a.story.title,
             "description": a.story.lead,
+            "image": format!("{base}/og/{}.png", a.id),
             "datePublished": i.date,
+            "dateModified": if a.updated_at.is_empty() { i.date.as_str() } else { a.updated_at.as_str() },
             "articleSection": a.section,
             "author": { "@type": "Person", "name": profile::get().persona },
-            "publisher": { "@type": "Organization", "name": profile::get().name },
-            "mainEntityOfPage": format!("{}/read/{}", public_base(), a.id),
+            "publisher": {
+                "@type": "Organization",
+                "name": profile::get().name,
+                "logo": { "@type": "ImageObject", "url": format!("{base}/og/site.png") }
+            },
+            "mainEntityOfPage": format!("{base}/read/{}", a.id),
         })
         .to_string();
         return Ok(shell_meta(
@@ -927,22 +935,69 @@ struct LoginForm {
     token: String,
 }
 
+fn sign_session_cookie(secret: &str, ttl_secs: i64) -> String {
+    let exp = Local::now().timestamp() + ttl_secs;
+    let mut rnd = [0u8; 12];
+    let nonce = if let Ok(mut f) = fs::File::open("/dev/urandom")
+        && std::io::Read::read_exact(&mut f, &mut rnd).is_ok()
+    {
+        ops::hex_lower(&rnd)
+    } else {
+        digest(&format!(
+            "{exp}:{}",
+            Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ))[..20]
+            .to_owned()
+    };
+    let payload = format!("{exp}.{nonce}");
+    let sig = ops::hex_lower(&ops::hmac_sha256(secret.as_bytes(), payload.as_bytes()));
+    format!("{payload}.{sig}")
+}
+
+fn verify_session_cookie(secret: &str, raw: &str) -> bool {
+    let mut parts = raw.split('.');
+    let (Some(exp_s), Some(nonce), Some(sig), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let Ok(exp) = exp_s.parse::<i64>() else {
+        return false;
+    };
+    if Local::now().timestamp() > exp || nonce.is_empty() {
+        return false;
+    }
+    let payload = format!("{exp_s}.{nonce}");
+    let expected = ops::hex_lower(&ops::hmac_sha256(secret.as_bytes(), payload.as_bytes()));
+    ct_eq(sig, &expected)
+}
+
 async fn login_submit(headers: axum::http::HeaderMap, Form(f): Form<LoginForm>) -> Response {
     let srv = config().map(|c| c.server).unwrap_or_default();
     let tok = srv.token.trim();
     if tok.is_empty() || !ct_eq(f.token.trim(), tok) {
         return (StatusCode::UNAUTHORIZED, "Неверный токен доступа").into_response();
     }
-    let secure = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.eq_ignore_ascii_case("https"));
+    let secure = srv.public_url.trim().starts_with("https://")
+        || headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("https"));
+    let sess = sign_session_cookie(tok, 7 * 86400);
     let cookie = format!(
-        "porf_token={tok}; Path=/; HttpOnly; SameSite=Lax{}",
+        "porf_sess={sess}; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax{}",
         if secure { "; Secure" } else { "" }
     );
-    let mut res = axum::response::Redirect::to("/").into_response();
+    let mut res = axum::response::Redirect::to("/desk").into_response();
     if let Ok(val) = cookie.parse() {
+        res.headers_mut().insert("set-cookie", val);
+    }
+    res
+}
+
+async fn logout_submit() -> Response {
+    let mut res = axum::response::Redirect::to("/").into_response();
+    if let Ok(val) = "porf_sess=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax".parse() {
         res.headers_mut().insert("set-cookie", val);
     }
     res
@@ -978,6 +1033,7 @@ fn is_public_read_path(path: &str) -> bool {
         || path.starts_with("/feed/")
         || path.starts_with("/assets/")
         || path.starts_with("/og/")
+        || path.starts_with("/subscribe/confirm/")
         || path.starts_with("/unsubscribe/")
 }
 
@@ -997,8 +1053,8 @@ fn has_admin_auth(headers: &axum::http::HeaderMap, srv: &ServerConfig) -> bool {
         .is_some_and(|c| {
             c.split(';').any(|kv| {
                 kv.trim()
-                    .strip_prefix("porf_token=")
-                    .is_some_and(|v| ct_eq(v, tok))
+                    .strip_prefix("porf_sess=")
+                    .is_some_and(|v| verify_session_cookie(tok, v))
             })
         });
     bearer_ok || cookie_ok
@@ -1066,6 +1122,7 @@ async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next)
         .map(str::to_owned);
     let is_login = path == "/login";
     let is_subscribe = path == "/subscribe" && method == "POST";
+    let is_unsub_post = path.starts_with("/unsubscribe/") && method == "POST";
     let is_public_get = srv.public && method == "GET" && is_public_read_path(&path);
     let is_admin = has_admin_auth(req.headers(), &srv);
 
@@ -1105,7 +1162,7 @@ async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next)
         if host != Some(srv.bind.as_str()) || (method == "POST" && !origin_matches_host(&req)) {
             return StatusCode::FORBIDDEN.into_response();
         }
-    } else if !is_login && !is_public_get && !(srv.public && is_subscribe) {
+    } else if !is_login && !is_public_get && !(srv.public && (is_subscribe || is_unsub_post)) {
         let tok = srv.token.trim();
         let bearer_ok = req
             .headers()
@@ -1192,6 +1249,26 @@ async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next)
     }
     res
 }
+async fn blocking_render<F>(f: F) -> Response
+where
+    F: FnOnce() -> Result<Html<String>> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(r) => render(r),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn blocking_fragment<F>(f: F) -> Response
+where
+    F: FnOnce() -> Result<String> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(r) => fragment(r),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 pub async fn serve(scheduled: bool) -> Result<()> {
     let addr = config()
         .map(|c| c.server.bind)
@@ -1199,18 +1276,18 @@ pub async fn serve(scheduled: bool) -> Result<()> {
     let app = Router::new()
         .route(
             "/desk",
-            get(move || async move { render(desk_page::page(scheduled)) }),
+            get(move || async move { blocking_render(move || desk_page::page(scheduled)).await }),
         )
         .route(
             "/desk/obs-panel",
-            get(|| async { fragment(journal_page::obs_panel()) }),
+            get(|| async { blocking_fragment(journal_page::obs_panel).await }),
         )
         .route("/desk/style-files", post(desk_page::save_style_files))
         .route(
             "/desk/edit/{id}",
-            get(
-                |Route(id): Route<String>| async move { render(desk_page::edit_article_page(&id)) },
-            )
+            get(|Route(id): Route<String>| async move {
+                blocking_render(move || desk_page::edit_article_page(&id)).await
+            })
             .post(desk_page::save_article_edit),
         )
         .route("/desk/unpublish/{id}", post(desk_page::unpublish_article))
@@ -1222,11 +1299,15 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/stream/events", get(sse_events))
         .route(
             "/runs/{id}",
-            get(|Route(id): Route<String>| async move { render(runs_page::page(&id)) }),
+            get(|Route(id): Route<String>| async move {
+                blocking_render(move || runs_page::page(&id)).await
+            }),
         )
         .route(
             "/runs/{id}/fragment",
-            get(|Route(id): Route<String>| async move { fragment(runs_page::body_fragment(&id)) }),
+            get(|Route(id): Route<String>| async move {
+                blocking_fragment(move || runs_page::body_fragment(&id)).await
+            }),
         )
         .route("/runs/{id}/cancel", post(runs_page::cancel))
         .route("/runs/{id}/retry", post(runs_page::retry))
@@ -1239,26 +1320,36 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/stream/save/{id}", post(stream_save))
         .route("/stream/delete/{id}", post(stream_delete))
         .route("/stream/check", get(stream_check))
-        .route("/notebook", get(|| async { render(notebook()) }))
+        .route(
+            "/notebook",
+            get(|| async { blocking_render(notebook).await }),
+        )
         .route(
             "/porfiry",
             get(|| async { axum::response::Redirect::permanent("/notebook") }),
         )
-        .route("/pulse", get(|| async { render(pulse_page::page()) }))
+        .route(
+            "/pulse",
+            get(|| async { blocking_render(pulse_page::page).await }),
+        )
         .route("/pulse/like/{id}", post(pulse_page::heart_update))
         .route("/pulse/refresh", post(pulse_page::refresh))
         .route("/signals/status", post(pulse_page::signal_status))
         .route(
             "/entity/{slug}",
-            get(|Route(slug): Route<String>| async move { render(pulse_page::entity_page(&slug)) }),
+            get(|Route(slug): Route<String>| async move {
+                blocking_render(move || pulse_page::entity_page(&slug)).await
+            }),
         )
         .route("/health", get(health))
+        .route("/metrics", get(prometheus_metrics))
         .route(
             "/api/pulse",
             get(|| async {
-                match pulse_page::api() {
-                    Ok(v) => axum::Json(v).into_response(),
-                    Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response(),
+                match tokio::task::spawn_blocking(pulse_page::api).await {
+                    Ok(Ok(v)) => axum::Json(v).into_response(),
+                    Ok(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response(),
+                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
                 }
             }),
         )
@@ -1267,7 +1358,11 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/og/site.png", get(og_site_png))
         .route("/og/{id}", get(og_article_png))
         .route("/subscribe", post(subscribe_email))
-        .route("/unsubscribe/{token}", get(unsubscribe_email))
+        .route("/subscribe/confirm/{token}", get(confirm_subscribe))
+        .route(
+            "/unsubscribe/{token}",
+            get(unsubscribe_confirm_page).post(unsubscribe_email_post),
+        )
         .route("/favicon.svg", get(favicon_svg))
         .route("/manifest.webmanifest", get(manifest_json))
         .route("/robots.txt", get(robots_txt))
@@ -1316,39 +1411,61 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         )
         .route(
             "/section",
-            get(|Query(s): Query<Search>| async move { render(listing("Рубрика", &s.q)) }),
+            get(|Query(s): Query<Search>| async move {
+                blocking_render(move || listing("Рубрика", &s.q)).await
+            }),
         )
         .route(
             "/essays",
-            get(|Query(filter): Query<Filter>| async move { render(essays_page(filter)) }),
+            get(|Query(filter): Query<Filter>| async move {
+                blocking_render(move || essays_page(filter)).await
+            }),
         )
         .route(
             "/essay/{id}",
-            get(|Route(id): Route<String>| async move { render(essay_page(&id)) }),
+            get(|Route(id): Route<String>| async move {
+                blocking_render(move || essay_page(&id)).await
+            }),
         )
         .route("/translate/{id}", post(translate_post))
         .route("/refresh-essays", post(refresh_posts))
-        .route("/archive", get(|| async { render(listing("Архив", "")) }))
-        .route("/saved", get(|| async { render(listing("Моя полка", "")) }))
+        .route(
+            "/archive",
+            get(|| async { blocking_render(|| listing("Архив", "")).await }),
+        )
+        .route(
+            "/saved",
+            get(|| async { blocking_render(|| listing("Моя полка", "")).await }),
+        )
         .route(
             "/search",
-            get(|Query(s): Query<Search>| async move { render(listing("Поиск", &s.q)) }),
+            get(|Query(s): Query<Search>| async move {
+                blocking_render(move || listing("Поиск", &s.q)).await
+            }),
         )
         .route("/action/{id}", post(update))
-        .route("/journal", get(|| async { render(journal_page::page()) }))
+        .route(
+            "/journal",
+            get(|| async { blocking_render(journal_page::page).await }),
+        )
         .route(
             "/journal/panels",
-            get(|| async { fragment(journal_page::panels()) }),
+            get(|| async { blocking_fragment(journal_page::panels).await }),
         )
         .route(
             "/journal/rows",
-            get(|Query(f): Query<journal::Filter>| async move { fragment(journal_page::rows(&f)) }),
+            get(|Query(f): Query<journal::Filter>| async move {
+                blocking_fragment(move || journal_page::rows(&f)).await
+            }),
         )
         .route(
             "/journal/{id}",
-            get(|Route(id): Route<i64>| async move { fragment(journal_page::detail(id)) }),
+            get(|Route(id): Route<i64>| async move {
+                blocking_fragment(move || journal_page::detail(id)).await
+            }),
         )
         .route("/login", post(login_submit))
+        .route("/logout", post(logout_submit))
         .route("/control/run/{job}", post(run_job))
         .route("/channels", post(channel_action))
         .route("/desk/config", post(desk_page::save_config))
@@ -1368,10 +1485,13 @@ pub async fn serve(scheduled: bool) -> Result<()> {
     axum::serve(socket, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    factory::runtime::cancel_all_active();
+    flush_pageviews();
     if let Ok(d) = db() {
         let _ = factory::runtime::mark_interrupted(&d);
     }
     info!("web", "Сервер остановлен");
+    journal::flush();
     Ok(())
 }
 
@@ -1877,8 +1997,25 @@ struct SubscribeForm {
 }
 
 async fn subscribe_email(Form(f): Form<SubscribeForm>) -> Response {
-    match delivery::subscribe(&f.email) {
-        Ok(addr) => {
+    let cfg = config().ok();
+    let needs_confirm = cfg
+        .as_ref()
+        .and_then(|c| c.email.as_ref())
+        .is_some_and(|e| e.is_ready() && e.needs_confirm());
+    match delivery::subscribe(&f.email, needs_confirm) {
+        Ok((addr, confirm_token, true)) => {
+            if let Some(c) = cfg
+                && let Err(e) = delivery::send_confirm_email(&c, &addr, &confirm_token).await
+            {
+                warn!(
+                    "email",
+                    "Не удалось отправить подтверждение на {addr}: {e:#}"
+                );
+            }
+            info!("email", "Запрос подписки (ожидает подтверждения): {addr}");
+            format!("Отправлено письмо для подтверждения подписки на {addr}").into_response()
+        }
+        Ok((addr, _, false)) => {
             info!("email", "Новая подписка: {addr}");
             format!("Подписка оформлена для {addr}").into_response()
         }
@@ -1886,7 +2023,33 @@ async fn subscribe_email(Form(f): Form<SubscribeForm>) -> Response {
     }
 }
 
-async fn unsubscribe_email(Route(token): Route<String>) -> Response {
+async fn confirm_subscribe(Route(token): Route<String>) -> Response {
+    let msg = match delivery::confirm_subscription(&token) {
+        Ok(true) => "Подписка подтверждена! Вы будете получать новые выпуски.",
+        Ok(false) => "Ссылка подтверждения уже использована или недействительна.",
+        Err(_) => "Не удалось подтвердить подписку.",
+    };
+    shell(
+        "Подтверждение подписки",
+        format!(
+            r#"<div class="cabinet"><section class="cab-card"><h3>Рассылка {NAME}</h3><p style="margin:10px 0">{msg}</p><a class="btn-link" href="/">← На главную</a></section></div>"#
+        ),
+    )
+    .into_response()
+}
+
+async fn unsubscribe_confirm_page(Route(token): Route<String>) -> Response {
+    shell(
+        "Отписка",
+        format!(
+            r#"<div class="cabinet"><section class="cab-card"><h3>Отписка от рассылки {NAME}</h3><p style="margin:10px 0">Нажмите кнопку ниже, чтобы подтвердить отписку от почтовых выпусков.</p><form method="post" action="/unsubscribe/{}"><button class="btn-primary">Подтвердить отписку</button></form></section></div>"#,
+            esc(&token)
+        ),
+    )
+    .into_response()
+}
+
+async fn unsubscribe_email_post(Route(token): Route<String>) -> Response {
     let msg = match delivery::unsubscribe(&token) {
         Ok(true) => "Вы успешно отписались от почтовых выпусков.",
         Ok(false) => "Подписка уже отменена или ссылка недействительна.",
@@ -1899,6 +2062,98 @@ async fn unsubscribe_email(Route(token): Route<String>) -> Response {
         ),
     )
     .into_response()
+}
+
+async fn prometheus_metrics() -> Response {
+    let Ok(text) = tokio::task::spawn_blocking(|| -> Result<String> {
+        flush_pageviews();
+        let d = db()?;
+        let issues: i64 = d
+            .query_row("SELECT count(*) FROM issues", [], |r| r.get(0))
+            .unwrap_or(0);
+        let articles: i64 = d
+            .query_row("SELECT count(*) FROM articles", [], |r| r.get(0))
+            .unwrap_or(0);
+        let subs: i64 = d
+            .query_row(
+                "SELECT count(*) FROM subscribers WHERE status='active'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let today = Local::now().date_naive().to_string();
+        let calls: i64 = d
+            .query_row("SELECT used FROM calls WHERE day=?", [&today], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0);
+        let since7 = (Local::now().date_naive() - chrono::Days::new(7)).to_string();
+        let views7: i64 = d
+            .query_row(
+                "SELECT coalesce(sum(views),0) FROM page_stats WHERE day>=?",
+                [&since7],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let now_s = Local::now().timestamp();
+        let ev = factory::runtime::eval_stats(&d, now_s - 30 * 86400).unwrap_or_default();
+        let day_ms = Local::now().timestamp_millis() - 86_400_000;
+        let cost24: f64 = journal::models(day_ms)
+            .unwrap_or_default()
+            .iter()
+            .map(|m| m.cost_usd)
+            .sum();
+        let (p_ok, p_tot) = pulse::scan()
+            .ok()
+            .flatten()
+            .map(|s| (s.1, s.2))
+            .unwrap_or((0, 0));
+        Ok(format!(
+            "# HELP porf_issues_total Total published issues\n\
+             # TYPE porf_issues_total gauge\n\
+             porf_issues_total {issues}\n\
+             # HELP porf_articles_total Total published articles\n\
+             # TYPE porf_articles_total gauge\n\
+             porf_articles_total {articles}\n\
+             # HELP porf_subscribers_active Active email subscribers\n\
+             # TYPE porf_subscribers_active gauge\n\
+             porf_subscribers_active {subs}\n\
+             # HELP porf_llm_calls_today Cloud LLM calls used today\n\
+             # TYPE porf_llm_calls_today gauge\n\
+             porf_llm_calls_today {calls}\n\
+             # HELP porf_llm_cost_24h_usd Estimated LLM spend over last 24h in USD\n\
+             # TYPE porf_llm_cost_24h_usd gauge\n\
+             porf_llm_cost_24h_usd {cost24:.6}\n\
+             # HELP porf_pageviews_7d Privacy-first article views in last 7 days\n\
+             # TYPE porf_pageviews_7d gauge\n\
+             porf_pageviews_7d {views7}\n\
+             # HELP porf_pulse_sources_ok Healthy Pulse sources in last scan\n\
+             # TYPE porf_pulse_sources_ok gauge\n\
+             porf_pulse_sources_ok {p_ok}\n\
+             porf_pulse_sources_total {p_tot}\n\
+             # HELP porf_factory_runs_30d Dark Factory runs in last 30 days by status\n\
+             # TYPE porf_factory_runs_30d gauge\n\
+             porf_factory_runs_30d{{status=\"done\"}} {}\n\
+             porf_factory_runs_30d{{status=\"rejected\"}} {}\n\
+             porf_factory_runs_30d{{status=\"error\"}} {}\n\
+             porf_factory_runs_30d{{status=\"waiting_human\"}} {}\n",
+            ev.done_runs, ev.rejected_runs, ev.error_runs, ev.waiting_runs
+        ))
+    })
+    .await
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    match text {
+        Ok(body) => (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            )],
+            body,
+        )
+            .into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response(),
+    }
 }
 
 async fn favicon_svg() -> Response {
@@ -2030,13 +2285,15 @@ fn rfc2822_date(iso: &str) -> String {
 fn render_rss(filter_section: Option<&str>) -> Result<String> {
     let issues = archive()?;
     let base = public_base();
+    let name_esc = esc(&NAME.to_string());
     let title = match filter_section {
-        Some(sec) => format!("{NAME} · {}", esc(sec)),
-        None => format!("{NAME} · {PERSONA}"),
+        Some(sec) => format!("{name_esc} · {}", esc(sec)),
+        None => format!("{name_esc} · {}", esc(&PERSONA.to_string())),
     };
     let mut xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>{title}</title><link>{}/</link><description>{TAGLINE}</description><language>{LANG}</language>"#,
-        esc(&base)
+        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>{title}</title><link>{}/</link><description>{}</description><language>{LANG}</language>"#,
+        esc(&base),
+        esc(&profile::get().tagline.join(" "))
     );
     let mut count = 0usize;
     for (n, i) in issues {
@@ -2150,7 +2407,8 @@ async fn opml_export() -> Response {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let mut xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><head><title>{NAME} Feeds</title></head><body>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><head><title>{} Feeds</title></head><body>"#,
+        esc(&NAME.to_string())
     );
     let mut seen = HashSet::new();
     if let Ok(lines) = pulse::lineup(&c) {

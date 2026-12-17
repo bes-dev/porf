@@ -12,9 +12,9 @@
 
 Поиск (`/search`) использует FTS5 BM25-ранжирование со сниппетами и охватывает статьи, рубрики, колонки, эссеистов, переводы и ленту Пульса. На странице [Полка](/saved) доступен экспорт заметок и цитат в Markdown (`/saved/notes.md`). Для подписчиков и соцсетей работают:
 - полнотекстовый RSS (`/feed.xml` и `/feed/{section}.xml`), JSON Feed 1.1 (`/feed.json`), OPML (`/opml.xml` + импорт);
-- SEO-разметка (`OpenGraph`, `JSON-LD NewsArticle`, `/sitemap.xml`, `/robots.txt`, `/manifest.webmanifest`);
-- встроенный pure-Rust генератор **1200×630 PNG-карточек** для Telegram/X/LinkedIn (`/og/{id}.png` и `/og/site.png`) с `ETag` и кэшированием;
-- подписки и автоматическая email-рассылка выпусков (`[email]` — Resend / Postmark / Webhook, `/subscribe`, `/unsubscribe/{token}`).
+- SEO-разметка (`OpenGraph`, `JSON-LD NewsArticle` с `image`/`dateModified`/`publisher.logo`, `/sitemap.xml`, `/robots.txt`, `/manifest.webmanifest`);
+- встроенный pure-Rust генератор **1200×630 PNG-карточек** для Telegram/X/LinkedIn (`/og/{id}.png` и `/og/site.png`) с LRU-кэшем, `ETag` и кэшированием;
+- подписки с Double Opt-In, безопасной `POST`-отпиской (RFC 8058 `List-Unsubscribe-Post`) и идемпотентным журналом доставки (`[email]` — Resend / Postmark / Webhook, `/subscribe`, `/subscribe/confirm/{token}`, `/unsubscribe/{token}`).
 
 ## Редакционная линия
 
@@ -59,7 +59,7 @@ cargo build --release --locked
 | --- | --- |
 | `porf [--dir PATH] init [PRESET]` | Создать стартовое издание (`general`, `ai`, `finance`, `biotech`, `geopolitics`) |
 | `porf check` | Проверить настроенную модель коротким JSON-запросом |
-| `porf eval [--json]` | Прогнать встроенный eval-контур (графы, golden-линтер, Source Vault, OG PNG, аудит архива и телеметрия) |
+| `porf eval [--json] [--live "Тема"]` | Прогнать eval-контур (графы, golden-линтер, Source Vault, OG PNG, аудит архива, опциональный live LLM-бенчмарк без публикации) |
 | `porf scout` | Загрузить RSS/Atom (с ETag/304), страницы и аннотации OpenAlex |
 | `porf search "query"` | Пополнить библиотеку научными работами по запросу |
 | `porf issue` | Собрать номер за сегодня или продолжить прерванную сборку |
@@ -94,8 +94,13 @@ cargo build --release --locked
 ## Доступ, безопасность и эксплуатация
 
 - По умолчанию сервер слушает `127.0.0.1:47853` с жёсткой проверкой `Host` и `Origin`.
-- Для публикации в интернете задайте `server.bind`, `server.token`, `server.public_url` и `server.public = true` (публичное чтение `GET` с `ETag`/`304 Not Modified`, per-IP rate-limiting и security-заголовками `CSP`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`; `/desk`, `/journal`, `/runs/*`, `/health`, `/stream/*` и админские `POST` строго под токеном + CSRF-защитой).
-- Все внешние HTTP-загрузки проходят SSRF-валидацию (запрещены private/loopback/link-local IP и редиректы во внутреннюю сеть).
+- Для публикации в интернете задайте `server.bind`, `server.token`, `server.public_url` и `server.public = true`:
+  - **Строгая изоляция публичного и приватного режимов:** анонимные читатели видят только опубликованные материалы (личные заметки, полка `/saved`, сторонние эссе `/essays` и админские действия полностью скрыты и никогда не попадают в публичный кэш).
+  - **Сессии и защита от RCE:** веб-вход выдаёт подписанную HMAC-SHA256 cookie `porf_sess` с ограниченным сроком действия (7 дней) и `/logout`; при `public = true` автоматически включается `server.lock_exec_config`, блокирующий изменение OS-команд в `magazine.toml` через веб-интерфейс; резервные копии `magazine.toml` в `var/backups/` очищаются от токенов.
+  - **HTTP-защита и наблюдаемость:** per-IP rate-limiting (по `X-Real-IP` / правому hop `X-Forwarded-For`), security-заголовки (`CSP`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`), `ETag`/`304 Not Modified`, неавторизованный liveness-эндпоинт `/healthz` и Prometheus/OpenMetrics `/metrics`.
+  - **Высокая отзывчивость SQLite + Tokio:** нормализованная таблица `articles` для O(1)-поиска статей, буферизация просмотров в памяти, фоновый неблокирующий поток записи журнала (`porf-journal`), вынос тяжёлых чтений в `spawn_blocking` и корректное завершение активных прогонов по `SIGTERM`.
+- Все внешние HTTP-загрузки проходят SSRF-валидацию с IP-пиннингом (защита от DNS rebinding, запрещены private/loopback/link-local/CGNAT/NAT64 диапазоны), а ACP-сессии фильтруют запросы разрешений и имеют таймауты на рукопожатие.
+- Бюджет моделей контролируется как по реальному числу HTTP-запросов (`daily_calls`), так и по жёсткому денежному потолку (`daily_budget_usd`).
 - Резервные копии проверяются `PRAGMA quick_check` и при настройке `[backup_s3]` автоматически выгружаются в AWS S3 / Cloudflare R2 / MinIO по AWS SigV4.
 
 ## Разработка и гигиена сборок

@@ -261,8 +261,57 @@ pub fn run_suite() -> Result<EvalReport> {
     })
 }
 
-pub fn cli(json_mode: bool) -> Result<()> {
-    let rep = run_suite()?;
+pub async fn cli(json_mode: bool, live_topic: Option<&str>) -> Result<()> {
+    let mut rep = run_suite()?;
+    if let Some(topic) = live_topic {
+        let started = std::time::Instant::now();
+        let cfg = crate::config()?;
+        let run_id = format!("eval-{}", Local::now().format("%Y%m%d-%H%M%S"));
+        let res = newsroom::article_for_issue(
+            &cfg,
+            newsroom::Assignment {
+                run_id: run_id.clone(),
+                topic,
+                thread: "eval",
+                section: &crate::profile::get().special_section,
+                brief: "Бенчмарк качества редакции без публикации",
+                words: 900,
+                date: &Local::now().date_naive().to_string(),
+                docs: &[],
+                min_sources: 2,
+            },
+        )
+        .await;
+        let secs = started.elapsed().as_secs_f64();
+        let item = match res {
+            Ok(Some(art)) => CheckItem {
+                name: format!("Live LLM Eval: «{topic}»"),
+                passed: true,
+                detail: format!(
+                    "OK за {secs:.1} с · {} блоков · {} цитат · {} источников ({run_id})",
+                    art.story.blocks.len(),
+                    art.evidence.len(),
+                    art.sources.len()
+                ),
+            },
+            Ok(None) => CheckItem {
+                name: format!("Live LLM Eval: «{topic}»"),
+                passed: false,
+                detail: format!("Отклонено ОТК/Kill Switch за {secs:.1} с ({run_id})"),
+            },
+            Err(e) => CheckItem {
+                name: format!("Live LLM Eval: «{topic}»"),
+                passed: false,
+                detail: format!("Ошибка за {secs:.1} с: {e:#}"),
+            },
+        };
+        if item.passed {
+            rep.passed += 1;
+        }
+        rep.total += 1;
+        rep.all_passed = rep.passed == rep.total;
+        rep.checks.push(item);
+    }
     if json_mode {
         println!("{}", serde_json::to_string_pretty(&rep)?);
     } else {

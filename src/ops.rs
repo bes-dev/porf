@@ -39,7 +39,7 @@ impl S3BackupConfig {
     }
 }
 
-fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut k = [0u8; 64];
     if key.len() > 64 {
         k[..32].copy_from_slice(&Sha256::digest(key));
@@ -62,7 +62,7 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     outer.finalize().into()
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{b:02x}"));
@@ -221,7 +221,7 @@ pub async fn alert(c: &Config, key: &str, title: &str, detail: &str) {
     notify_channels(c, &format!("⚠ {title}"), detail, "", "high").await;
 }
 
-pub fn check_quota(limit: usize) -> Result<()> {
+pub fn check_quota(limit: usize, daily_budget_usd: f64) -> Result<()> {
     let d = db()?;
     let today = Local::now().date_naive().to_string();
     let used: usize = d
@@ -232,14 +232,27 @@ pub fn check_quota(limit: usize) -> Result<()> {
         limit > 0 && used < limit,
         "Исчерпан дневной лимит {NAME} ({limit} запросов)"
     );
+    if daily_budget_usd > 0.0 {
+        let day_ms = Local::now().timestamp_millis() - 86_400_000;
+        let spent: f64 = journal::models(day_ms)
+            .unwrap_or_default()
+            .iter()
+            .map(|m| m.cost_usd)
+            .sum();
+        ensure!(
+            spent < daily_budget_usd,
+            "Исчерпан дневной бюджет моделей (${spent:.4} / ${daily_budget_usd:.2})"
+        );
+    }
     Ok(())
 }
-pub fn commit_call(limit: usize) -> Result<()> {
+pub fn commit_calls(limit: usize, count: u64) -> Result<()> {
+    let n = count.max(1) as usize;
     let d = db()?;
     let today = Local::now().date_naive().to_string();
     let _ = d.execute(
-        "INSERT INTO calls(day,used) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET used=used+1 WHERE used<?",
-        params![today, limit],
+        "INSERT INTO calls(day,used) VALUES(?1,?2) ON CONFLICT(day) DO UPDATE SET used=min(?3, used+?2)",
+        params![today, n, limit.max(n)],
     )?;
     Ok(())
 }
@@ -278,6 +291,31 @@ pub fn export(i: &Issue) -> Result<()> {
     atomic::write_json(Path::new(&format!("var/{}.json", i.date)), i)?;
     reader::export(i)
 }
+/// Удаляет секрет `token` из резервной копии `magazine.toml`, чтобы токены не лежали в открытом виде в `var/backups/`.
+pub fn redact_config_secrets(raw: &str) -> String {
+    raw.lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("token")
+                && rest.trim_start().starts_with('=')
+                && !trimmed.contains("<redacted>")
+            {
+                let indent_len = line.len() - trimmed.len();
+                return format!("{}token = \"<redacted>\"", &line[..indent_len]);
+            }
+            if let Some(rest) = trimmed.strip_prefix("bot_token")
+                && rest.trim_start().starts_with('=')
+                && !trimmed.contains("<redacted>")
+            {
+                let indent_len = line.len() - trimmed.len();
+                return format!("{}bot_token = \"<redacted>\"", &line[..indent_len]);
+            }
+            line.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn backup(c: &Config) -> Result<()> {
     let _lock = lock("backup")?;
     fs::create_dir_all("var/backups")?;
@@ -293,8 +331,18 @@ pub fn backup(c: &Config) -> Result<()> {
     let check: String = copy.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
     ensure!(check == "ok", "Повреждён снимок SQLite");
     drop(copy);
-    if Path::new("magazine.toml").exists() {
-        fs::copy("magazine.toml", Path::new(&dir).join("magazine.toml"))?;
+    if Path::new("magazine.toml").exists()
+        && let Ok(raw) = fs::read_to_string("magazine.toml")
+    {
+        let sanitized = redact_config_secrets(&raw);
+        let _ = atomic::write(
+            &Path::new(&dir).join("magazine.toml"),
+            sanitized.as_bytes(),
+            atomic::Options {
+                mode: Some(0o600),
+                ..Default::default()
+            },
+        );
     }
     fs::rename(tmp, format!("{dir}/porf.sqlite"))?;
     if c.backup_days > 0 {
@@ -450,7 +498,10 @@ async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
             "Колонка" => voice::column().await,
             "Обзор недели" => weekly(c).await,
             "Копия" => {
-                backup(c)?;
+                let c_clone = c.clone();
+                tokio::task::spawn_blocking(move || backup(&c_clone))
+                    .await
+                    .context("Сбой задачи бэкапа")??;
                 upload_latest_backup_s3(c).await
             }
             "Разведка" => scout::run().await,

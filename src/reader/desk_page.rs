@@ -367,21 +367,75 @@ pub(super) struct ConfigForm {
     toml: String,
 }
 
-/// Сохраняет magazine.toml после проверки; прежняя версия остаётся в var/backups.
+fn exec_surface(c: &Config) -> Vec<(String, String, Vec<String>)> {
+    let mut out = Vec::new();
+    for (name, spec) in [
+        ("default", &c.roles.default),
+        ("scout", &c.roles.scout),
+        ("reporter", &c.roles.reporter),
+        ("writer", &c.roles.writer),
+        ("factchecker", &c.roles.factchecker),
+        ("editor", &c.roles.editor),
+        ("fast", &c.roles.fast),
+    ] {
+        if let Some(s) = spec {
+            out.push((name.to_owned(), s.command.clone(), s.args.clone()));
+            if let Some(ref fb) = s.fallback {
+                out.push((
+                    format!("{name}.fallback"),
+                    fb.command.clone(),
+                    fb.args.clone(),
+                ));
+            }
+        }
+    }
+    if let Some(ref p) = c.pulse {
+        for w in &p.watchers {
+            if w.kind == "command" {
+                out.push((format!("watcher:{}", w.name), w.url.clone(), vec![]));
+            }
+        }
+    }
+    out
+}
+
+/// Сохраняет magazine.toml после проверки; прежняя версия остаётся в var/backups (с редакцией секретов).
 pub(super) async fn save_config(Form(f): Form<ConfigForm>) -> Response {
-    let saved = crate::parse(&f.toml).and_then(|_| {
+    let saved = crate::parse(&f.toml).and_then(|new_cfg| {
+        if let Ok(cur_cfg) = crate::config()
+            && cur_cfg.server.is_exec_config_locked()
+        {
+            ensure!(
+                exec_surface(&cur_cfg) == exec_surface(&new_cfg),
+                "Изменение OS-команд (roles.*.command / args / command-watchers) заблокировано в публичном режиме (server.lock_exec_config)"
+            );
+            ensure!(
+                new_cfg.server.lock_exec_config == cur_cfg.server.lock_exec_config,
+                "Снятие server.lock_exec_config возможно только напрямую на диске"
+            );
+        }
         fs::create_dir_all("var/backups")?;
-        fs::copy(
-            "magazine.toml",
-            format!(
-                "var/backups/magazine-{}.toml",
-                Local::now().format("%F-%H%M%S")
-            ),
-        )?;
+        if let Ok(raw) = fs::read_to_string("magazine.toml") {
+            let sanitized = ops::redact_config_secrets(&raw);
+            let _ = atomic::write(
+                std::path::Path::new(&format!(
+                    "var/backups/magazine-{}.toml",
+                    Local::now().format("%F-%H%M%S")
+                )),
+                sanitized.as_bytes(),
+                atomic::Options {
+                mode: Some(0o600),
+                ..Default::default()
+            },
+            );
+        }
         Ok(atomic::write(
             std::path::Path::new("magazine.toml"),
             f.toml.as_bytes(),
-            Default::default(),
+            atomic::Options {
+                mode: Some(0o600),
+                ..Default::default()
+            },
         )?)
     });
     match saved {
@@ -557,6 +611,7 @@ pub(super) async fn unpublish_article(Route(id): Route<String>) -> Response {
     let res: Result<()> = (|| {
         let tx = d.transaction()?;
         tx.execute("DELETE FROM search WHERE id=?", [&id])?;
+        tx.execute("DELETE FROM articles WHERE id=?", [&id])?;
         if issue.articles.is_empty() {
             tx.execute("DELETE FROM issues WHERE num=?", [num])?;
         } else {

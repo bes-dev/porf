@@ -21,6 +21,8 @@ fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
                 || v4.is_unspecified()
                 || v4.is_multicast()
                 || (o[0] == 100 && (o[1] & 0xc0) == 64) // CGNAT 100.64.0.0/10
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF Protocol Assignments 192.0.0.0/24
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // Benchmarking 198.18.0.0/15
                 || o[0] == 0
         }
         std::net::IpAddr::V6(v6) => {
@@ -33,6 +35,7 @@ fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
                 || v6.is_multicast()
                 || (seg[0] & 0xfe00) == 0xfc00 // Unique local fc00::/7
                 || (seg[0] & 0xffc0) == 0xfe80 // Link-local fe80::/10
+                || (seg[0] == 0x0064 && seg[1] == 0xff9b) // NAT64 64:ff9b::/96
         }
     }
 }
@@ -72,7 +75,7 @@ pub(crate) fn canonical(s: &str) -> Result<String> {
     }
     Ok(u.into())
 }
-async fn verify_public_dns(url: &Url) -> Result<()> {
+async fn verify_public_dns(url: &Url) -> Result<(String, std::net::SocketAddr)> {
     let host = url.host_str().context("Не указан хост")?;
     ensure!(
         !is_forbidden_host(host),
@@ -82,17 +85,19 @@ async fn verify_public_dns(url: &Url) -> Result<()> {
     let addrs = tokio::net::lookup_host((host, port))
         .await
         .with_context(|| format!("Не удалось разрешить DNS для {host}"))?;
-    let mut any = false;
+    let mut first: Option<std::net::SocketAddr> = None;
     for addr in addrs {
-        any = true;
         ensure!(
             !is_forbidden_ip(addr.ip()),
             "Адрес {host} ведёт во внутреннюю сеть ({})",
             addr.ip()
         );
+        if first.is_none() {
+            first = Some(addr);
+        }
     }
-    ensure!(any, "DNS не вернул адресов для {host}");
-    Ok(())
+    let pinned = first.with_context(|| format!("DNS не вернул адресов для {host}"))?;
+    Ok((host.to_owned(), pinned))
 }
 pub(crate) async fn load(client: &Client, url: &str) -> Result<Vec<u8>> {
     let started = std::time::Instant::now();
@@ -133,7 +138,7 @@ pub(crate) async fn load_conditional(client: &Client, url: &str) -> Result<Optio
 }
 
 async fn download(
-    client: &Client,
+    _client: &Client,
     url: &str,
     cond: Option<&(String, String)>,
     save_cache: bool,
@@ -142,8 +147,16 @@ async fn download(
     let mut response = None;
     for hop in 0..=5 {
         let parsed = Url::parse(&current)?;
-        verify_public_dns(&parsed).await?;
-        let mut req = client.get(current.as_str());
+        let (host, pinned) = verify_public_dns(&parsed).await?;
+        let pinned_client = Client::builder()
+            .user_agent("PORF/0.2 (+https://github.com/bes-dev/porf)")
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
+            .resolve(&host, pinned)
+            .build()?;
+        let mut req = pinned_client.get(current.as_str());
         if hop == 0
             && let Some((etag, last_mod)) = cond
         {
@@ -693,6 +706,18 @@ pub async fn issue_for(date: &str) -> Result<()> {
     }
     edition::run(c, &date).await
 }
+pub async fn issue_resume(run_id: &str) -> Result<()> {
+    let date = run_id
+        .strip_prefix("issue-")
+        .filter(|s| s.len() == 10)
+        .map(str::to_owned)
+        .unwrap_or_else(|| Local::now().date_naive().to_string());
+    let lock = fs::File::create("var/desk.lock")?;
+    lock.try_lock().context("Уже идёт сборка")?;
+    let mut c = config()?;
+    topics::prepare(&mut c)?;
+    edition::run(c, &date).await
+}
 
 #[derive(Deserialize)]
 struct Work {
@@ -811,13 +836,11 @@ async fn from_likes(
         return Ok(None);
     };
     for id in &p.liked {
-        if !a
-            .story
-            .blocks
-            .iter()
-            .flat_map(|b| &b.refs)
-            .any(|n| a.evidence[*n - 1].source == *id)
-        {
+        if !a.story.blocks.iter().flat_map(|b| &b.refs).any(|n| {
+            n.checked_sub(1)
+                .and_then(|i| a.evidence.get(i))
+                .is_some_and(|e| e.source == *id)
+        }) {
             return Ok(None);
         }
     }

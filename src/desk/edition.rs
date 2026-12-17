@@ -98,7 +98,10 @@ impl Edition {
             info!("desk", "{} · {}", index + 1, b.angle);
             let mut docs = Vec::new();
             for id in &b.ids {
-                let mut s = available[id].clone();
+                let mut s = available
+                    .get(id)
+                    .with_context(|| format!("Источник '{id}' отсутствует в подборке"))?
+                    .clone();
                 if !s.url.starts_with("https://doi.org/") && s.text.chars().count() < 4001 {
                     match page(&cl, s.clone()).await {
                         Ok(full) => s = full,

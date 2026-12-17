@@ -265,6 +265,15 @@ pub fn cancel_run(run_id: &str) {
     sig.cancel();
 }
 
+/// Signals immediate cancellation to all currently active runs (used on graceful shutdown).
+pub fn cancel_all_active() {
+    if let Ok(map) = cancel_signals().lock() {
+        for sig in map.values() {
+            sig.cancel();
+        }
+    }
+}
+
 pub fn is_cancelled(run_id: &str) -> bool {
     cancel_signals()
         .lock()
