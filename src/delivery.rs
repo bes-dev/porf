@@ -187,6 +187,24 @@ fn render_article_xhtml(a: &Article) -> String {
             }
         }
     }
+    if !a.evidence.is_empty() {
+        body.push_str("<h2>Свидетельства и цитаты</h2><ol>");
+        for e in &a.evidence {
+            let src_link = a
+                .sources
+                .iter()
+                .find(|s| s.id == e.source)
+                .map(|s| format!(" — <a href=\"{}\">{}</a>", esc(&s.url), esc(&s.title)))
+                .unwrap_or_default();
+            let _ = write!(
+                body,
+                "<li><strong>{}</strong><br/><em>«{}»</em>{src_link}</li>",
+                esc(&e.claim),
+                esc(&e.quote)
+            );
+        }
+        body.push_str("</ol>");
+    }
     if !a.sources.is_empty() {
         body.push_str("<h2>Источники</h2><ul>");
         for s in &a.sources {

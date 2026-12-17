@@ -100,11 +100,79 @@ fn art(index: usize, id: &str) -> String {
     svg.push_str("</g></svg>");
     svg
 }
+fn css_ver() -> &'static str {
+    static VER: OnceLock<String> = OnceLock::new();
+    VER.get_or_init(|| digest(CSS)[..10].to_owned())
+}
+fn js_ver() -> &'static str {
+    static VER: OnceLock<String> = OnceLock::new();
+    VER.get_or_init(|| digest(JS)[..10].to_owned())
+}
+fn public_base() -> String {
+    if let Ok(c) = config() {
+        let u = c.server.public_url.trim().trim_end_matches('/');
+        if !u.is_empty() {
+            return u.to_owned();
+        }
+        return format!("http://{}", c.server.bind);
+    }
+    format!("http://{}", default_bind())
+}
+
+struct PageMeta<'a> {
+    title: &'a str,
+    description: &'a str,
+    url_path: &'a str,
+    og_type: &'a str,
+    json_ld: Option<String>,
+}
+
 fn shell(title: &str, body: String) -> Html<String> {
+    shell_meta(
+        PageMeta {
+            title,
+            description: "",
+            url_path: "",
+            og_type: "website",
+            json_ld: None,
+        },
+        body,
+    )
+}
+
+fn shell_meta(meta: PageMeta<'_>, body: String) -> Html<String> {
+    let base = public_base();
+    let desc = if meta.description.trim().is_empty() {
+        profile::get().tagline.join(" ")
+    } else {
+        meta.description.trim().to_owned()
+    };
+    let canonical_tag = if meta.url_path.is_empty() {
+        String::new()
+    } else {
+        let full = format!("{base}{}", meta.url_path);
+        format!(
+            r#"<link rel="canonical" href="{0}"><meta property="og:url" content="{0}">"#,
+            esc(&full)
+        )
+    };
+    let ld_tag = meta
+        .json_ld
+        .map(|j| {
+            format!(
+                r#"<script type="application/ld+json">{}</script>"#,
+                j.replace("</", "<\\/")
+            )
+        })
+        .unwrap_or_default();
+    let cv = css_ver();
+    let jv = js_ver();
     Html(i18n::page(format!(
-        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="alternate" type="application/rss+xml" href="/feed.xml"><title>{} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><style>{CSS}</style><body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav"><a href="/pulse">Пульс</a><a href="/notebook">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={};{JS}</script></body></html>"#,
-        esc(title),
-        i18n::script()
+        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta name="twitter:card" content="summary">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav"><a href="/pulse">Пульс</a><a href="/notebook">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/opml.xml">OPML</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
+        title_esc = esc(meta.title),
+        desc_esc = esc(&desc),
+        og_type = esc(meta.og_type),
+        i18n_js = i18n::script(),
     )))
 }
 #[derive(Default)]
@@ -284,7 +352,11 @@ fn listing(mode: &str, q: &str) -> Result<Html<String>> {
         }
         s.push_str(&sections(names));
     }
+    if mode == "Моя полка" {
+        s.push_str(r#"<div class="line"><a class="back" href="/saved/notes.md">Экспорт заметок (Markdown) ↓</a></div>"#);
+    }
     let mut found = false;
+    let mut fts_ranked: Vec<(String, String)> = Vec::new();
     let mut hits = HashSet::new();
     if mode == "Поиск" {
         write!(s, "<p>{}</p>", esc(q))?;
@@ -295,9 +367,15 @@ fn listing(mode: &str, q: &str) -> Result<Html<String>> {
             .collect::<Vec<_>>()
             .join(" ");
         if !terms.is_empty() {
-            let mut stmt = d.prepare("SELECT id FROM search WHERE search MATCH ?")?;
-            for id in stmt.query_map([terms], |r| r.get::<_, String>(0))? {
-                hits.insert(id?);
+            let mut stmt = d.prepare(
+                "SELECT id, snippet(search, 1, '[[H]]', '[[/H]]', '…', 22) FROM search WHERE search MATCH ? ORDER BY bm25(search) LIMIT 40",
+            )?;
+            for row in stmt.query_map([terms], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (id, snip) = row?;
+                hits.insert(id.clone());
+                fts_ranked.push((id, snip));
             }
         }
     }
@@ -305,7 +383,34 @@ fn listing(mode: &str, q: &str) -> Result<Html<String>> {
         .split_whitespace()
         .map(str::to_lowercase)
         .collect::<Vec<_>>();
-    for (n, i) in archive()? {
+    let issues = archive()?;
+    if mode == "Поиск" && !fts_ranked.is_empty() {
+        let mut by_id = std::collections::HashMap::new();
+        for (_, i) in &issues {
+            for (j, a) in i.articles.iter().enumerate() {
+                by_id.insert(a.id.as_str(), (j, a, i.date.as_str()));
+            }
+        }
+        for (id, raw_snip) in &fts_ranked {
+            if let Some(&(j, a, date)) = by_id.get(id.as_str()) {
+                let safe_snip = esc(raw_snip)
+                    .replace("[[H]]", "<mark>")
+                    .replace("[[/H]]", "</mark>");
+                write!(
+                    s,
+                    r#"<a class="row" href="/read/{}"><time>{}</time><div><span>{} · {} мин</span><h3>{}</h3><p>{safe_snip}</p></div><small>Статья ↗</small></a>"#,
+                    a.id,
+                    day(date),
+                    esc(&a.section),
+                    minutes(a),
+                    esc(&a.story.title),
+                )?;
+                let _ = j;
+                found = true;
+            }
+        }
+    }
+    for (n, i) in issues {
         if mode == "Архив" {
             found = true;
             write!(
@@ -328,11 +433,11 @@ fn listing(mode: &str, q: &str) -> Result<Html<String>> {
                 )?;
             let matches = match mode {
                 "Поиск" => {
-                    hits.contains(&a.id)
-                        || (!words.is_empty()
-                            && words
-                                .iter()
-                                .all(|word| a.section.to_lowercase().contains(word)))
+                    !hits.contains(&a.id)
+                        && !words.is_empty()
+                        && words
+                            .iter()
+                            .all(|word| a.section.to_lowercase().contains(word))
                 }
                 "Рубрика" => a.section == q,
                 _ => saved,
@@ -623,7 +728,28 @@ fn reading(id: &str) -> Result<Html<String>> {
             i.articles.get(j + 1).map(|a| a.id.as_str()),
             &format!("{} {} {}", a.section, a.story.title, a.story.lead),
         )?);
-        return Ok(shell(&a.story.title, s));
+        let ld = json!({
+            "@context": "https://schema.org",
+            "@type": "NewsArticle",
+            "headline": a.story.title,
+            "description": a.story.lead,
+            "datePublished": i.date,
+            "articleSection": a.section,
+            "author": { "@type": "Person", "name": profile::get().persona },
+            "publisher": { "@type": "Organization", "name": profile::get().name },
+            "mainEntityOfPage": format!("{}/read/{}", public_base(), a.id),
+        })
+        .to_string();
+        return Ok(shell_meta(
+            PageMeta {
+                title: &a.story.title,
+                description: &a.story.lead,
+                url_path: &format!("/read/{}", a.id),
+                og_type: "article",
+                json_ld: Some(ld),
+            },
+            s,
+        ));
     }
     bail!("Статья не найдена")
 }
@@ -790,16 +916,44 @@ fn login_page() -> Response {
     (StatusCode::UNAUTHORIZED, Html(i18n::page(body))).into_response()
 }
 
+fn is_public_read_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/" | "/archive"
+            | "/section"
+            | "/essays"
+            | "/pulse"
+            | "/notebook"
+            | "/porfiry"
+            | "/search"
+            | "/saved"
+            | "/feed.xml"
+            | "/feed.json"
+            | "/opml.xml"
+            | "/sitemap.xml"
+            | "/robots.txt"
+            | "/favicon.svg"
+            | "/manifest.webmanifest"
+    ) || path.starts_with("/issue/")
+        || path.starts_with("/read/")
+        || path.starts_with("/essay/")
+        || path.starts_with("/entity/")
+        || path.starts_with("/feed/")
+        || path.starts_with("/assets/")
+}
+
 async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let srv = config().map(|c| c.server).unwrap_or_default();
-    let is_login = req.uri().path() == "/login";
+    let path = req.uri().path();
+    let is_login = path == "/login";
+    let is_public_get = srv.public && req.method() == "GET" && is_public_read_path(path);
     if srv.token.trim().is_empty() {
         let host = req.headers().get("host").and_then(|v| v.to_str().ok());
         if host != Some(srv.bind.as_str()) || (req.method() == "POST" && !origin_matches_host(&req))
         {
             return StatusCode::FORBIDDEN.into_response();
         }
-    } else if !is_login {
+    } else if !is_login && !is_public_get {
         let tok = srv.token.trim();
         let bearer_ok = req
             .headers()
@@ -844,11 +998,13 @@ async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next)
     if let Some(path) = action {
         info!("web", "POST {path} → {}", res.status().as_u16());
     }
-    let csp = "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+    let csp = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
     res.headers_mut()
         .insert("content-security-policy", csp.parse().unwrap());
-    res.headers_mut()
-        .insert("cache-control", "no-store".parse().unwrap());
+    if !res.headers().contains_key("cache-control") {
+        res.headers_mut()
+            .insert("cache-control", "no-store".parse().unwrap());
+    }
     res
 }
 pub async fn serve(scheduled: bool) -> Result<()> {
@@ -904,7 +1060,18 @@ pub async fn serve(scheduled: bool) -> Result<()> {
                 }
             }),
         )
+        .route("/assets/style.css", get(asset_css))
+        .route("/assets/reader.js", get(asset_js))
+        .route("/favicon.svg", get(favicon_svg))
+        .route("/manifest.webmanifest", get(manifest_json))
+        .route("/robots.txt", get(robots_txt))
+        .route("/sitemap.xml", get(sitemap_xml))
         .route("/feed.xml", get(feed))
+        .route("/feed/{section}", get(section_feed))
+        .route("/feed.json", get(feed_json))
+        .route("/opml.xml", get(opml_export))
+        .route("/opml/import", post(opml_import))
+        .route("/saved/notes.md", get(export_notes_md))
         .route("/control/{action}", post(control))
         .route("/build", post(build))
         .route("/", get(|| async { render(front::home()) }))
@@ -1329,30 +1496,437 @@ fn notebook() -> Result<Html<String>> {
     s.push_str("</div>");
     Ok(shell(&PERSONA.to_string(), s))
 }
-async fn feed() -> Response {
-    let Ok(issues) = archive() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let base = format!(
-        "http://{}",
-        config()
-            .map(|c| c.server.bind)
-            .unwrap_or_else(|_| default_bind())
-    );
-    let mut xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>{NAME} · {PERSONA}</title><link>{base}/</link><description>{TAGLINE}</description><language>{LANG}</language>"#
-    );
-    for (n, i) in issues.into_iter().take(30) {
-        let u = format!("{base}/issue/{n}");
-        write!(xml,"<item><title>№ {n:03} · {}</title><link>{u}</link><guid>{u}</guid><description>{}</description></item>",esc(&i.title),esc(&i.letter)).unwrap();
+fn serve_asset(
+    headers: &axum::http::HeaderMap,
+    etag: &str,
+    content_type: &'static str,
+    body: &'static str,
+) -> Response {
+    let quoted = format!("\"{etag}\"");
+    if headers
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == quoted)
+    {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (axum::http::header::ETAG, quoted),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "public, max-age=31536000, immutable".to_owned(),
+                ),
+            ],
+        )
+            .into_response();
     }
-    xml.push_str("</channel></rss>");
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, content_type.to_owned()),
+            (axum::http::header::ETAG, quoted),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=31536000, immutable".to_owned(),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+async fn asset_css(headers: axum::http::HeaderMap) -> Response {
+    serve_asset(&headers, css_ver(), "text/css; charset=utf-8", CSS)
+}
+async fn asset_js(headers: axum::http::HeaderMap) -> Response {
+    serve_asset(
+        &headers,
+        js_ver(),
+        "application/javascript; charset=utf-8",
+        JS,
+    )
+}
+async fn favicon_svg() -> Response {
+    let letter = profile::get()
+        .name
+        .chars()
+        .next()
+        .unwrap_or('P')
+        .to_uppercase()
+        .to_string();
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#5031bf"/><text x="32" y="44" text-anchor="middle" font-family="Georgia,serif" font-size="36" font-weight="700" fill="#fff">{}</text></svg>"##,
+        esc(&letter)
+    );
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "image/svg+xml; charset=utf-8".to_owned(),
+            ),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=86400".to_owned(),
+            ),
+        ],
+        svg,
+    )
+        .into_response()
+}
+async fn manifest_json() -> Response {
+    let p = profile::get();
+    let doc = json!({
+        "name": p.name,
+        "short_name": p.name,
+        "description": p.tagline.join(" "),
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#fbfaf7",
+        "theme_color": "#5031bf",
+        "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    });
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/manifest+json; charset=utf-8".to_owned(),
+            ),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=3600".to_owned(),
+            ),
+        ],
+        doc.to_string(),
+    )
+        .into_response()
+}
+async fn robots_txt() -> Response {
+    let base = public_base();
+    let txt = format!(
+        "User-agent: *\nDisallow: /desk\nDisallow: /journal\nDisallow: /runs/\nSitemap: {base}/sitemap.xml\n"
+    );
     (
         [(
             axum::http::header::CONTENT_TYPE,
-            "application/rss+xml; charset=utf-8",
+            "text/plain; charset=utf-8",
+        )],
+        txt,
+    )
+        .into_response()
+}
+async fn sitemap_xml() -> Response {
+    let base = public_base();
+    let mut xml = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#,
+    );
+    for path in ["/", "/archive", "/pulse", "/essays", "/notebook"] {
+        let _ = write!(xml, "<url><loc>{}{path}</loc></url>", esc(&base));
+    }
+    if let Ok(issues) = archive() {
+        for (n, i) in issues {
+            let _ = write!(
+                xml,
+                "<url><loc>{}/issue/{n}</loc><lastmod>{}</lastmod></url>",
+                esc(&base),
+                esc(&i.date)
+            );
+            for a in i.articles {
+                let _ = write!(
+                    xml,
+                    "<url><loc>{}/read/{}</loc><lastmod>{}</lastmod></url>",
+                    esc(&base),
+                    esc(&a.id),
+                    esc(&i.date)
+                );
+            }
+        }
+    }
+    if let Ok(posts) = essays::list() {
+        for p in posts.into_iter().take(120) {
+            let _ = write!(
+                xml,
+                "<url><loc>{}/essay/{}</loc></url>",
+                esc(&base),
+                esc(&p.id)
+            );
+        }
+    }
+    xml.push_str("</urlset>");
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/xml; charset=utf-8",
         )],
         xml,
+    )
+        .into_response()
+}
+fn rfc2822_date(iso: &str) -> String {
+    chrono::NaiveDate::parse_from_str(iso, "%F")
+        .ok()
+        .and_then(|d| d.and_hms_opt(8, 0, 0))
+        .map(|dt| {
+            chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(dt, chrono::Utc).to_rfc2822()
+        })
+        .unwrap_or_default()
+}
+fn render_rss(filter_section: Option<&str>) -> Result<String> {
+    let issues = archive()?;
+    let base = public_base();
+    let title = match filter_section {
+        Some(sec) => format!("{NAME} · {}", esc(sec)),
+        None => format!("{NAME} · {PERSONA}"),
+    };
+    let mut xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>{title}</title><link>{}/</link><description>{TAGLINE}</description><language>{LANG}</language>"#,
+        esc(&base)
+    );
+    let mut count = 0usize;
+    for (n, i) in issues {
+        let pub_date = rfc2822_date(&i.date);
+        for a in i.articles {
+            if let Some(sec) = filter_section
+                && !a.section.eq_ignore_ascii_case(sec)
+            {
+                continue;
+            }
+            let u = format!("{base}/read/{}", a.id);
+            let html_body = prose(&a).replace("]]>", "]]]]><![CDATA[>");
+            let _ = write!(
+                xml,
+                "<item><title>{}</title><link>{u}</link><guid>{u}</guid><category>{}</category>{}<description>{}</description><content:encoded><![CDATA[<p><em>Выпуск № {n:03}</em></p>{html_body}]]></content:encoded></item>",
+                esc(&a.story.title),
+                esc(&a.section),
+                if pub_date.is_empty() {
+                    String::new()
+                } else {
+                    format!("<pubDate>{pub_date}</pubDate>")
+                },
+                esc(&a.story.lead)
+            );
+            count += 1;
+            if count >= 40 {
+                break;
+            }
+        }
+        if count >= 40 {
+            break;
+        }
+    }
+    xml.push_str("</channel></rss>");
+    Ok(xml)
+}
+async fn feed() -> Response {
+    match render_rss(None) {
+        Ok(xml) => (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "application/rss+xml; charset=utf-8",
+            )],
+            xml,
+        )
+            .into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+async fn section_feed(Route(raw): Route<String>) -> Response {
+    let sec = raw.strip_suffix(".xml").unwrap_or(&raw);
+    match render_rss(Some(sec)) {
+        Ok(xml) => (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "application/rss+xml; charset=utf-8",
+            )],
+            xml,
+        )
+            .into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+async fn feed_json() -> Response {
+    let Ok(issues) = archive() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let base = public_base();
+    let p = profile::get();
+    let mut items = Vec::new();
+    for (n, i) in issues {
+        for a in i.articles {
+            items.push(json!({
+                "id": a.id,
+                "url": format!("{base}/read/{}", a.id),
+                "title": a.story.title,
+                "summary": a.story.lead,
+                "content_html": prose(&a),
+                "date_published": format!("{}T08:00:00Z", i.date),
+                "tags": [a.section, format!("issue-{n:03}")],
+                "authors": [{ "name": p.persona }],
+            }));
+            if items.len() >= 40 {
+                break;
+            }
+        }
+        if items.len() >= 40 {
+            break;
+        }
+    }
+    let doc = json!({
+        "version": "https://jsonfeed.org/version/1.1",
+        "title": p.name,
+        "home_page_url": format!("{base}/"),
+        "feed_url": format!("{base}/feed.json"),
+        "description": p.tagline.join(" "),
+        "language": p.lang,
+        "items": items
+    });
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/feed+json; charset=utf-8",
+        )],
+        doc.to_string(),
+    )
+        .into_response()
+}
+async fn opml_export() -> Response {
+    let Ok(c) = config() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><head><title>{NAME} Feeds</title></head><body>"#
+    );
+    let mut seen = HashSet::new();
+    if let Ok(lines) = pulse::lineup(&c) {
+        xml.push_str(r#"<outline text="Pulse" title="Pulse">"#);
+        for l in lines {
+            if seen.insert(l.url.clone()) {
+                let title = if l.label.is_empty() { &l.url } else { &l.label };
+                let _ = write!(
+                    xml,
+                    r#"<outline type="rss" text="{0}" title="{0}" xmlUrl="{1}"/>"#,
+                    esc(title),
+                    esc(&l.url)
+                );
+            }
+        }
+        xml.push_str("</outline>");
+    }
+    if !c.authors.is_empty() {
+        xml.push_str(r#"<outline text="Essayists" title="Essayists">"#);
+        for (author, url) in &c.authors {
+            if seen.insert(url.clone()) {
+                let _ = write!(
+                    xml,
+                    r#"<outline type="rss" text="{0}" title="{0}" xmlUrl="{1}"/>"#,
+                    esc(author),
+                    esc(url)
+                );
+            }
+        }
+        xml.push_str("</outline>");
+    }
+    xml.push_str("</body></opml>");
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/x-opml; charset=utf-8",
+        )],
+        xml,
+    )
+        .into_response()
+}
+#[derive(Deserialize)]
+struct OpmlForm {
+    opml: String,
+}
+fn parse_opml_urls(xml: &str) -> Vec<(String, String)> {
+    let doc = scraper::Html::parse_fragment(xml);
+    let Ok(sel) = scraper::Selector::parse("outline[xmlurl]") else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for el in doc.select(&sel) {
+        let Some(url) = el.value().attr("xmlurl").map(str::trim) else {
+            continue;
+        };
+        if url.starts_with("https://") && seen.insert(url.to_owned()) {
+            let title = el
+                .value()
+                .attr("title")
+                .or_else(|| el.value().attr("text"))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            out.push((url.to_owned(), title));
+        }
+    }
+    out
+}
+async fn opml_import(Form(f): Form<OpmlForm>) -> Response {
+    let feeds = parse_opml_urls(&f.opml);
+    if feeds.is_empty() {
+        return (StatusCode::BAD_REQUEST, "В OPML не найдено HTTPS-лент").into_response();
+    }
+    let mut added = 0usize;
+    for (url, title) in feeds.into_iter().take(200) {
+        if channels::put(&url, &title, "active", "user", "OPML импорт").is_ok() {
+            added += 1;
+        }
+    }
+    format!("Импортировано источников из OPML: {added}").into_response()
+}
+async fn export_notes_md() -> Response {
+    let Ok(d) = db() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(issues) = archive() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut titles = std::collections::HashMap::new();
+    for (n, i) in &issues {
+        for a in &i.articles {
+            titles.insert(a.id.as_str(), (n, i.date.as_str(), a.story.title.as_str()));
+        }
+    }
+    let mut md = format!("# Заметки и полка — {NAME}\n\n");
+    if let Ok(mut q) = d.prepare("SELECT id, quote, note, answer FROM notes ORDER BY n DESC")
+        && let Ok(rows) = q.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+    {
+        for row in rows.flatten() {
+            let (id, quote, note, answer) = row;
+            let head = titles
+                .get(id.as_str())
+                .map(|(n, date, t)| format!("## {t} (№ {n:03}, {date})"))
+                .unwrap_or_else(|| format!("## {id}"));
+            let _ = writeln!(md, "{head}\n");
+            if !quote.trim().is_empty() {
+                let _ = writeln!(md, "> {}\n", quote.trim());
+            }
+            let _ = writeln!(md, "{}\n", note.trim());
+            if !answer.trim().is_empty() {
+                let _ = writeln!(md, "**Ответ редакции:** {}\n", answer.trim());
+            }
+        }
+    }
+    let slug = profile::slug();
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "text/markdown; charset=utf-8".to_owned(),
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{slug}-notes.md\""),
+            ),
+        ],
+        md,
     )
         .into_response()
 }
@@ -1690,5 +2264,29 @@ mod tests {
         assert!(svg.contains("Alpha"));
         assert!(svg.contains("120.5"));
         assert!(!svg.contains("Модель"));
+    }
+
+    #[test]
+    fn public_read_paths_protect_admin_routes() {
+        assert!(is_public_read_path("/"));
+        assert!(is_public_read_path("/read/abc"));
+        assert!(is_public_read_path("/feed.json"));
+        assert!(is_public_read_path("/entity/openai"));
+        assert!(is_public_read_path("/assets/style.css"));
+        assert!(!is_public_read_path("/desk"));
+        assert!(!is_public_read_path("/journal"));
+        assert!(!is_public_read_path("/runs/inv-1"));
+        assert!(!is_public_read_path("/health"));
+        assert!(!is_public_read_path("/stream/events"));
+        assert!(!is_public_read_path("/api/pulse"));
+    }
+
+    #[test]
+    fn opml_parser_extracts_unique_https_feeds() {
+        let xml = r#"<opml><body><outline text="A" xmlUrl="https://a.example.org/rss"/><outline text="Dup" xmlUrl="https://a.example.org/rss"/><outline text="Bad" xmlUrl="http://insecure.test/rss"/></body></opml>"#;
+        let parsed = parse_opml_urls(xml);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, "https://a.example.org/rss");
+        assert_eq!(parsed[0].1, "A");
     }
 }

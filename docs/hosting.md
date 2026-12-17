@@ -1,6 +1,16 @@
 # Эксплуатация PORF
 
-PORF рассчитан на одного владельца. По умолчанию адрес сервера — [127.0.0.1:47853](http://127.0.0.1:47853/). Для доступа с других устройств (например по Tailscale) задайте `server.bind` и непустой `server.token` в `magazine.toml`. Тексты, индекс, задания, подписки и заметки хранятся на машине владельца. Сбор источников, запросы модели и переводы требуют сети.
+PORF может работать как персональное издание на `127.0.0.1:47853`, как закрытая редакция по Tailscale (`server.token`) или как полноценное публичное СМИ (`server.public = true` + `server.token` + `server.public_url`). Один бинарный файл обслуживает любое число независимых изданий через флаг `--dir PATH` (`-C PATH`).
+
+## Режимы доступа
+
+- **Только localhost** (`server.token = ""`): доступ только с `Host == server.bind`, все `POST` защищены проверкой `Origin`/`Sec-Fetch-Site`.
+- **Закрытая редакция** (`server.token = "..."`, `server.public = false`): вход через форму `/login` (`HttpOnly` cookie, `Secure` при `X-Forwarded-Proto: https`) или `Authorization: Bearer ...`.
+- **Публичное издание** (`server.token = "..."`, `server.public = true`, `server.public_url = "https://..."`): читательские `GET`-страницы, `/feed.xml`, `/feed/{section}.xml`, `/feed.json`, `/opml.xml`, `/sitemap.xml`, `/robots.txt` и кэшированные `/assets/*` открыты всем, а `/desk`, `/journal`, `/runs/*`, `/health`, `/stream/*` и все `POST`-мутации строго защищены токеном и CSRF.
+
+## Оповещения и мониторинг сбоев
+
+Раздел `[alerts]` поддерживает `webhook_url` и `ntfy_url` (плюс `[telegram]`). Операционные сбои задач и сигналы Пульса доставляются автоматически с дедупликацией. Сервер корректно завершает работу по `SIGINT`/`SIGTERM`, помечая активные прогоны фабрики как `interrupted` для последующего возобновления, и автоматически очищает старые черновики и кэш (`var/jobs`, `var/factory`).
 
 ## macOS
 

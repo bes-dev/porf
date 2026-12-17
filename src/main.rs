@@ -56,12 +56,20 @@ pub struct ServerConfig {
     pub bind: String,
     #[serde(default)]
     pub token: String,
+    /// Разрешить публичное чтение (GET) без токена, оставив Кабинет, Журнал и POST под защитой токена.
+    #[serde(default)]
+    pub public: bool,
+    /// Канонический внешний URL издания (например "https://news.example.com") для RSS, JSON Feed, Sitemap и OpenGraph.
+    #[serde(default)]
+    pub public_url: String,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind: default_bind(),
             token: String::new(),
+            public: false,
+            public_url: String::new(),
         }
     }
 }
@@ -460,12 +468,31 @@ fn index_articles(tx: &Connection, i: &Issue) -> Result<()> {
 }
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("init") {
-        let force = args.iter().skip(2).any(|a| a == "--force");
+    let mut raw_args: Vec<String> = std::env::args().skip(1).collect();
+    // Глобальный флаг рабочего каталога издания: `porf --dir /path/to/outlet run` или `-C /path`.
+    let mut args = Vec::new();
+    let mut it = raw_args.drain(..);
+    while let Some(arg) = it.next() {
+        if args.is_empty() && (arg == "--dir" || arg == "-C") {
+            let dir = it.next().context("Укажите путь после --dir / -C")?;
+            std::env::set_current_dir(&dir)
+                .with_context(|| format!("Не удалось перейти в каталог {dir}"))?;
+            continue;
+        }
+        if args.is_empty()
+            && let Some(dir) = arg.strip_prefix("--dir=")
+        {
+            std::env::set_current_dir(dir)
+                .with_context(|| format!("Не удалось перейти в каталог {dir}"))?;
+            continue;
+        }
+        args.push(arg);
+    }
+    if args.first().map(String::as_str) == Some("init") {
+        let force = args.iter().skip(1).any(|a| a == "--force");
         let preset = args
             .iter()
-            .skip(2)
+            .skip(1)
             .find(|a| !a.starts_with('-'))
             .map(String::as_str)
             .unwrap_or("general");
@@ -474,15 +501,15 @@ async fn main() -> Result<()> {
     fs::create_dir_all("var/jobs")?;
     db()?;
     std::panic::set_hook(Box::new(|p| error!("panic", "{p}")));
-    match args.get(1).map(String::as_str).unwrap_or("serve") {
+    match args.first().map(String::as_str).unwrap_or("serve") {
         "check" => println!(
             "{}",
             desk::model(&config()?, "Return only {\"ok\":true}").await?
         ),
         "search" | "research" => {
-            let topic = args[2..].join(" ");
+            let topic = args[1..].join(" ");
             ensure!(!topic.trim().is_empty(), "Укажите тему");
-            if args[1] == "search" {
+            if args[0] == "search" {
                 desk::search(&topic).await?;
             } else {
                 config()?;
@@ -504,29 +531,29 @@ async fn main() -> Result<()> {
             }
         }
         "mcp" => {
-            let dir = args.get(2).context("Укажите каталог Source Vault")?;
+            let dir = args.get(1).context("Укажите каталог Source Vault")?;
             // Агент запускает сервер из своей рабочей папки: возвращаемся в каталог издания,
             // иначе досье и база окажутся не там, где их ждёт редакция.
-            if let Some(home) = args.get(3) {
+            if let Some(home) = args.get(2) {
                 std::env::set_current_dir(home)?;
             }
             mcp::serve_stdio(std::path::Path::new(dir)).await?;
         }
         "mcp-pulse" => {
-            if let Some(home) = args.get(2) {
+            if let Some(home) = args.get(1) {
                 std::env::set_current_dir(home)?;
             }
             mcp::serve_pulse_stdio().await?;
         }
         "essays" => essays::refresh(&config()?).await?,
-        "translate" => essays::translate(args.get(2).context("Укажите ID текста")?).await?,
+        "translate" => essays::translate(args.get(1).context("Укажите ID текста")?).await?,
         "backup" => ops::backup(&config()?)?,
         "scout" => desk::scout(&config()?).await?,
         "tick" => ops::once().await?,
         "pause" => ops::toggle_pause(true)?,
         "resume" => ops::toggle_pause(false)?,
         "retry" => {
-            let run = args.get(2).context("Укажите идентификатор прогона")?;
+            let run = args.get(1).context("Укажите идентификатор прогона")?;
             let done = newsroom::resume(run).await?;
             println!("{} · {}", done.run_id, done.final_state);
         }

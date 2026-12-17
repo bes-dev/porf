@@ -452,6 +452,17 @@ if($('#jn-rows')){
   if(r.ok)add.reset();
   refreshPanels();
  };
+ const opml=$('#jn-opml');
+ if(opml){
+  opml.onsubmit=async e=>{
+   e.preventDefault();
+   const out=opml.querySelector('output');
+   out.textContent='Импортирую…';
+   const r=await fetch('/opml/import',{method:'POST',body:new URLSearchParams(new FormData(opml))});
+   out.textContent=await r.text();
+   if(r.ok){opml.reset();refreshPanels()}
+  };
+ }
  const es=new EventSource('/stream/events');
  es.addEventListener('journal',e=>{
   if(!form.live.checked)return;

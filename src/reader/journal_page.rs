@@ -290,6 +290,7 @@ pub(super) fn page() -> Result<Html<String>> {
             r#"<div class="journal">
 <div class="cab-top"><div class="cab-top-left"><h1>Журнал редакции</h1></div><nav class="cab-tabs"><a class="cab-jump" href="/desk">← Кабинет</a></nav></div>
 <form id="jn-add" class="inline-form"><input name="url" required placeholder="Адрес RSS/Atom, запрос Hacker News или owner/repo" aria-label="Новый источник"><button class="btn-sm">Добавить источник</button><output></output></form>
+<details class="cab-details"><summary>Импорт / экспорт OPML</summary><p class="mono-sm"><a href="/opml.xml">Скачать текущий OPML ↗</a></p><form id="jn-opml" action="/opml/import" class="cab-form"><textarea name="opml" rows="4" placeholder="Вставьте содержимое файла .opml…" required></textarea><button class="btn-sm">Импортировать OPML</button><output></output></form></details>
 <div id="jn-panels">{}</div>
 <section class="cab-card"><div class="cab-card-head"><h3>Лог</h3>
 <form id="jn-filter"><select name="level" aria-label="Уровень"><option value="">Все записи</option><option value="warn">Сбои и ошибки</option><option value="error">Только ошибки</option></select>

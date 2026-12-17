@@ -86,6 +86,8 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     };
     let auth_status = if c.server.token.trim().is_empty() {
         format!("Только localhost ({})", c.server.bind)
+    } else if c.server.public {
+        format!("Публичное чтение + токен админки ({})", c.server.bind)
     } else {
         format!("Токен включён ({})", c.server.bind)
     };
@@ -167,7 +169,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
               <dt>Фабрика</dt><dd>{graph_info}</dd>
               <dt>Доступ</dt><dd>{auth_status}</dd>
               <dt>Telegram</dt><dd>{tg_status}</dd>
-              <dt>Фиды</dt><dd><a href="/feed.xml">RSS ↗</a></dd>
+              <dt>Фиды</dt><dd><a href="/feed.xml">RSS ↗</a> · <a href="/feed.json">JSON Feed ↗</a> · <a href="/opml.xml">OPML ↗</a> · <a href="/sitemap.xml">Sitemap ↗</a></dd>
             </dl>
           </div>
         </div>

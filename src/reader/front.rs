@@ -607,6 +607,32 @@ pub(super) fn find_more(q: &str, s: &mut String) -> Result<bool> {
         s.push_str(&Row::essay(&p).html());
         found = true
     }
+    let now = pulse::now();
+    let mut wire_hits = Vec::new();
+    for item in pulse::items(now - 30 * 86400, now + 60).unwrap_or_default() {
+        let hay = format!("{} {} {}", item.title, item.text, item.source).to_lowercase();
+        if terms.iter().all(|w| hay.contains(w)) {
+            wire_hits.push(item);
+            if wire_hits.len() >= 20 {
+                break;
+            }
+        }
+    }
+    if !wire_hits.is_empty() {
+        s.push_str("<h2>В ленте Пульса</h2>");
+        for item in wire_hits {
+            let _ = write!(
+                s,
+                r#"<a class="row" href="{}" target="_blank" rel="noreferrer"><time>{}</time><div><span>{}</span><h3>{}</h3></div><small>{}</small></a>"#,
+                esc(&item.url),
+                datetime(item.at),
+                esc(&item.source),
+                esc(&item.title),
+                kind_label(&item.kind)
+            );
+        }
+        found = true;
+    }
     Ok(found)
 }
 
