@@ -1197,10 +1197,6 @@ async fn control(Route(action): Route<String>) -> Response {
         "pause" => ops::toggle_pause(true),
         "resume" => ops::toggle_pause(false),
         "backup" => config().and_then(|c| ops::backup(&c)),
-        "clear-cooldowns" => {
-            factory::router::clear_cooldowns();
-            Ok(())
-        }
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     match result {

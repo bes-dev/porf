@@ -1,27 +1,63 @@
 // Exercise the complete offline workflow through its CLI. No real account or feeds.
+mod common;
+
+use common::MockLlm;
 use rusqlite::Connection;
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::{fs, process::Command};
+
 #[test]
 fn recover_then_publish_once() {
     let dir = std::env::temp_dir().join(format!("porf-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    let elmee = dir.join("stub");
+    let ready = Arc::new(AtomicBool::new(false));
+    let ready_bg = ready.clone();
+    let story = r#"{"title":"Статья <script>","lead":"Лид","blocks":[{"text":"Первый","heading":"","refs":[1]},{"text":"Второй","heading":"","refs":[1]},{"text":"Третий","heading":"","refs":[1]}]}"#;
+    let story_bg = story.to_owned();
+    let llm = MockLlm::start(move |prompt| {
+        if prompt.contains("Сделай обложку") {
+            Ok(r#"{"title":"Письмо","letter":"Заметка","headlines":[{"section":"Наука","title":"Обложка <script>","lead":"Наблюдение"}]}"#.into())
+        } else if prompt.contains("главный редактор") {
+            Ok(r#"{"title":"Номер","letter":"От редакции","stories":[{"section":"Наука","thread":"Тема","angle":"Угол","ids":["test"]}]}"#.into())
+        } else if prompt.contains("Исследуй задание") {
+            Ok(r#"{"outline":"Ход","counterargument":"Вопрос","open_questions":[],"evidence":[{"line":0,"claim":"Тезис"}]}"#.into())
+        } else if prompt.contains("Разбери выводы") {
+            Ok(r#"{"objection":"Оговорка","question":"Почему","refs":[1]}"#.into())
+        } else if prompt.contains("автор PORF") {
+            Ok(story_bg.clone())
+        } else if prompt.contains("фактчекер") {
+            if !ready_bg.load(Ordering::SeqCst) {
+                return Err(500);
+            }
+            Ok(format!(
+                r#"{{"story":{},"critique":"Готово","approved":true}}"#,
+                story_bg
+            ))
+        } else if prompt.contains("{\"ok\":true}") {
+            Ok(r#"{"ok":true}"#.into())
+        } else {
+            Err(400)
+        }
+    });
+
     let run = |cmd: &str| {
         Command::new(env!("CARGO_BIN_EXE_porf"))
             .current_dir(&dir)
             .env("HOME", &dir)
-            .env("PORF_ELMEE", &elmee)
             .arg(cmd)
             .status()
             .unwrap()
             .success()
     };
-    fs::write(
-        dir.join("magazine.toml"),
+    let base_toml = format!(
         r#"
 interests="письмо"
 voice="очерк"
-model="codex/test"
+model="test"
 weekday=7
 hour=7
 articles=1
@@ -30,25 +66,10 @@ feature_words=500
 feeds=[]
 pages=[]
 deep=true
-"#,
-    )
-    .unwrap();
-    let story = r#"{"title":"Статья <script>","lead":"Лид","blocks":[{"text":"Первый","heading":"","refs":[1]},{"text":"Второй","heading":"","refs":[1]},{"text":"Третий","heading":"","refs":[1]}]}"#;
-    let stub=r#"#!/bin/sh
-data=$(cat)
-echo call >> ../../calls
-case "$data" in
- *"Сделай обложку"*) echo '{"title":"Письмо","letter":"Заметка","headlines":[{"section":"Наука","title":"Обложка <script>","lead":"Наблюдение"}]}' ;;
- *"главный редактор"*) echo '{"title":"Номер","letter":"От редакции","stories":[{"section":"Наука","thread":"Тема","angle":"Угол","ids":["test"]}]}' ;;
- *"Исследуй задание"*) echo '{"outline":"Ход","counterargument":"Вопрос","open_questions":[],"evidence":[{"line":0,"claim":"Тезис"}]}' ;;
- *"Разбери выводы"*) echo '{"objection":"Оговорка","question":"Почему","refs":[1]}' ;;
- *"автор PORF"*) echo 'STORY' ;;
- *"фактчекер"*) test -f ../../ready || exit 1; echo '{"story":STORY,"critique":"Готово","approved":true}' ;;
- *) exit 2 ;;
-esac
-"#.replace("STORY",story);
-    fs::write(&elmee, stub).unwrap();
-    fs::set_permissions(&elmee, fs::Permissions::from_mode(0o700)).unwrap();
+{}"#,
+        llm.roles_toml()
+    );
+    fs::write(dir.join("magazine.toml"), &base_toml).unwrap();
     assert!(run("scout"));
     let db = Connection::open(dir.join("var/porf.sqlite")).unwrap();
     let source = serde_json::json!({"id":"test","title":"Test","url":"https://example.org","date":"","text":"A passage from the source. ".repeat(80)});
@@ -56,17 +77,11 @@ esac
         .unwrap();
     assert!(!run("issue"));
     assert!(!run("export"));
-    fs::write(dir.join("ready"), "").unwrap();
+    ready.store(true, Ordering::SeqCst);
     assert!(run("issue"));
     assert!(run("issue"));
     assert!(run("export"));
-    assert_eq!(
-        fs::read_to_string(dir.join("calls"))
-            .unwrap()
-            .lines()
-            .count(),
-        8
-    );
+    assert_eq!(llm.calls(), 8);
     let file = fs::read_dir(dir.join("var"))
         .unwrap()
         .flatten()
@@ -122,21 +137,16 @@ esac
         1
     );
     drop(copy);
-    let cfg = fs::read_to_string(dir.join("magazine.toml")).unwrap();
-    fs::write(dir.join("magazine.toml"), format!("daily_calls=1\n{cfg}")).unwrap();
-    assert!(!run("check"));
-    assert_eq!(
-        fs::read_to_string(dir.join("calls"))
-            .unwrap()
-            .lines()
-            .count(),
-        9
-    );
     fs::write(
         dir.join("magazine.toml"),
-        fs::read_to_string(dir.join("magazine.toml"))
-            .unwrap()
-            .replace("articles=1", "articles=2"),
+        format!("daily_calls=1\n{base_toml}"),
+    )
+    .unwrap();
+    assert!(!run("check"));
+    assert_eq!(llm.calls(), 9);
+    fs::write(
+        dir.join("magazine.toml"),
+        base_toml.replace("articles=1", "articles=2"),
     )
     .unwrap();
     assert!(!run("scout"));

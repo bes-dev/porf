@@ -221,7 +221,7 @@ pub async fn model_role(c: &Config, role: &str, prompt: &str) -> Result<String> 
         c,
         factory::router::CallOptions {
             role,
-            system: transport::SYSTEM,
+            system: factory::router::SYSTEM,
             cwd,
             mcp_servers: &[],
             timeout: Duration::from_secs(480),

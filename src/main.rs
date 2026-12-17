@@ -12,7 +12,6 @@ use std::{fs, time::Duration};
 #[macro_use]
 mod journal;
 mod atomic;
-mod auth;
 mod channels;
 mod delivery;
 mod desk;
@@ -32,7 +31,6 @@ mod signals;
 mod stories;
 mod tools;
 mod topics;
-mod transport;
 mod voice;
 fn default_calls() -> usize {
     48
@@ -351,15 +349,6 @@ async fn main() -> Result<()> {
     std::panic::set_hook(Box::new(|p| error!("panic", "{p}")));
     let args: Vec<_> = std::env::args().collect();
     match args.get(1).map(String::as_str).unwrap_or("serve") {
-        "login" => println!(
-            "{}",
-            auth::codex_login::login(&mut |url| {
-                println!("Войдите через OAuth Codex по адресу {url}");
-                auth::codex_login::open_browser(url)
-            })
-            .await?
-        ),
-        "logout" => println!("Сессия удалена: {}", auth::forget()),
         "check" => println!(
             "{}",
             desk::model(&config()?, "Return only {\"ok\":true}").await?
@@ -432,7 +421,7 @@ async fn main() -> Result<()> {
             reader::export(&i)?
         }
         _ => bail!(
-            "porf [login|logout|check|audit|pause|resume|tick|retry RUN|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|search QUERY|research TOPIC]"
+            "porf [check|audit|pause|resume|tick|retry RUN|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|search QUERY|research TOPIC]"
         ),
     }
     Ok(())

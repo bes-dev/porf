@@ -1,16 +1,44 @@
+mod common;
+
+use common::MockLlm;
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, process::Command};
+
 #[test]
 fn liked_story_is_published_once_with_evidence() {
     let root = std::env::temp_dir().join(format!("porf-wire-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let stub = root.join("stub");
+    let story = r#"{"title":"Разбор","lead":"Лид","blocks":[{"text":"Первый","heading":"","refs":[1]},{"text":"Средний","heading":"","refs":[1]},{"text":"Конец","heading":"","refs":[1]}]}"#.to_owned();
+    let llm = MockLlm::start(move |prompt| {
+        if prompt.contains("читательских лайков") {
+            Ok(
+                r#"{"topic":"Память","angle":"Границы","liked":["liked"],"support":["other"]}"#
+                    .into(),
+            )
+        } else if prompt.contains("главный редактор") {
+            Ok(r#"{"title":"Номер","letter":"Редактор","stories":[{"section":"Наука","thread":"Тема","angle":"Угол","ids":["base"]}]}"#.into())
+        } else if prompt.contains("Исследуй задание") && prompt.contains("\"liked\"")
+        {
+            Ok(r#"{"outline":"Ход","counterargument":"Вопрос","open_questions":[],"evidence":[{"line":0,"claim":"A"},{"line":1,"claim":"B"}]}"#.into())
+        } else if prompt.contains("Исследуй задание") {
+            Ok(r#"{"outline":"Ход","counterargument":"Вопрос","open_questions":[],"evidence":[{"line":0,"claim":"Тезис"}]}"#.into())
+        } else if prompt.contains("автор PORF") {
+            Ok(story.clone())
+        } else if prompt.contains("фактчекер") {
+            Ok(format!(
+                r#"{{"story":{story},"critique":"Готово","approved":true}}"#
+            ))
+        } else {
+            Err(400)
+        }
+    });
+
     let run = |cmd: &str| {
         let r = Command::new(env!("CARGO_BIN_EXE_porf"))
             .current_dir(&root)
             .env("HOME", &root)
-            .env("PORF_ELMEE", &stub)
             .arg(cmd)
             .output()
             .unwrap();
@@ -18,10 +46,11 @@ fn liked_story_is_published_once_with_evidence() {
     };
     fs::write(
         root.join("magazine.toml"),
-        r#"
+        format!(
+            r#"
 interests="память"
 voice="очерк"
-model="codex/test"
+model="test"
 weekday=7
 hour=7
 articles=1
@@ -33,26 +62,13 @@ interval_minutes=15
 brief_hours=6
 repos=[]
 feeds=[]
-topics={}
+topics={{}}
 papers=false
-"#,
+{}"#,
+            llm.roles_toml()
+        ),
     )
     .unwrap();
-    let story = r#"{"title":"Разбор","lead":"Лид","blocks":[{"text":"Первый","heading":"","refs":[1]},{"text":"Средний","heading":"","refs":[1]},{"text":"Конец","heading":"","refs":[1]}]}"#;
-    let stub_body=r#"#!/bin/sh
-data=$(cat)
-case "$data" in
- *"читательских лайков"*) echo '{"topic":"Память","angle":"Границы","liked":["liked"],"support":["other"]}' ;;
- *"главный редактор"*) echo '{"title":"Номер","letter":"Редактор","stories":[{"section":"Наука","thread":"Тема","angle":"Угол","ids":["base"]}]}' ;;
- *"Исследуй задание"*'"liked"'*) echo '{"outline":"Ход","counterargument":"Вопрос","open_questions":[],"evidence":[{"line":0,"claim":"A"},{"line":1,"claim":"B"}]}' ;;
- *"Исследуй задание"*) echo '{"outline":"Ход","counterargument":"Вопрос","open_questions":[],"evidence":[{"line":0,"claim":"Тезис"}]}' ;;
- *"автор PORF"*) echo 'STORY' ;;
- *"фактчекер"*) echo '{"story":STORY,"critique":"Готово","approved":true}' ;;
- *) exit 2 ;;
-esac
-"#.replace("STORY",story);
-    fs::write(&stub, stub_body).unwrap();
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
     run("brief");
     let d = Connection::open(root.join("var/porf.sqlite")).unwrap();
     let src = json!({"id":"base","title":"Test","url":"https://example.org","date":"","text":"A passage from the source. ".repeat(170)});
@@ -97,6 +113,7 @@ esac
         .unwrap(),
         1
     );
+    assert!(llm.calls() > 0);
     drop(d);
     fs::remove_dir_all(&root).unwrap();
 }

@@ -455,9 +455,9 @@ impl FactoryExecutor for NewsroomExecutor {
                 && self
                     .cfg
                     .roles
-                    .chain_for(role, &self.cfg.model)
-                    .first()
-                    .is_some_and(|b| b.effective_driver() == "acp")
+                    .for_role(role, &self.cfg.model)
+                    .effective_driver()
+                    == "acp"
             {
                 let exe = std::env::current_exe()
                     .unwrap_or_else(|_| PathBuf::from("porf"))
@@ -550,7 +550,7 @@ impl FactoryExecutor for NewsroomExecutor {
                         &self.cfg,
                         CallOptions {
                             role,
-                            system: crate::transport::SYSTEM,
+                            system: crate::factory::router::SYSTEM,
                             cwd: &cwd,
                             mcp_servers: &[],
                             timeout: Duration::from_secs(360),
@@ -589,7 +589,7 @@ impl FactoryExecutor for NewsroomExecutor {
                         &self.cfg,
                         CallOptions {
                             role,
-                            system: crate::transport::SYSTEM,
+                            system: crate::factory::router::SYSTEM,
                             cwd: &cwd,
                             mcp_servers: &[],
                             timeout: Duration::from_secs(300),
@@ -639,7 +639,7 @@ impl FactoryExecutor for NewsroomExecutor {
                         &self.cfg,
                         CallOptions {
                             role,
-                            system: crate::transport::SYSTEM,
+                            system: crate::factory::router::SYSTEM,
                             cwd: &cwd,
                             mcp_servers: &[],
                             timeout: Duration::from_secs(420),
@@ -681,7 +681,7 @@ impl FactoryExecutor for NewsroomExecutor {
                         &self.cfg,
                         CallOptions {
                             role,
-                            system: crate::transport::SYSTEM,
+                            system: crate::factory::router::SYSTEM,
                             cwd: &cwd,
                             mcp_servers: &[],
                             timeout: Duration::from_secs(300),
@@ -735,7 +735,7 @@ impl FactoryExecutor for NewsroomExecutor {
                         &self.cfg,
                         CallOptions {
                             role,
-                            system: crate::transport::SYSTEM,
+                            system: crate::factory::router::SYSTEM,
                             cwd: &cwd,
                             mcp_servers: &[],
                             timeout: Duration::from_secs(360),
@@ -768,7 +768,7 @@ impl FactoryExecutor for NewsroomExecutor {
                         &self.cfg,
                         CallOptions {
                             role,
-                            system: crate::transport::SYSTEM,
+                            system: crate::factory::router::SYSTEM,
                             cwd: &cwd,
                             mcp_servers: &[],
                             timeout: Duration::from_secs(180),

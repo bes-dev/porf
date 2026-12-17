@@ -2,59 +2,21 @@
 //! & Role Router configuration, live test-ping, style/few-shot editors, and DarkFactory monitor.
 
 use super::*;
-use crate::factory::router::{BackendSpec, RolePolicy, RolesConfig};
-use std::process::Command as StdCommand;
-
-fn detect_cli_tools() -> Vec<(&'static str, bool)> {
-    ["elmee", "claude", "codex", "agy"]
-        .into_iter()
-        .map(|bin| {
-            let ok = StdCommand::new("which")
-                .arg(bin)
-                .output()
-                .is_ok_and(|o| o.status.success());
-            (bin, ok)
-        })
-        .collect()
-}
-
-fn discover_elmee_models() -> Vec<String> {
-    let bin = std::env::var("PORF_ELMEE").unwrap_or_else(|_| "elmee".into());
-    let Ok(out) = StdCommand::new(bin).arg("--list-models").output() else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#') && l.contains('/'))
-        .map(str::to_owned)
-        .collect()
-}
+use crate::factory::router::{BackendSpec, RolesConfig};
 
 fn role_card(key: &str, title: &str, desc: &str, spec: &BackendSpec) -> String {
     let drv = spec.effective_driver();
-    let args_str = if spec.args.is_empty() {
-        if drv == "acp" {
-            "--acp --no-session".to_owned()
-        } else {
-            String::new()
-        }
+    let args_str = if spec.args.is_empty() && drv == "acp" {
+        "acp --dangerously-skip-permissions".to_owned()
     } else {
         spec.args.join(" ")
     };
     let cmd_val = if !spec.command.is_empty() {
         spec.command.as_str()
+    } else if drv == "acp" {
+        "agy"
     } else {
-        match drv {
-            "agy" => "agy",
-            "claude" => "claude",
-            "codex_cli" => "codex",
-            "acp" => "elmee",
-            _ => "",
-        }
+        ""
     };
     let effort = if spec.effort.is_empty() {
         "low"
@@ -74,22 +36,17 @@ fn role_card(key: &str, title: &str, desc: &str, spec: &BackendSpec) -> String {
     <button type="button" class="btn-sm btn-ping" data-ping="{key}">Проверить (Ping)</button>
   </div>
   <div class="agent-grid">
-    <div><label>Драйвер</label><select name="{key}_driver">{}{}{}{}{}{}{}</select></div>
-    <div><label>Модель</label><input name="{key}_model" list="known-models" value="{}" placeholder="default или имя модели"></div>
+    <div><label>Драйвер</label><select name="{key}_driver">{}{}</select></div>
+    <div><label>Модель</label><input name="{key}_model" value="{}" placeholder="default или имя модели"></div>
     <div><label>Reasoning effort</label><select name="{key}_effort">{}{}{}{}</select></div>
-    <div><label>Команда (ACP / CLI)</label><input name="{key}_command" value="{}" placeholder="agy / claude / codex / elmee"></div>
+    <div><label>Команда (ACP)</label><input name="{key}_command" value="{}" placeholder="agy"></div>
     <div><label>Аргументы ACP</label><input name="{key}_args" value="{}" placeholder="acp --dangerously-skip-permissions"></div>
     <div><label>Base URL (OpenAI/MLX)</label><input name="{key}_base_url" value="{}" placeholder="http://127.0.0.1:1234/v1"></div>
   </div>
   <output class="ping-out" id="ping-{key}"></output>
 </div>"#,
         opt("acp", "ACP v1 (stdio + MCP)", drv),
-        opt("agy", "Antigravity CLI (agy -p)", drv),
-        opt("claude", "Claude Code (claude -p)", drv),
-        opt("codex_cli", "Codex CLI (codex exec)", drv),
         opt("openai", "OpenAI / LM Studio / MLX", drv),
-        opt("codex", "Codex OAuth (прямой SSE)", drv),
-        opt("elmee", "Elmee CLI (headless)", drv),
         esc(&spec.model),
         opt("low", "low", effort),
         opt("medium", "medium", effort),
@@ -125,42 +82,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         "Поставить на паузу"
     };
 
-    let known_models = discover_elmee_models();
-    let mut datalist = String::from(r#"<datalist id="known-models">"#);
-    for m in &known_models {
-        let _ = write!(datalist, r#"<option value="{}">"#, esc(m));
-    }
-    datalist.push_str("</datalist>");
-
-    let cli_badges: String = detect_cli_tools()
-        .into_iter()
-        .map(|(name, ok)| {
-            format!(
-                r#"<span class="env-pill {}">{} {}</span>"#,
-                if ok { "ok" } else { "off" },
-                if ok { "●" } else { "○" },
-                name
-            )
-        })
-        .collect();
-
-    let spec_for = |role: &str| -> BackendSpec {
-        c.roles
-            .chain_for(role, &c.model)
-            .into_iter()
-            .next()
-            .unwrap_or(BackendSpec {
-                driver: "acp".into(),
-                model: c.model.clone(),
-                ..Default::default()
-            })
-    };
-    let fb_spec = c.roles.fallback.first().cloned().unwrap_or(BackendSpec {
-        driver: "acp".into(),
-        model: "codex/gpt-6.3-astra".into(),
-        effort: "low".into(),
-        ..Default::default()
-    });
+    let spec_for = |role: &str| -> BackendSpec { c.roles.for_role(role, &c.model) };
 
     let porfiry_md = fs::read_to_string(profile::get().voice_file)
         .unwrap_or_else(|_| include_str!("../../docs/porfiry.md").to_owned());
@@ -283,7 +205,6 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     };
 
     let ideas_html = ideas_panel()?;
-    let models_cnt = known_models.len();
     let hour_str = format!("{:02}", c.hour);
     let daily_calls = c.daily_calls;
     let feeds_cnt = c.feeds.len();
@@ -319,12 +240,6 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
             "Пульс, переводы, первичный отбор (идеально для MLX).",
             &spec_for("fast"),
         ),
-        role_card(
-            "fallback",
-            "Резерв (fallback)",
-            "Подхватывает при usage_limit_reached основного агента.",
-            &fb_spec,
-        ),
     ]
     .join("");
     let interests_esc = esc(&c.interests);
@@ -334,8 +249,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     let xakep_esc = esc(&xakep_md);
 
     let body = format!(
-        r#"{datalist}
-<div class="cabinet">
+        r#"<div class="cabinet">
   <div class="cab-top">
     <div class="cab-top-left">
       <h1>Кабинет редакции</h1>
@@ -362,7 +276,6 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         <div class="cab-actions">
           <form id="build" action="/build" class="inline-form"><button class="btn-primary">Собрать выпуск</button><output></output></form>
           <button type="button" class="btn-ghost" data-control="{toggle_action}">{toggle_label}</button>
-          <button type="button" class="btn-ghost" data-control="clear-cooldowns">Сбросить cooldowns</button>
           <button type="button" class="btn-ghost" data-control="backup">Бэкап</button>
         </div>
       </div>
@@ -409,16 +322,11 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         <div class="cab-card-head">
           <div>
             <h3>Быстрый пресет для всех ролей сразу</h3>
-            <small>Сейчас активно: <b>{active_summary}</b> · моделей Elmee: <b>{models_cnt}</b> · сохраняется в <code>var/roles.json</code></small>
+            <small>Сейчас активно: <b>{active_summary}</b> · сохраняется в <code>var/roles.json</code></small>
           </div>
-          <div class="env-row">{cli_badges}</div>
         </div>
         <div class="preset-grid">
           <button type="button" class="preset-btn" data-preset="agy-acp"><b>⚡ Antigravity (agy acp)</b><span>ACP v1 + MCP поверх agy</span></button>
-          <button type="button" class="preset-btn" data-preset="agy-cli"><b>Antigravity CLI (agy -p)</b><span>Прямой headless-вызов agy</span></button>
-          <button type="button" class="preset-btn" data-preset="claude"><b>Claude Code (claude -p)</b><span>Opus/Sonnet/Haiku через CLI</span></button>
-          <button type="button" class="preset-btn" data-preset="codex"><b>Codex CLI (codex exec)</b><span>Неинтерактивный Codex CLI</span></button>
-          <button type="button" class="preset-btn" data-preset="elmee"><b>Elmee ACP</b><span>Sol + Astra + Terra через elmee</span></button>
           <button type="button" class="preset-btn" data-preset="local"><b>Локальный MLX / LM Studio</b><span>Бесплатно · 127.0.0.1:1234</span></button>
         </div>
         <output id="preset-out" class="preset-out"></output>
@@ -548,12 +456,6 @@ pub(super) struct AgentsForm {
     fast_command: String,
     fast_args: String,
     fast_base_url: String,
-    fallback_driver: String,
-    fallback_model: String,
-    fallback_effort: String,
-    fallback_command: String,
-    fallback_args: String,
-    fallback_base_url: String,
 }
 
 fn build_spec(
@@ -567,7 +469,7 @@ fn build_spec(
     let drv = driver.trim().to_owned();
     let mut model = model.trim().to_owned();
     if model.is_empty() {
-        if matches!(drv.as_str(), "acp" | "agy" | "claude" | "codex_cli") {
+        if drv == "acp" {
             model = "default".into();
         } else {
             return None;
@@ -585,66 +487,52 @@ fn build_spec(
 }
 
 pub(super) async fn save_agents(Form(f): Form<AgentsForm>) -> Response {
-    let to_pol = |spec: Option<BackendSpec>| spec.map(|s| RolePolicy { chain: vec![s] });
     let roles = RolesConfig {
+        default: None,
         scout: None,
-        reporter: to_pol(build_spec(
+        reporter: build_spec(
             f.reporter_driver,
             f.reporter_model,
             f.reporter_effort,
             f.reporter_command,
             f.reporter_args,
             f.reporter_base_url,
-        )),
-        writer: to_pol(build_spec(
+        ),
+        writer: build_spec(
             f.writer_driver,
             f.writer_model,
             f.writer_effort,
             f.writer_command,
             f.writer_args,
             f.writer_base_url,
-        )),
-        factchecker: to_pol(build_spec(
+        ),
+        factchecker: build_spec(
             f.factchecker_driver,
             f.factchecker_model,
             f.factchecker_effort,
             f.factchecker_command,
             f.factchecker_args,
             f.factchecker_base_url,
-        )),
-        editor: to_pol(build_spec(
+        ),
+        editor: build_spec(
             f.editor_driver,
             f.editor_model,
             f.editor_effort,
             f.editor_command,
             f.editor_args,
             f.editor_base_url,
-        )),
-        fast: to_pol(build_spec(
+        ),
+        fast: build_spec(
             f.fast_driver,
             f.fast_model,
             f.fast_effort,
             f.fast_command,
             f.fast_args,
             f.fast_base_url,
-        )),
-        fallback: build_spec(
-            f.fallback_driver,
-            f.fallback_model,
-            f.fallback_effort,
-            f.fallback_command,
-            f.fallback_args,
-            f.fallback_base_url,
-        )
-        .into_iter()
-        .collect(),
+        ),
     };
     match atomic::write_json(std::path::Path::new("var/roles.json"), &roles) {
-        Ok(()) => {
-            factory::router::clear_cooldowns();
-            "Конфигурация ACP-агентов сохранена в var/roles.json (cooldowns сброшены)"
-                .into_response()
-        }
+        Ok(()) => "Конфигурация ACP-агентов сохранена в var/roles.json".into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -661,13 +549,10 @@ pub(super) struct PingForm {
 }
 
 pub(super) async fn ping_agent(Form(f): Form<PingForm>) -> Response {
-    let Ok(c) = config() else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Ошибка конфигурации").into_response();
-    };
     let Some(spec) = build_spec(f.driver, f.model, f.effort, f.command, f.args, f.base_url) else {
         return (StatusCode::BAD_REQUEST, "Укажите имя модели").into_response();
     };
-    match factory::router::ping_backend(&c, &spec).await {
+    match factory::router::ping_backend(&spec).await {
         Ok((ms, reply)) => format!("OK · {ms} мс · ответ: {}", cut(&reply, 80)).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, format!("Ошибка: {e}")).into_response(),
     }

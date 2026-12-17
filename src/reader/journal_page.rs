@@ -66,13 +66,6 @@ fn now_card() -> Result<String> {
         "Следующий номер",
         s["next"].as_str().unwrap_or_default(),
     );
-    for c in s["cooldowns"].as_array().into_iter().flatten() {
-        out += &line(
-            "error",
-            c[0].as_str().unwrap_or_default(),
-            &format!("пауза по лимиту ещё {}", span(c[1].as_i64().unwrap_or(0))),
-        );
-    }
     Ok(out)
 }
 fn jobs_card() -> Result<String> {

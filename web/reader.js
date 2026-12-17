@@ -299,7 +299,7 @@ if($('.cabinet')){
  });
 
  // Quick 1-click Presets: apply to ALL 6 roles AND immediately save var/roles.json!
- const ROLES=['reporter','writer','factchecker','editor','fast','fallback'];
+ const ROLES=['reporter','writer','factchecker','editor','fast'];
  const setRole=(role,cfg)=>{
   const f=$('#agents-form');if(!f)return;
   for(const [k,v] of Object.entries(cfg)){
@@ -310,38 +310,12 @@ if($('.cabinet')){
  const PRESETS={
   'agy-acp':()=>{
    for(const r of ROLES){
-    setRole(r,{driver:'acp',model:'default',effort:(r==='fast'||r==='fallback')?'low':'medium',command:'agy',args:'acp --dangerously-skip-permissions',base_url:''});
+    setRole(r,{driver:'acp',model:'default',effort:r==='fast'?'low':'medium',command:'agy',args:'acp --dangerously-skip-permissions',base_url:''});
    }
-  },
-  'agy-cli':()=>{
-   for(const r of ROLES){
-    setRole(r,{driver:'agy',model:'default',effort:(r==='fast'||r==='fallback')?'low':'medium',command:'agy',args:'',base_url:''});
-   }
-  },
-  'claude':()=>{
-   setRole('reporter',{driver:'claude',model:'sonnet',effort:'medium',command:'claude',args:'',base_url:''});
-   setRole('writer',{driver:'claude',model:'opus',effort:'high',command:'claude',args:'',base_url:''});
-   setRole('factchecker',{driver:'claude',model:'opus',effort:'medium',command:'claude',args:'',base_url:''});
-   setRole('editor',{driver:'claude',model:'sonnet',effort:'low',command:'claude',args:'',base_url:''});
-   setRole('fast',{driver:'claude',model:'haiku',effort:'low',command:'claude',args:'',base_url:''});
-   setRole('fallback',{driver:'claude',model:'sonnet',effort:'low',command:'claude',args:'',base_url:''});
-  },
-  'codex':()=>{
-   for(const r of ROLES){
-    setRole(r,{driver:'codex_cli',model:'default',effort:(r==='fast'||r==='fallback')?'low':'medium',command:'codex',args:'',base_url:''});
-   }
-  },
-  'elmee':()=>{
-   setRole('reporter',{driver:'acp',model:'codex/gpt-6.2-sol',effort:'medium',command:'elmee',args:'--acp --no-session',base_url:''});
-   setRole('writer',{driver:'acp',model:'codex/gpt-6.2-sol',effort:'medium',command:'elmee',args:'--acp --no-session',base_url:''});
-   setRole('factchecker',{driver:'acp',model:'codex/gpt-6.3-astra',effort:'medium',command:'elmee',args:'--acp --no-session',base_url:''});
-   setRole('editor',{driver:'acp',model:'codex/gpt-6.2-sol',effort:'low',command:'elmee',args:'--acp --no-session',base_url:''});
-   setRole('fast',{driver:'acp',model:'codex/gpt-6.1-terra',effort:'low',command:'elmee',args:'--acp --no-session',base_url:''});
-   setRole('fallback',{driver:'acp',model:'codex/gpt-6.3-astra',effort:'low',command:'elmee',args:'--acp --no-session',base_url:''});
   },
   'local':()=>{
    for(const r of ROLES){
-    setRole(r,{driver:'openai',model:'lmstudio/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M',effort:'low',command:'',args:'',base_url:'http://127.0.0.1:1234/v1'});
+    setRole(r,{driver:'openai',model:'qwen4-35b-a3b',effort:'low',command:'',args:'',base_url:'http://127.0.0.1:1234/v1'});
    }
   }
  };
@@ -369,14 +343,13 @@ if($('.cabinet')){
   if(r.ok)btn.closest('.fb-row')?.remove();
  });
 
- // Controls (pause/resume/backup/clear-cooldowns)
+ // Controls (pause/resume/backup)
  document.querySelectorAll('[data-control]').forEach(b=>b.onclick=async()=>{
   b.disabled=true;
   try{
    const r=await fetch('/control/'+b.dataset.control,{method:'POST'});
    if(!r.ok)throw Error(await r.text());
    if(b.dataset.control==='backup')$('#signal').textContent='Копия SQLite сохранена и проверена';
-   else if(b.dataset.control==='clear-cooldowns'){$('#signal').textContent='Cooldown провайдеров сброшен';updateDesk()}
    else location.reload();
   }catch(e){$('#signal').textContent=e.message}
   finally{b.disabled=false}
@@ -397,11 +370,6 @@ if($('.cabinet')){
      const l=document.createElement('b');l.textContent=j.job;
      const v=document.createElement('span');v.textContent=j.slot+' · '+({running:'в работе',done:'готово',error:'ошибка'}[j.state]||j.state)+(j.note?' · '+j.note:'');
      row.append(l,v);$('#runs').append(row);
-    }
-    if(Array.isArray(d.cooldowns)&&d.cooldowns.length){
-     const row=document.createElement('div');row.className='error';
-     row.textContent='Cooldown провайдеров: '+d.cooldowns.map(([k,s])=>k+' ('+s+'с)').join(', ');
-     $('#runs').append(row);
     }
    }
    if($('#factory-runs')&&Array.isArray(d.factory_runs)){

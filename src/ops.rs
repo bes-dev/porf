@@ -305,9 +305,8 @@ pub fn status() -> Result<serde_json::Value> {
         .optional()?
         .unwrap_or_default();
     let runs = factory::runtime::list_runs(&d, 10).unwrap_or_default();
-    let cooldowns = factory::router::active_cooldowns();
     Ok(
-        json!({"pulse_checked":pulse::scan()?.map(|s|s.0),"pending_likes":pulse::likes()?.values().filter(|(_,a)|a.is_none()).count(),"feeds":feeds,"jobs":jobs,"factory_runs":runs,"cooldowns":cooldowns,"paused":paused(),"used":used,"limit":c.daily_calls,"latest":last_published()?,"next":next_slot(&c).to_string(),"stage":stage,"hour":c.hour}),
+        json!({"pulse_checked":pulse::scan()?.map(|s|s.0),"pending_likes":pulse::likes()?.values().filter(|(_,a)|a.is_none()).count(),"feeds":feeds,"jobs":jobs,"factory_runs":runs,"paused":paused(),"used":used,"limit":c.daily_calls,"latest":last_published()?,"next":next_slot(&c).to_string(),"stage":stage,"hour":c.hour}),
     )
 }
 pub async fn once() -> Result<()> {
