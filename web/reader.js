@@ -375,6 +375,21 @@ if($('#wire')){
   topic.value=b.dataset.trend===topic.value?'':b.dataset.trend;
   period.value='14';kind.value='';search.value='';limit=24;update();$('#wire').scrollIntoView();
  });
+ document.querySelectorAll('[data-spike-topic]').forEach(a=>a.onclick=e=>{
+  e.preventDefault();
+  topic.value=a.dataset.spikeTopic;period.value='3';kind.value='';search.value='';limit=24;update();$('#wire').scrollIntoView();
+ });
+ document.addEventListener('click',async e=>{
+  const sb=e.target.closest('[data-sig-act]');
+  if(sb){
+   const card=sb.closest('[data-sig-key]');
+   if(!card)return;
+   sb.disabled=true;
+   const r=await fetch('/signals/status',{method:'POST',body:new URLSearchParams({key:card.dataset.sigKey,status:sb.dataset.sigAct})});
+   if(r.ok)card.remove(); else sb.disabled=false;
+   return;
+  }
+ });
  update();
  document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-heart]');if(!b)return;

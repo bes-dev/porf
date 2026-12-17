@@ -21,6 +21,7 @@ mod atomic;
 mod channels;
 mod delivery;
 mod desk;
+mod entities;
 mod essays;
 mod factory;
 mod i18n;
@@ -69,6 +70,8 @@ impl Default for ServerConfig {
 pub struct AlertsConfig {
     #[serde(default)]
     pub webhook_url: String,
+    #[serde(default)]
+    pub ntfy_url: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -332,10 +335,23 @@ fn db() -> Result<Connection> {
  CREATE TABLE IF NOT EXISTS briefs(id INTEGER PRIMARY KEY,stamp INTEGER NOT NULL,signature TEXT UNIQUE,doc TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS weekly(issue INTEGER PRIMARY KEY,doc TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS event_links(item TEXT PRIMARY KEY,event TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS signals(key TEXT PRIMARY KEY,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,url TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS signals(key TEXT PRIMARY KEY,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,url TEXT NOT NULL,severity TEXT NOT NULL DEFAULT 'info',status TEXT NOT NULL DEFAULT 'open');
+ CREATE TABLE IF NOT EXISTS feed_cache(url TEXT PRIMARY KEY,etag TEXT NOT NULL DEFAULT '',last_modified TEXT NOT NULL DEFAULT '',fetched_at INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS watcher_state(id TEXT PRIMARY KEY,hash TEXT NOT NULL,snippet TEXT NOT NULL DEFAULT '',checked_at INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS item_embeddings(id TEXT PRIMARY KEY,model TEXT NOT NULL,vec BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS story_entities(item_id TEXT NOT NULL,slug TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(item_id,slug));
+ CREATE INDEX IF NOT EXISTS idx_story_entities_slug ON story_entities(slug);
  CREATE TABLE IF NOT EXISTS channels(url TEXT PRIMARY KEY,kind TEXT NOT NULL,title TEXT NOT NULL,state TEXT NOT NULL,origin TEXT NOT NULL,note TEXT NOT NULL,added INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS essays(id TEXT PRIMARY KEY,doc TEXT NOT NULL,translated TEXT NOT NULL DEFAULT '');
  CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(id UNINDEXED,body);")?;
+        let _ = db.execute(
+            "ALTER TABLE signals ADD COLUMN severity TEXT NOT NULL DEFAULT 'info'",
+            [],
+        );
+        let _ = db.execute(
+            "ALTER TABLE signals ADD COLUMN status TEXT NOT NULL DEFAULT 'open'",
+            [],
+        );
         factory::runtime::ensure_schema(&db)?;
         memory::ensure_schema(&db)?;
         done.insert(key);
@@ -491,6 +507,12 @@ async fn main() -> Result<()> {
             }
             mcp::serve_stdio(std::path::Path::new(dir)).await?;
         }
+        "mcp-pulse" => {
+            if let Some(home) = args.get(2) {
+                std::env::set_current_dir(home)?;
+            }
+            mcp::serve_pulse_stdio().await?;
+        }
         "essays" => essays::refresh(&config()?).await?,
         "translate" => essays::translate(args.get(2).context("Укажите ID текста")?).await?,
         "backup" => ops::backup(&config()?)?,
@@ -528,7 +550,7 @@ async fn main() -> Result<()> {
             reader::export(&i)?
         }
         _ => bail!(
-            "porf [init [PRESET]|check|audit|pause|resume|tick|retry RUN|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|search QUERY|research TOPIC]"
+            "porf [init [PRESET]|check|audit|pause|resume|tick|retry RUN|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|mcp-pulse|search QUERY|research TOPIC]"
         ),
     }
     Ok(())

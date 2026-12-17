@@ -107,6 +107,17 @@ fn line(story: &Story, l: &Likes, p: &pulse::Settings, stamp: i64) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let mut notes = esc(&story.topics.join(" · "));
+    if let Some(bs) = &story.blindspot {
+        if !notes.is_empty() {
+            notes.push_str(" · ");
+        }
+        write!(
+            notes,
+            r#"<span class="bs-tag">Blindspot: {}</span>"#,
+            esc(bs)
+        )
+        .unwrap();
+    }
     if story.items.len() > 1 {
         if !notes.is_empty() {
             notes.push_str(" · ");
@@ -118,6 +129,25 @@ fn line(story: &Story, l: &Likes, p: &pulse::Settings, stamp: i64) -> String {
             names(story)
         )
         .unwrap();
+    }
+    if !story.entities.is_empty() {
+        let ents = story
+            .entities
+            .iter()
+            .take(4)
+            .map(|e| {
+                format!(
+                    r#"<a class="ent-chip" href="/entity/{}">{}</a>"#,
+                    esc(&e.slug),
+                    esc(&e.name)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !notes.is_empty() {
+            notes.push_str(" · ");
+        }
+        notes.push_str(&ents);
     }
     format!(
         r#"<div class="wireitem" data-key="{}" data-tags="{ids}" data-stamp="{}" data-type="{}"><div><time>{}</time><label>{}</label>{}</div><div><a href="{}" target="_blank" rel="noreferrer">{}</a><small>{notes}</small></div>{}</div>"#,
@@ -133,17 +163,50 @@ fn line(story: &Story, l: &Likes, p: &pulse::Settings, stamp: i64) -> String {
     )
 }
 /// Сигналы и сюжеты, о которых пишут сразу несколько источников.
-fn top(stories: &[Story], stamp: i64) -> Result<String> {
+fn top(stories: &[Story], p: &pulse::Settings, stamp: i64) -> Result<String> {
     let recent = |at: i64| stamp - at < 2 * 86400;
-    let signals: String = signals::recent(6)?
+    let topic_index = |key: &str| -> Option<usize> {
+        let topic_name = key.split(':').nth(1)?;
+        p.topics.keys().position(|k| k == topic_name)
+    };
+    let signals: String = signals::recent(10)?
         .iter()
         .filter(|x| recent(x.at))
         .map(|x| {
+            let kind_badge = match x.kind.as_str() {
+                "watchlist" => "Watchlist",
+                "velocity" => "Ускорение 3ч",
+                "spike" => "Всплеск",
+                "novelty" => "Новая волна",
+                _ => "Подхвачено",
+            };
+            let sev_cls = match x.severity.as_str() {
+                "critical" => "sig-crit",
+                "high" => "sig-high",
+                _ => "sig-info",
+            };
+            let spike_attr = if matches!(x.kind.as_str(), "spike" | "velocity") {
+                topic_index(&x.key)
+                    .map(|idx| format!(r#" data-spike-topic="{idx}""#))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let link = if x.url.is_empty() {
+                format!(
+                    r##"<a href="#wire"{spike_attr}><b>{}</b></a>"##,
+                    esc(&x.title)
+                )
+            } else {
+                format!(
+                    r#"<a href="{}" target="_blank" rel="noreferrer"><b>{}</b></a>"#,
+                    esc(&x.url),
+                    esc(&x.title)
+                )
+            };
             format!(
-                r##"<a class="signal" href="{}"><label>{}</label><b>{}</b><span>{} · {}</span></a>"##,
-                if x.url.is_empty() { "#wire".into() } else { esc(&x.url) },
-                if x.kind == "spike" { "Всплеск" } else { "Подхвачено" },
-                esc(&x.title),
+                r#"<div class="signal {sev_cls}" data-sig-key="{}"><div class="sig-head"><label>{kind_badge}</label><span class="sig-acts"><button type="button" class="btn-sm" data-sig-act="ack" title="Подтвердить">✓</button><button type="button" class="btn-sm" data-sig-act="muted" title="Скрыть">×</button></span></div>{link}<span>{} · {}</span></div>"#,
+                esc(&x.key),
                 esc(&x.detail),
                 datetime(x.at)
             )
@@ -158,8 +221,13 @@ fn top(stories: &[Story], stamp: i64) -> Result<String> {
         .iter()
         .take(8)
         .map(|x| {
+            let bs = x
+                .blindspot
+                .as_deref()
+                .map(|b| format!(r#" · <span class="bs-tag">Blindspot: {}</span>"#, esc(b)))
+                .unwrap_or_default();
             format!(
-                r#"<div class="topstory"><label>{}{}</label><h3><a href="{}" target="_blank" rel="noreferrer">{}</a></h3><small>{} · {}</small></div>"#,
+                r#"<div class="topstory"><label>{}{}{bs}</label><h3><a href="{}" target="_blank" rel="noreferrer">{}</a></h3><small>{} · {}</small></div>"#,
                 i18n::plural(x.sources, ["источник", "источника", "источников"]),
                 x.topics.first().map(|t| format!(" · {}", esc(t))).unwrap_or_default(),
                 esc(&x.lead().url),
@@ -173,15 +241,20 @@ fn top(stories: &[Story], stamp: i64) -> Result<String> {
         return Ok(String::new());
     }
     Ok(format!(
-        r#"<section id="headlines"><h2>Главное за двое суток</h2><p>Темы, которые растут быстрее обычного, и сюжеты, о которых пишут сразу несколько источников.</p><div class="signals">{signals}</div><div class="topstories">{leading}</div></section>"#
+        r#"<section id="headlines"><h2>Главное за двое суток</h2><p>Сигналы watchlists, ускорения, всплески, новые волны и сюжеты с несколькими источниками.</p><div class="signals">{signals}</div><div class="topstories">{leading}</div></section>"#
     ))
 }
-/// Пульс для программ: сигналы, сюжеты за неделю и темы.
+/// Пульс для программ: сигналы, сюжеты за неделю, сущности и темы.
 pub(super) fn api() -> Result<serde_json::Value> {
     let p = config()?.pulse.context("Мониторинг отключён")?;
     let stamp = pulse::now();
     let stories = stories::recent(&p, stamp - 7 * 86400, stamp)?;
-    Ok(json!({"signals":signals::recent(50)?,"stories":stories,"topics":p.topics}))
+    Ok(json!({
+        "signals": signals::recent(50)?,
+        "stories": stories,
+        "entities": entities::top(7, 25)?,
+        "topics": p.topics
+    }))
 }
 pub(super) fn page() -> Result<Html<String>> {
     let Some(p) = config()?.pulse else {
@@ -230,7 +303,21 @@ pub(super) fn page() -> Result<Html<String>> {
     s.push_str("</div>");
     s.push_str(&dynamics(&items, stamp, &p));
     s.push_str("</div>");
-    s.push_str(&top(&stories, stamp)?);
+    s.push_str(&top(&stories, &p, stamp)?);
+    let top_ents = entities::top(7, 14).unwrap_or_default();
+    if !top_ents.is_empty() {
+        s.push_str(r#"<section class="ent-bar"><label>Ключевые сущности за 7 дней</label><div class="ent-chips">"#);
+        for e in top_ents {
+            write!(
+                s,
+                r#"<a class="ent-chip" href="/entity/{}">{} <span>{}</span></a>"#,
+                esc(&e.slug),
+                esc(&e.name),
+                e.count
+            )?;
+        }
+        s.push_str("</div></section>");
+    }
     write!(
         s,
         r#"<section id="liked"><h2>Мои заявки</h2><p>Отметьте событие сердцем. {PERSONA} выберет один сюжет на неделю и проверит его по нескольким источникам. Связанные лайки усиливают тему. Остальные заявки останутся здесь.</p><div id="queue">"#
@@ -271,6 +358,81 @@ pub(super) async fn heart_update(Route(id): Route<String>, Form(action): Form<Ac
         Ok(()) => StatusCode::OK.into_response(),
         Err(_) => StatusCode::CONFLICT.into_response(),
     }
+}
+#[derive(Deserialize)]
+pub(super) struct SignalStatusForm {
+    key: String,
+    status: String,
+}
+pub(super) async fn signal_status(Form(f): Form<SignalStatusForm>) -> Response {
+    match signals::set_status(&f.key, &f.status) {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
+    let (name, items, co) = entities::timeline(slug, 60)?;
+    let mut s = format!(
+        r#"<div class="line"><a class="back" href="/pulse">← Пульс</a><label>Сущность · {}</label></div><h1>{}</h1>"#,
+        i18n::plural(items.len(), ["упоминание", "упоминания", "упоминаний"]),
+        esc(&name)
+    );
+    if !co.is_empty() {
+        s.push_str(r#"<div class="ent-bar"><label>Часто рядом</label><div class="ent-chips">"#);
+        for e in &co {
+            write!(
+                s,
+                r#"<a class="ent-chip" href="/entity/{}">{} <span>{}</span></a>"#,
+                esc(&e.slug),
+                esc(&e.name),
+                e.count
+            )?;
+        }
+        s.push_str("</div></div>");
+    }
+    // Related published articles from the edition archive
+    let needle = name.to_lowercase();
+    let mut matched_articles = String::new();
+    for (num, issue) in archive()? {
+        for a in issue.articles {
+            let hay = format!("{} {} {}", a.story.title, a.story.lead, a.thread).to_lowercase();
+            if hay.contains(&needle) {
+                let _ = write!(
+                    matched_articles,
+                    r#"<a class="row" href="/read/{}"><time>№ {num:03} · {}</time><div><span>{}</span><h3>{}</h3></div></a>"#,
+                    a.id,
+                    day(&issue.date),
+                    esc(&a.section),
+                    esc(&a.story.title)
+                );
+            }
+        }
+    }
+    if !matched_articles.is_empty() {
+        write!(
+            s,
+            "<section><h2>В выпусках {NAME}</h2>{matched_articles}</section>"
+        )?;
+    }
+    s.push_str("<section><h2>Хронология Пульса</h2>");
+    if items.is_empty() {
+        s.push_str("<p>Упоминаний этой сущности за последние 60 дней не найдено.</p>");
+    } else {
+        for i in &items {
+            write!(
+                s,
+                r#"<div class="wireitem"><div><time>{}</time><label>{}</label>{}</div><div><a href="{}" target="_blank" rel="noreferrer">{}</a><small>{}</small></div></div>"#,
+                datetime(i.at),
+                kind(i),
+                source(i),
+                esc(&i.url),
+                esc(&i.title),
+                esc(&cut(&i.text, 180))
+            )?;
+        }
+    }
+    s.push_str("</section>");
+    Ok(shell(&name, s))
 }
 pub(super) async fn refresh() -> Response {
     background(tokio::spawn(async {

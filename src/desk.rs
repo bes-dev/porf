@@ -96,22 +96,74 @@ async fn verify_public_dns(url: &Url) -> Result<()> {
 }
 pub(crate) async fn load(client: &Client, url: &str) -> Result<Vec<u8>> {
     let started = std::time::Instant::now();
-    let result = download(client, url).await;
+    let result = download(client, url, None, false).await;
     let ms = started.elapsed().as_millis() as u64;
     let (level, msg) = match &result {
-        Ok(b) => ("info", format!("{url} · {} КБ · {ms} мс", b.len() / 1024)),
+        Ok(Some(b)) => ("info", format!("{url} · {} КБ · {ms} мс", b.len() / 1024)),
+        Ok(None) => ("info", format!("{url} · 304 · {ms} мс")),
+        Err(e) => ("warn", format!("{url} · {e:#}")),
+    };
+    journal::write(level, "fetch", &msg, json!({"url":url,"ms":ms}), "");
+    result?.context("Пустой ответ сервера")
+}
+
+/// Условная загрузка с поддержкой `If-None-Match` (ETag) и `If-Modified-Since` из SQLite `feed_cache`.
+/// Возвращает `Ok(None)` при `304 Not Modified`.
+pub(crate) async fn load_conditional(client: &Client, url: &str) -> Result<Option<Vec<u8>>> {
+    let started = std::time::Instant::now();
+    let cache: Option<(String, String)> = db().ok().and_then(|d| {
+        d.query_row(
+            "SELECT etag, last_modified FROM feed_cache WHERE url=?",
+            [url],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    });
+    let result = download(client, url, cache.as_ref(), true).await;
+    let ms = started.elapsed().as_millis() as u64;
+    let (level, msg) = match &result {
+        Ok(Some(b)) => ("info", format!("{url} · {} КБ · {ms} мс", b.len() / 1024)),
+        Ok(None) => ("info", format!("{url} · 304 Not Modified · {ms} мс")),
         Err(e) => ("warn", format!("{url} · {e:#}")),
     };
     journal::write(level, "fetch", &msg, json!({"url":url,"ms":ms}), "");
     result
 }
-async fn download(client: &Client, url: &str) -> Result<Vec<u8>> {
+
+async fn download(
+    client: &Client,
+    url: &str,
+    cond: Option<&(String, String)>,
+    save_cache: bool,
+) -> Result<Option<Vec<u8>>> {
     let mut current = canonical(url)?;
     let mut response = None;
-    for _ in 0..=5 {
+    for hop in 0..=5 {
         let parsed = Url::parse(&current)?;
         verify_public_dns(&parsed).await?;
-        let resp = client.get(current.as_str()).send().await?;
+        let mut req = client.get(current.as_str());
+        if hop == 0
+            && let Some((etag, last_mod)) = cond
+        {
+            if !etag.is_empty() {
+                req = req.header("If-None-Match", etag.as_str());
+            }
+            if !last_mod.is_empty() {
+                req = req.header("If-Modified-Since", last_mod.as_str());
+            }
+        }
+        let resp = req.send().await?;
+        if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
+            if let Ok(d) = db() {
+                let _ = d.execute(
+                    "UPDATE feed_cache SET fetched_at=unixepoch() WHERE url=?",
+                    [url],
+                );
+            }
+            return Ok(None);
+        }
         if resp.status().is_redirection()
             && let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok())
         {
@@ -123,12 +175,35 @@ async fn download(client: &Client, url: &str) -> Result<Vec<u8>> {
         break;
     }
     let mut response = response.context("Слишком много перенаправлений")?;
+    if save_cache {
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let last_mod = response
+            .headers()
+            .get("last-modified")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        if (!etag.is_empty() || !last_mod.is_empty())
+            && let Ok(d) = db()
+        {
+            let _ = d.execute(
+                "INSERT INTO feed_cache(url,etag,last_modified,fetched_at) VALUES(?1,?2,?3,unixepoch())
+                 ON CONFLICT(url) DO UPDATE SET etag=excluded.etag,last_modified=excluded.last_modified,fetched_at=excluded.fetched_at",
+                params![url, etag, last_mod],
+            );
+        }
+    }
     let mut body = Vec::new();
     while let Some(b) = response.chunk().await? {
         ensure!(body.len() + b.len() < 12_000_000, "Страница слишком велика");
         body.extend(b)
     }
-    Ok(body)
+    Ok(Some(body))
 }
 pub(crate) fn extract(bytes: &[u8]) -> (String, String) {
     let doc = Html::parse_document(&String::from_utf8_lossy(bytes));
@@ -193,10 +268,16 @@ pub async fn scout(c: &Config) -> Result<()> {
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for f in &c.feeds {
-        let feed = match load(&cl, f)
-            .await
-            .and_then(|b| Ok(feed_rs::parser::parse(&b[..])?))
-        {
+        let raw = match load_conditional(&cl, f).await {
+            Ok(Some(b)) => b,
+            Ok(None) => continue,
+            Err(e) => {
+                warnings.push(Url::parse(f)?.host_str().unwrap_or_default().to_owned());
+                warn!("desk", "{f}: {e}");
+                continue;
+            }
+        };
+        let feed = match feed_rs::parser::parse(&raw[..]) {
             Ok(x) => x,
             Err(e) => {
                 warnings.push(Url::parse(f)?.host_str().unwrap_or_default().to_owned());

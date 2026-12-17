@@ -132,6 +132,8 @@ fn curate_wire(items: Vec<Item>) -> Vec<Item> {
 #[allow(clippy::too_many_arguments)]
 fn render_pulse_rail_item(
     i: &Item,
+    sources_count: usize,
+    blindspot: Option<&str>,
     now: i64,
     tag_ids: &str,
     liked: bool,
@@ -140,6 +142,14 @@ fn render_pulse_rail_item(
 ) -> String {
     let dot = source_dot(&i.source, &i.kind);
     let rel = relative_time(i.at, now);
+    let multi = if sources_count > 1 {
+        format!(r#"<span class="pr-multi">{sources_count} ист.</span>"#)
+    } else {
+        String::new()
+    };
+    let bs = blindspot
+        .map(|b| format!(r#"<span class="bs-tag">{}</span>"#, esc(b)))
+        .unwrap_or_default();
 
     let headline = if i.url.is_empty() {
         format!(r#"<span class="pr-title">{}</span>"#, esc(&i.title))
@@ -196,7 +206,7 @@ fn render_pulse_rail_item(
     format!(
         r#"<div class="ss-entry pr-item" data-id="{}" data-kind="{}" data-tags="{tag_ids}" data-liked="{liked}" data-stamp="{}">
   <div class="pr-top">
-    <span class="pr-src"><time title="{}">{rel}</time><span class="dot {dot}"></span><b>{}</b></span>
+    <span class="pr-src"><time title="{}">{rel}</time><span class="dot {dot}"></span><b>{}</b>{multi}{bs}</span>
     <span class="ss-actions">{heart}{save}{dig}{del}</span>
   </div>
   {headline}
@@ -218,9 +228,29 @@ pub(super) fn home() -> Result<Html<String>> {
     let now = pulse::now();
     let today = Local::now().date_naive().to_string();
     let likes = pulse::likes().unwrap_or_default();
-    let raw_wire = pulse::unique(pulse::items(now - 14 * 86400, now + 60).unwrap_or_default());
-    let wire_items = curate_wire(raw_wire.clone());
-    let latest_stamp = wire_items.first().map(|i| i.at).unwrap_or(0);
+    let clustered = c
+        .pulse
+        .as_ref()
+        .and_then(|p| stories::recent(p, now - 14 * 86400, now).ok());
+    let wire_items: Vec<(Item, usize, Option<String>)> = if let Some(list) = clustered {
+        let mut seen_repos = HashSet::new();
+        list.into_iter()
+            .filter_map(|st| {
+                let lead = st.lead().clone();
+                if lead.kind == "release" && !seen_repos.insert(lead.source.clone()) {
+                    return None;
+                }
+                Some((lead, st.sources, st.blindspot))
+            })
+            .collect()
+    } else {
+        let raw_wire = pulse::unique(pulse::items(now - 14 * 86400, now + 60).unwrap_or_default());
+        curate_wire(raw_wire)
+            .into_iter()
+            .map(|i| (i, 1, None))
+            .collect()
+    };
+    let latest_stamp = wire_items.first().map(|(i, _, _)| i.at).unwrap_or(0);
 
     let starred_ids: HashSet<String> = d
         .prepare("SELECT id FROM marks WHERE star=1")?
@@ -295,8 +325,9 @@ pub(super) fn home() -> Result<Html<String>> {
     } else if !wire_items.is_empty() {
         let lead = wire_items
             .iter()
-            .find(|i| i.kind == "news" && i.text.chars().count() > 140)
+            .find(|(i, _, _)| i.kind == "news" && i.text.chars().count() > 140)
             .or_else(|| wire_items.first())
+            .map(|(i, _, _)| i)
             .unwrap();
         hero_ids.insert(lead.id.clone());
 
@@ -313,9 +344,9 @@ pub(super) fn home() -> Result<Html<String>> {
 
         s.push_str(r#"<div class="sec-row">"#);
         for want_kind in ["paper", "release", "news"] {
-            if let Some(item) = wire_items
+            if let Some((item, _, _)) = wire_items
                 .iter()
-                .find(|i| i.kind == want_kind && !hero_ids.contains(&i.id))
+                .find(|(i, _, _)| i.kind == want_kind && !hero_ids.contains(&i.id))
             {
                 hero_ids.insert(item.id.clone());
                 let ex = snippet(&item.text, 105);
@@ -405,12 +436,12 @@ pub(super) fn home() -> Result<Html<String>> {
 </form>"#,
     );
 
-    let mut feed_entries: Vec<(i64, Item)> = wire_items
+    let mut feed_entries: Vec<(i64, Item, usize, Option<String>)> = wire_items
         .iter()
-        .filter(|i| !hero_ids.contains(&i.id))
+        .filter(|(i, _, _)| !hero_ids.contains(&i.id))
         .take(100)
         .cloned()
-        .map(|i| (i.at, i))
+        .map(|(i, cnt, bs)| (i.at, i, cnt, bs))
         .collect();
     feed_entries.sort_by_key(|a| std::cmp::Reverse(a.0));
 
@@ -431,7 +462,7 @@ pub(super) fn home() -> Result<Html<String>> {
         for (idx, name) in p.topics.keys().enumerate() {
             let count = feed_entries
                 .iter()
-                .filter(|(_, i)| pulse::tags(i, p).contains(&name.as_str()))
+                .filter(|(_, i, _, _)| pulse::tags(i, p).contains(&name.as_str()))
                 .count();
             if count > 0 {
                 ranked.push((count, idx, name));
@@ -458,7 +489,7 @@ pub(super) fn home() -> Result<Html<String>> {
 <div class="pr-scroll"><div id="tweets" class="pr-list">"#,
     );
 
-    for (_, item) in &feed_entries {
+    for (_, item, sources_count, blindspot) in &feed_entries {
         let tags = c
             .pulse
             .as_ref()
@@ -477,7 +508,14 @@ pub(super) fn home() -> Result<Html<String>> {
         };
         let starred = starred_ids.contains(&item.id);
         s.push_str(&render_pulse_rail_item(
-            item, now, &tag_ids, liked, pub_id, starred,
+            item,
+            *sources_count,
+            blindspot.as_deref(),
+            now,
+            &tag_ids,
+            liked,
+            pub_id,
+            starred,
         ));
     }
     s.push_str(r#"</div></div><div class="pr-foot"><span>♡ номер · ☆ полка · ⚡ разбор</span><a href="/pulse">Все события ↗</a></div></aside></div>"#);

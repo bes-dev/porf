@@ -818,6 +818,11 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/pulse", get(|| async { render(pulse_page::page()) }))
         .route("/pulse/like/{id}", post(pulse_page::heart_update))
         .route("/pulse/refresh", post(pulse_page::refresh))
+        .route("/signals/status", post(pulse_page::signal_status))
+        .route(
+            "/entity/{slug}",
+            get(|Route(slug): Route<String>| async move { render(pulse_page::entity_page(&slug)) }),
+        )
         .route("/health", get(health))
         .route(
             "/api/pulse",

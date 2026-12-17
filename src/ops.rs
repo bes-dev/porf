@@ -3,6 +3,52 @@ use chrono::{Days, NaiveDate, NaiveDateTime};
 use rusqlite::OptionalExtension;
 use std::path::Path;
 
+pub async fn notify_channels(c: &Config, title: &str, detail: &str, url: &str, priority: &str) {
+    let text = if url.is_empty() {
+        format!("{NAME} · {title}\n{detail}")
+    } else {
+        format!("{NAME} · {title}\n{detail}\n{url}")
+    };
+    let _ = delivery::telegram_send(c, &text).await;
+    let webhook = c.alerts.webhook_url.trim();
+    if !webhook.is_empty()
+        && let Ok(cl) = desk::client()
+    {
+        let _ = cl
+            .post(webhook)
+            .json(&json!({
+                "service": NAME.to_string(),
+                "title": title,
+                "detail": detail,
+                "url": url,
+                "priority": priority,
+                "text": text,
+                "stamp": Local::now().timestamp()
+            }))
+            .send()
+            .await;
+    }
+    let ntfy = c.alerts.ntfy_url.trim();
+    if !ntfy.is_empty()
+        && let Ok(cl) = desk::client()
+    {
+        let ntfy_prio = match priority {
+            "critical" => "urgent",
+            "high" => "high",
+            _ => "default",
+        };
+        let mut req = cl
+            .post(ntfy)
+            .header("Title", format!("{NAME}: {title}"))
+            .header("Priority", ntfy_prio)
+            .body(detail.to_owned());
+        if !url.is_empty() {
+            req = req.header("Click", url);
+        }
+        let _ = req.send().await;
+    }
+}
+
 pub async fn alert(c: &Config, key: &str, title: &str, detail: &str) {
     static SENT: OnceLock<Mutex<std::collections::HashMap<String, i64>>> = OnceLock::new();
     let now = Local::now().timestamp();
@@ -17,24 +63,7 @@ pub async fn alert(c: &Config, key: &str, title: &str, detail: &str) {
         map.insert(key.to_owned(), now);
     }
     warn!("alert", "{title}: {detail}");
-    let text = format!("⚠ {NAME} · {title}\n{detail}");
-    let _ = delivery::telegram_send(c, &text).await;
-    let url = c.alerts.webhook_url.trim();
-    if !url.is_empty()
-        && let Ok(cl) = desk::client()
-    {
-        let _ = cl
-            .post(url)
-            .json(&json!({
-                "service": NAME.to_string(),
-                "title": title,
-                "detail": detail,
-                "text": text,
-                "stamp": now
-            }))
-            .send()
-            .await;
-    }
+    notify_channels(c, &format!("⚠ {title}"), detail, "", "high").await;
 }
 
 pub fn check_quota(limit: usize) -> Result<()> {
