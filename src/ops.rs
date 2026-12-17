@@ -405,21 +405,126 @@ pub async fn schedule() {
 pub fn status() -> Result<serde_json::Value> {
     let d = db()?;
     let c = config()?;
+    let latest_issue = last_published()?;
+    let issues_count: i64 = d.query_row("SELECT COUNT(*) FROM issues", [], |r| r.get(0))?;
     let mut q = d.prepare(
         "SELECT job,slot,state,tries,note,changed FROM runs WHERE rowid IN (SELECT max(rowid) FROM runs GROUP BY job) ORDER BY changed DESC",
     )?;
-    let jobs = q
+    let raw_jobs: Vec<(String, String, String, u32, String, i64)> = q
         .query_map([], |r| {
-            Ok(json!({
-                "job": r.get::<_, String>(0)?,
-                "slot": r.get::<_, String>(1)?,
-                "state": r.get::<_, String>(2)?,
-                "attempts": r.get::<_, u32>(3)?,
-                "note": r.get::<_, String>(4)?,
-                "changed": r.get::<_, i64>(5)?,
-            }))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut jobs = Vec::new();
+    let mut run_map = std::collections::HashMap::new();
+    for (job, slot, state, attempts, note, changed) in raw_jobs {
+        let superseded = job == "Номер"
+            && state == "error"
+            && latest_issue
+                .as_deref()
+                .is_some_and(|day| day >= slot.as_str());
+        if !superseded {
+            jobs.push(json!({
+                "job": job,
+                "slot": slot,
+                "state": state,
+                "attempts": attempts,
+                "note": note,
+                "changed": changed,
+            }));
+        }
+        run_map.insert(job, (slot, state, note, changed, superseded));
+    }
+
+    let scan = pulse::scan()?;
+    let latest_brief = pulse::latest().ok().flatten();
+    let active_list = journal::active();
+    let active_names: HashSet<&str> = active_list.iter().map(|(_, _, w)| w.as_str()).collect();
+
+    let mut services = Vec::new();
+    for &name in &MANUAL {
+        let is_running = active_names.contains(name);
+        let jlast = journal::last("job", &format!("{name}:")).ok().flatten();
+        let mut state = "idle".to_owned();
+        let mut ts: i64 = 0;
+        let mut detail = String::new();
+
+        if let Some((slot, rstate, rnote, rchanged, superseded)) = run_map.get(name)
+            && !superseded
+        {
+            state = rstate.clone();
+            ts = *rchanged;
+            detail = if rstate == "error" && !rnote.is_empty() {
+                rnote.clone()
+            } else {
+                slot.clone()
+            };
+        }
+        if let Some((at_ms, level, msg)) = jlast {
+            let at_s = at_ms / 1000;
+            if at_s >= ts {
+                ts = at_s;
+                state = if level == "info" {
+                    "done".into()
+                } else {
+                    "error".into()
+                };
+                detail = msg
+                    .trim_start_matches(&format!("{name}:"))
+                    .trim()
+                    .to_owned();
+            }
+        }
+        if name == "Пульс"
+            && let Some((st, ok, total, ref failed)) = scan
+            && st >= ts
+        {
+            ts = st;
+            state = if ok > 0 {
+                "done".into()
+            } else {
+                "error".into()
+            };
+            detail = if failed.is_empty() {
+                format!("{ok}/{total} источников")
+            } else {
+                format!("{ok}/{total} (ошибки: {failed})")
+            };
+        }
+        if name == "Сводка"
+            && let Some(ref b) = latest_brief
+            && b.stamp >= ts
+        {
+            ts = b.stamp;
+            state = "done".into();
+            detail = b.digest.title.clone();
+        }
+        if name == "Номер"
+            && state == "idle"
+            && let Some(ref day) = latest_issue
+        {
+            state = "done".into();
+            detail = format!("выпуск {day}");
+        }
+        if is_running {
+            state = "running".into();
+        }
+        services.push(json!({
+            "name": name,
+            "state": state,
+            "at": ts,
+            "detail": detail,
+        }));
+    }
+
     let used: u32 = d
         .query_row(
             "SELECT used FROM calls WHERE day=?",
@@ -445,11 +550,10 @@ pub fn status() -> Result<serde_json::Value> {
         .optional()?
         .unwrap_or_default();
     let runs = factory::runtime::list_runs(&d, 20).unwrap_or_default();
-    let scan = pulse::scan()?;
     let pulse_scan = scan.as_ref().map(|(stamp, ok, total, failed)| {
         json!({"stamp": stamp, "ok": ok, "total": total, "failed": failed})
     });
-    let active: Vec<_> = journal::active()
+    let active: Vec<_> = active_list
         .into_iter()
         .map(|(started, scope, what)| json!({"started": started, "scope": scope, "what": what}))
         .collect();
@@ -484,6 +588,7 @@ pub fn status() -> Result<serde_json::Value> {
     };
     Ok(json!({
         "now": now_s,
+        "issues_count": issues_count,
         "pulse_checked": scan.map(|s| s.0),
         "pulse_scan": pulse_scan,
         "pulse_interval": c.pulse.as_ref().map(|p| p.interval_minutes).unwrap_or(0),
@@ -496,12 +601,12 @@ pub fn status() -> Result<serde_json::Value> {
         "active": active,
         "feeds": feeds,
         "jobs": jobs,
-        "manual_jobs": MANUAL,
+        "services": services,
         "factory_runs": runs,
         "paused": paused(),
         "used": used,
         "limit": c.daily_calls,
-        "latest": last_published()?,
+        "latest": latest_issue,
         "next": next_slot(&c).to_string(),
         "stage": stage,
         "hour": c.hour

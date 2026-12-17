@@ -40,8 +40,20 @@ case "${1:-status}" in
     put StandardOutPath "$root/var/newsroom.log"
     plutil -lint "$tmp"
     launchctl bootout "$domain/$label" 2>/dev/null || true
+    for _ in 1 2 3 4 5; do
+      launchctl print "$domain/$label" >/dev/null 2>&1 || break
+      sleep 0.3
+    done
     mv "$tmp" "$plist"
-    launchctl bootstrap "$domain" "$plist"
+    ok=0
+    for _ in 1 2 3 4 5; do
+      if launchctl bootstrap "$domain" "$plist" 2>/dev/null; then
+        ok=1
+        break
+      fi
+      sleep 1
+    done
+    [ "$ok" -eq 1 ] || launchctl bootstrap "$domain" "$plist"
     ;;
   *) echo "usage: $0 install|start|status|stop|uninstall" >&2; exit 2 ;;
 esac

@@ -22,9 +22,9 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     };
     let toggle_action = if paused { "resume" } else { "pause" };
     let toggle_label = if paused {
-        "▶ Возобновить"
+        "Возобновить"
     } else {
-        "⏸ Пауза"
+        "На паузу"
     };
 
     let (porfiry_md, xakep_md) = voice::style_files();
@@ -111,7 +111,14 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     };
 
     let obs_html = journal_page::obs_panel()?;
-    let ideas_html = ideas_panel()?;
+    let ideas_block = {
+        let raw = ideas_panel()?;
+        if raw.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<div class="cab-card">{raw}</div>"#)
+        }
+    };
     let hour_str = format!("{:02}", c.hour);
     let daily_calls = c.daily_calls;
     let porfiry_esc = esc(&porfiry_md);
@@ -223,7 +230,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
           <div class="cab-card">
             <div class="cab-card-head">
               <h3>Службы и расписание</h3>
-              <button type="button" class="btn-sm" data-control="backup">💾 Бэкап</button>
+              <button type="button" class="btn-sm" data-control="backup">Бэкап базы</button>
             </div>
             <p class="muted-sm" style="margin-bottom:10px">Любую службу можно запустить вручную в один клик.</p>
             <div id="mc-services" class="mc-services"></div>
@@ -273,7 +280,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
             </div>
             <div id="feedback-list">{fb_html}</div>
           </div>
-          {ideas_html}
+          {ideas_block}
         </div>
       </div>
     </section>

@@ -236,6 +236,21 @@ fn preview_summary_cards(run_id: &str) -> (Option<(String, String)>, String) {
         );
     }
 
+    // 4. Scout verdicts summary (for porf-scout runs)
+    if let Ok(raw) = fs::read_to_string(root.join("probe/verdicts.json"))
+        && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw)
+    {
+        let accepted = arr
+            .iter()
+            .filter(|v| v["accepted"].as_bool() == Some(true))
+            .count();
+        let _ = write!(
+            cards,
+            r#"<div class="art-sum-card"><label>Итоги разведки</label><b>Принято {accepted} из {} кандидатов</b><small>Проверены свежесть и попадание в темы Пульса</small></div>"#,
+            arr.len()
+        );
+    }
+
     (preview, cards)
 }
 
@@ -365,15 +380,27 @@ pub(super) fn body_fragment(run_id: &str) -> Result<String> {
         let dt = (stamp - prev_ts).max(0);
         prev_ts = *stamp;
         let (st_txt, _) = status_meta(status);
+        let inst_clean = if instance == "[]" || instance.is_empty() {
+            "—".to_owned()
+        } else {
+            format!(
+                "#{}",
+                instance
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .parse::<usize>()
+                    .map(|n| n + 1)
+                    .unwrap_or(1)
+            )
+        };
+        let note_clean = if note == state { "" } else { note.as_str() };
         let _ = write!(
             step_rows,
-            r#"<tr class="{}"><td>{}</td><td><b>{}</b> <code class="mono-sm">{}</code></td><td>{}</td><td>+{dt} с</td><td>{st_txt}</td><td>{}</td></tr>"#,
+            r#"<tr class="{}"><td>{}</td><td><b>{}</b> <code class="mono-sm">{}</code></td><td>{inst_clean}</td><td>+{dt} с</td><td>{st_txt}</td><td>{}</td></tr>"#,
             esc(status),
             fmt_ts(*stamp),
             stage_label(state),
             esc(state),
-            esc(instance),
-            esc(note)
+            esc(note_clean)
         );
     }
 
@@ -426,6 +453,15 @@ pub(super) fn body_fragment(run_id: &str) -> Result<String> {
         format!(r#"<section class="art-sum-grid">{summary_cards}</section>"#)
     };
 
+    let tok_meta = if s.tokens > 0 {
+        format!(
+            " · токенов {} (in {} / out {})",
+            s.tokens, s.input_tokens, s.output_tokens
+        )
+    } else {
+        String::new()
+    };
+
     Ok(format!(
         r#"<header class="mc-head">
     <div class="mc-head-left">
@@ -442,7 +478,7 @@ pub(super) fn body_fragment(run_id: &str) -> Result<String> {
   <section class="cab-card">
     <div class="cab-card-head">
       <h3>Ход выполнения{parent_link}</h3>
-      <span class="mono-sm">старт {} · {} · запросов {} · токенов {} (in {} / out {})</span>
+      <span class="mono-sm">старт {} · {} · запросов {}{tok_meta}</span>
     </div>
     {stepper}
   </section>
@@ -461,9 +497,6 @@ pub(super) fn body_fragment(run_id: &str) -> Result<String> {
         fmt_ts(s.started_at),
         fmt_dur(dur),
         s.requests,
-        s.tokens,
-        s.input_tokens,
-        s.output_tokens,
         detail.steps.len(),
         esc(&bus_json)
     ))

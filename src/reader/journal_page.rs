@@ -174,16 +174,18 @@ fn models_card(since: i64) -> Result<String> {
             } else {
                 "—".into()
             };
+            let toks = if m.tokens > 0 {
+                format!("{} ({}+{})", m.tokens, m.input_tokens, m.output_tokens)
+            } else {
+                "—".into()
+            };
             format!(
-                r#"<tr class="{}"><td>{}</td><td>{}</td><td>{}</td><td>{:.1} с</td><td>{} ({}+{})</td><td>{cost}</td><td>{}</td></tr>"#,
+                r#"<tr class="{}"><td>{}</td><td>{}</td><td>{}</td><td>{:.1} с</td><td>{toks}</td><td>{cost}</td><td>{}</td></tr>"#,
                 if m.failed > 0 { "warn" } else { "" },
                 esc(&m.role),
                 esc(&m.backend),
                 m.calls,
                 f64::from(m.ms) / 1000.0,
-                m.tokens,
-                m.input_tokens,
-                m.output_tokens,
                 m.failed
             )
         })
@@ -226,11 +228,15 @@ fn eval_card() -> Result<String> {
     );
     out += &line("", "ОТК с первого прохода", &first_pass);
     out += &line("", "Среднее число кругов ОТК", &avg_iters);
-    out += &line(
-        "",
-        "Всего запросов / токенов фабрики",
-        &format!("{} / {}", st.total_requests, st.total_tokens),
-    );
+    if st.total_tokens > 0 {
+        out += &line(
+            "",
+            "Всего запросов / токенов фабрики",
+            &format!("{} / {}", st.total_requests, st.total_tokens),
+        );
+    } else {
+        out += &line("", "Всего запросов фабрики", &st.total_requests.to_string());
+    }
     Ok(out)
 }
 /// Единая панель наблюдаемости источников, моделей и качества для вкладки `/desk#sources`.
@@ -312,21 +318,23 @@ pub(super) fn page() -> Result<Html<String>> {
         .map(|s| format!("<option>{}</option>", esc(s)))
         .collect();
     Ok(shell(
-        "Журнал редакции",
+        "Сырые логи",
         format!(
             r#"<div class="journal">
-<div class="cab-top"><div class="cab-top-left"><h1>Журнал редакции</h1></div><nav class="cab-tabs"><a class="cab-jump" href="/desk">← Кабинет</a></nav></div>
-<form id="jn-add" class="inline-form"><input name="url" required placeholder="Адрес RSS/Atom, запрос Hacker News или owner/repo" aria-label="Новый источник"><button class="btn-sm">Добавить источник</button><output></output></form>
-<details class="cab-details"><summary>Импорт / экспорт OPML</summary><p class="mono-sm"><a href="/opml.xml">Скачать текущий OPML ↗</a></p><form id="jn-opml" action="/opml/import" class="cab-form"><textarea name="opml" rows="4" placeholder="Вставьте содержимое файла .opml…" required></textarea><button class="btn-sm">Импортировать OPML</button><output></output></form></details>
-<div id="jn-panels">{}</div>
-<section class="cab-card"><div class="cab-card-head"><h3>Лог</h3>
+<header class="mc-head">
+  <div class="mc-head-left"><h1>Журнал событий и запросов</h1></div>
+  <div class="mc-head-actions">
+    <a class="cab-jump" href="/desk">← Центр управления</a>
+    <a class="cab-jump" href="/desk#sources">Источники и модели ↗</a>
+  </div>
+</header>
+<section class="cab-card"><div class="cab-card-head"><h3>Поток логов (нажмите на строку для промпта/ответа)</h3>
 <form id="jn-filter"><select name="level" aria-label="Уровень"><option value="">Все записи</option><option value="warn">Сбои и ошибки</option><option value="error">Только ошибки</option></select>
 <select name="scope" aria-label="Область"><option value="">Все области</option>{scopes}</select>
-<input type="search" name="q" placeholder="Текст или задача" aria-label="Поиск по журналу">
-<label><input type="checkbox" name="live" checked> обновлять</label></form></div>
+<input type="search" name="q" placeholder="Поиск по журналу…" aria-label="Поиск по журналу">
+<label><input type="checkbox" name="live" checked> SSE</label></form></div>
 <table class="jn-log"><tbody id="jn-rows">{}</tbody></table></section>
 </div>"#,
-            panels()?,
             rows(&journal::Filter::default())?
         ),
     ))

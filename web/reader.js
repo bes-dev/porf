@@ -268,7 +268,13 @@ if($('.cabinet')){
  };
  const GRAPH_RU={'porf-edition':'Выпуск','porf-scout':'Разведка','porf-newsroom':'Статья'};
  const fmtDur=s=>{s=Math.max(0,Math.floor(s));if(s<60)return s+' с';if(s<3600)return Math.floor(s/60)+' м '+(s%60)+' с';return Math.floor(s/3600)+' ч '+Math.floor((s%3600)/60)+' м'};
- const fmtAgo=ts=>{if(!ts)return 'ещё не было';const d=Math.max(0,Math.floor(Date.now()/1000-ts));if(d<60)return 'только что';if(d<3600)return Math.floor(d/60)+' мин назад';if(d<86400)return Math.floor(d/3600)+' ч назад';return Math.floor(d/86400)+' дн назад'};
+ const fmtAgo=ts=>{if(!ts)return 'ещё не запускалась';const d=Math.max(0,Math.floor(Date.now()/1000-ts));if(d<60)return 'только что';if(d<3600)return Math.floor(d/60)+' мин назад';if(d<86400)return Math.floor(d/3600)+' ч назад';return Math.floor(d/86400)+' дн назад'};
+ const cleanErr=raw=>{
+  if(!raw)return '';
+  const m=raw.match(/"message"\s*:\s*"([^"]+)"/);
+  const s=m?m[1]:raw;
+  return s.length>140?s.slice(0,137)+'…':s;
+ };
  const mk=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e};
  const toast=msg=>{const el=$('#signal')||$('#run-act-out');if(!el)return;el.textContent=msg;el.classList.add('show');clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove('show'),6000)};
 
@@ -429,7 +435,7 @@ if($('.cabinet')){
 
  function renderRunCard(fr,nowTs){
   const [stTxt,stCls]=STATUS_RU[fr.status]||[fr.status,'is-muted'];
-  const card=mk('article','run-card '+stCls);
+  const card=mk('div','run-card '+stCls);
   card.dataset.runId=fr.run_id;
 
   const top=mk('div','rc-top');
@@ -465,22 +471,26 @@ if($('.cabinet')){
   const meta=mk('div','rc-meta');
   const stageName=STAGE_RU[fr.state]||fr.state;
   const dur=fmtDur((fr.status==='running'?nowTs:fr.updated_at)-fr.started_at);
-  const msg=liveRunMsg.get(fr.run_id)||fr.note||'';
-  meta.append(mk('span','rc-stage','Этап: '+stageName+(msg?' · '+msg:'')));
-  meta.append(mk('span','mono-sm',dur+' · '+fr.requests+' запр. · '+fr.tokens+' ток.'));
+  const rawMsg=liveRunMsg.get(fr.run_id)||fr.note||'';
+  const msg=cleanErr(rawMsg);
+  const stageLine=(msg&&msg!==stageName&&!(fr.status==='done'&&msg==='Готово'))
+   ?('Этап: '+stageName+' · '+msg)
+   :(fr.status==='done'?'Завершено '+fmtAgo(fr.updated_at):'Этап: '+stageName);
+  meta.append(mk('span','rc-stage',stageLine));
+  meta.append(mk('span','mono-sm',dur+' · '+fr.requests+' запр.'+(fr.tokens>0?' · '+fr.tokens+' ток.':'')));
   card.append(meta);
 
   const acts=mk('div','rc-actions');
   if(fr.status==='waiting_human'){
-   const b=mk('button','btn-sm btn-primary','✓ Утвердить и опубликовать');
+   const b=mk('button','btn-sm btn-primary','Утвердить и опубликовать');
    b.type='button';b.dataset.runAct='approve';b.dataset.runId=fr.run_id;acts.append(b);
   }
   if(fr.status==='running'){
-   const b=mk('button','btn-sm btn-ghost','⏹ Остановить');
+   const b=mk('button','btn-sm btn-ghost','Остановить');
    b.type='button';b.dataset.runAct='cancel';b.dataset.runId=fr.run_id;acts.append(b);
   }
   if(['error','interrupted','cancelled','rejected'].includes(fr.status)){
-   const b=mk('button','btn-sm btn-primary','↻ Продолжить');
+   const b=mk('button','btn-sm btn-primary','Продолжить');
    b.type='button';b.dataset.runAct='retry';b.dataset.runId=fr.run_id;acts.append(b);
   }
   if(fr.status==='done'&&fr.published_id){
@@ -515,14 +525,14 @@ if($('.cabinet')){
   const items=[];
   for(const fr of d.factory_runs||[]){
    if(fr.status==='waiting_human'){
-    items.push({cls:'is-warn',label:'Ждёт утверждения',title:fr.title,detail:fr.note||'Материал готов к публикации',act:{text:'✓ Утвердить',runAct:'approve',runId:fr.run_id},href:'/runs/'+encodeURIComponent(fr.run_id)});
+    items.push({cls:'is-warn',label:'Ждёт утверждения',title:fr.title,detail:cleanErr(fr.note)||'Материал готов к публикации',act:{text:'Утвердить',runAct:'approve',runId:fr.run_id},href:'/runs/'+encodeURIComponent(fr.run_id)});
    }else if(fr.status==='error'||fr.status==='interrupted'){
-    items.push({cls:'is-err',label:fr.status==='error'?'Сбой конвейера':'Прервано',title:fr.title,detail:'Этап: '+(STAGE_RU[fr.state]||fr.state)+(fr.note?' · '+fr.note:''),act:{text:'↻ Продолжить',runAct:'retry',runId:fr.run_id},href:'/runs/'+encodeURIComponent(fr.run_id)});
+    items.push({cls:'is-err',label:fr.status==='error'?'Сбой конвейера':'Прервано',title:fr.title,detail:'Этап: '+(STAGE_RU[fr.state]||fr.state)+(fr.note?' · '+cleanErr(fr.note):''),act:{text:'Продолжить',runAct:'retry',runId:fr.run_id},href:'/runs/'+encodeURIComponent(fr.run_id)});
    }
   }
   for(const j of d.jobs||[]){
    if(j.state==='error'){
-    items.push({cls:'is-err',label:'Сбой службы',title:j.job+' ('+j.slot+')',detail:j.note||'Ошибка выполнения',job:j.job});
+    items.push({cls:'is-err',label:'Сбой службы',title:j.job+' ('+j.slot+')',detail:cleanErr(j.note)||'Ошибка выполнения',job:j.job});
    }
   }
   if((d.failing_sources||0)>0){
@@ -538,22 +548,22 @@ if($('.cabinet')){
   const grid=mk('div','mc-att-grid');
   for(const it of items){
    const c=mk('div','mc-att-card '+it.cls);
-   const copy=mk('div','');
+   const copy=mk('div','mc-att-copy');
    copy.append(mk('label','',it.label),mk('b','',it.title),mk('small','',it.detail));
-   const acts=mk('div','cab-actions');
+   const acts=mk('div','mc-att-acts');
    if(it.act){
     const b=mk('button','btn-sm btn-primary',it.act.text);
     b.type='button';b.dataset.runAct=it.act.runAct;b.dataset.runId=it.act.runId;acts.append(b);
    }
    if(it.job){
-    const b=mk('button','btn-sm btn-primary','▶ Повторить');
+    const b=mk('button','btn-sm btn-primary','Повторить');
     b.type='button';b.dataset.runJob=it.job;acts.append(b);
    }
    if(it.href){
     const a=mk('a','btn-sm btn-link','Открыть →');a.href=it.href;acts.append(a);
    }
    if(it.jumpTab){
-    const b=mk('button','btn-sm','Открыть источники →');b.type='button';b.dataset.jumpTab=it.jumpTab;acts.append(b);
+    const b=mk('button','btn-sm','Источники →');b.type='button';b.dataset.jumpTab=it.jumpTab;acts.append(b);
    }
    c.append(copy,acts);grid.append(c);
   }
@@ -562,23 +572,24 @@ if($('.cabinet')){
 
  function renderServices(d){
   const box=$('#mc-services');if(!box)return;
-  const byJob=new Map((d.jobs||[]).map(j=>[j.job,j]));
-  const activeNames=new Set((d.active||[]).map(a=>a.what));
-  const list=d.manual_jobs||['Пульс','Сводка','Источники','Эссеисты','Номер','Колонка','Обзор недели','Разведка','Копия'];
+  const list=d.services||[];
   box.replaceChildren();
-  for(const name of list){
-   const j=byJob.get(name);
-   const isRun=activeNames.has(name)||(j&&j.state==='running');
-   const stCls=isRun?'is-run':(j&&j.state==='error'?'is-err':(j&&j.state==='done'?'is-ok':'is-muted'));
+  for(const s of list){
+   const isRun=s.state==='running';
+   const stCls=isRun?'is-run':(s.state==='error'?'is-err':(s.state==='done'?'is-ok':'is-muted'));
    const row=mk('div','mc-srv '+stCls);
    const left=mk('div','mc-srv-info');
    const head=mk('div','mc-srv-head');
-   head.append(mk('span','mc-dot'),mk('b','',name));
-   const sub=isRun?'выполняется…':(j?(j.state==='error'?'ошибка · '+(j.note||j.slot):'ок · '+fmtAgo(j.changed)):'не запускалась');
+   head.append(mk('span','mc-dot'),mk('b','',s.name));
+   let sub='не запускалась';
+   if(isRun)sub='выполняется сейчас…';
+   else if(s.state==='error')sub='ошибка · '+cleanErr(s.detail);
+   else if(s.at)sub=fmtAgo(s.at)+(s.detail?' · '+cleanErr(s.detail):'');
+   else if(s.detail)sub=cleanErr(s.detail);
    left.append(head,mk('small','',sub));
-   const btn=mk('button','btn-sm','▶');
-   btn.type='button';btn.title='Запустить «'+name+'»';btn.dataset.runJob=name;
-   if(isRun)btn.disabled=true;
+   const btn=mk('button','btn-sm','Запустить');
+   btn.type='button';btn.dataset.runJob=s.name;
+   if(isRun){btn.disabled=true;btn.textContent='Идёт…'}
    row.append(left,btn);box.append(row);
   }
  }
@@ -647,11 +658,12 @@ if($('.cabinet')){
    const qv=$('#g-quota-val'), qb=$('#g-quota-bar'), qsub=$('#g-quota-sub');
    if(qv&&qb&&qsub){
     const pct=d.limit>0?Math.min(100,Math.round(d.used*100/d.limit)):0;
+    const rem=Math.max(0,(d.limit||0)-(d.used||0));
     qv.textContent=d.used+' / '+d.limit;
     qb.style.width=pct+'%';
     qb.className=pct>=90?'is-err':pct>=70?'is-warn':'';
     const cost=Number(d.cost_24h||0);
-    qsub.textContent=cost>0?'Расход за 24ч: $'+cost.toFixed(4):'Локальные вызовы без лимита';
+    qsub.textContent='Осталось '+rem+' на сегодня'+(cost>0?' · $'+cost.toFixed(4):'');
    }
 
    // Gauge 3: Pulse & sources
@@ -670,9 +682,14 @@ if($('.cabinet')){
    const evv=$('#g-quality-val'), evsub=$('#g-quality-sub');
    if(evv&&evsub){
     const ev=d.eval||{};
-    const fp=ev.newsroom_done>0?Math.round(ev.first_pass_done*100/ev.newsroom_done)+'% ОТК с 1-го раза':'ОТК: нет данных';
-    evv.textContent=fp;
-    evsub.textContent='След. номер: '+d.next+((d.pending_likes||0)>0?' · ♥ '+d.pending_likes:'');
+    if(ev.newsroom_done>0){
+     evv.textContent=Math.round(ev.first_pass_done*100/ev.newsroom_done)+'% ОТК с 1-го раза';
+    }else if((d.issues_count||0)>0){
+     evv.textContent='Выпусков: '+d.issues_count+(d.latest?' ('+d.latest+')':'');
+    }else{
+     evv.textContent='Выпусков пока нет';
+    }
+    evsub.textContent='Следующий выпуск: '+d.next+((d.pending_likes||0)>0?' · ♥ '+d.pending_likes:'');
    }
 
    // Tab badge for sources needing attention
@@ -817,33 +834,37 @@ if($('#jn-rows')){
   else tr.insertAdjacentHTML('afterend',await html('/journal/'+tr.dataset.id));
  };
  const refreshPanels=async()=>{
-  if(document.hidden)return;
+  if(!panels||document.hidden)return;
   const scrolls=[...panels.querySelectorAll('.jn-scroll')].map(el=>el.scrollTop);
   panels.innerHTML=await html('/journal/panels');
   panels.querySelectorAll('.jn-scroll').forEach((el,i)=>{if(scrolls[i])el.scrollTop=scrolls[i]});
  };
- panels.onclick=async e=>{
-  const b=e.target.closest('[data-run],[data-ch]');if(!b)return;
-  b.disabled=true;
-  if(b.dataset.run){await fetch('/control/run/'+encodeURIComponent(b.dataset.run),{method:'POST'});refreshPanels()}
-  else if(b.dataset.ch==='test'){
-   const r=await fetch('/channels/test',{method:'POST',body:new URLSearchParams({url:b.dataset.url,action:'test'})});
-   const msg=await r.text();
-   b.title=msg;
-   const out=$('#jn-add output');if(out)out.textContent=b.dataset.url+': '+msg;
-   b.disabled=false;
-  }
-  else {await channel(b.dataset.url,b.dataset.ch);refreshPanels()}
- };
  const channel=(url,action)=>fetch('/channels',{method:'POST',body:new URLSearchParams({url,action})});
+ if(panels){
+  panels.onclick=async e=>{
+   const b=e.target.closest('[data-run],[data-ch]');if(!b)return;
+   b.disabled=true;
+   if(b.dataset.run){await fetch('/control/run/'+encodeURIComponent(b.dataset.run),{method:'POST'});refreshPanels()}
+   else if(b.dataset.ch==='test'){
+    const r=await fetch('/channels/test',{method:'POST',body:new URLSearchParams({url:b.dataset.url,action:'test'})});
+    const msg=await r.text();
+    b.title=msg;
+    const out=$('#jn-add output');if(out)out.textContent=b.dataset.url+': '+msg;
+    b.disabled=false;
+   }
+   else {await channel(b.dataset.url,b.dataset.ch);refreshPanels()}
+  };
+ }
  const add=$('#jn-add');
- add.onsubmit=async e=>{
-  e.preventDefault();
-  const r=await channel(add.url.value,'active');
-  add.querySelector('output').textContent=r.ok?'Подключён':await r.text();
-  if(r.ok)add.reset();
-  refreshPanels();
- };
+ if(add){
+  add.onsubmit=async e=>{
+   e.preventDefault();
+   const r=await channel(add.url.value,'active');
+   add.querySelector('output').textContent=r.ok?'Подключён':await r.text();
+   if(r.ok)add.reset();
+   refreshPanels();
+  };
+ }
  const opml=$('#jn-opml');
  if(opml){
   opml.onsubmit=async e=>{
