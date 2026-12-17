@@ -93,9 +93,18 @@ fn jobs_card() -> Result<String> {
         })
         .collect()
 }
+/// Здоровье постоянных источников: лент Пульса и номера, эссеистов, реестра. Разовые
+/// загрузки агентов сюда не попадают — они видны в логе.
 fn sources_card(since: i64) -> Result<String> {
+    let c = crate::config()?;
+    let mut known: HashSet<String> = c.feeds.iter().chain(&c.discovery_feeds).cloned().collect();
+    known.extend(c.authors.values().cloned());
+    if c.pulse.is_some() {
+        known.extend(pulse::lineup(&c)?.into_iter().map(|l| l.url));
+    }
     let rows: String = journal::sources(since)?
         .iter()
+        .filter(|s| known.contains(&s.url))
         .map(|s| {
             format!(
                 r#"<tr class="{}"><td><a href="{url}" target="_blank" rel="noreferrer">{url}</a></td><td>{}/{}</td><td>{} мс</td><td>{}</td><td>{}</td><td class="jn-acts">{}</td></tr>"#,
