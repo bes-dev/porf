@@ -74,8 +74,8 @@ pub fn recent(p: &pulse::Settings, from: i64, now: i64) -> Result<Vec<Story>> {
         .collect::<rusqlite::Result<_>>()?;
     Ok(cluster(pulse::items(from, now + 1)?, p, now, &links))
 }
-/// Запись входит в сюжет, если редактор связал её с одной из его записей, а иначе —
-/// по общим корням заголовка в пределах трёх суток.
+/// Запись входит в сюжет, если ведёт на тот же адрес или редактор связал её с одной из его
+/// записей, а иначе — по общим корням заголовка в пределах трёх суток.
 pub fn cluster(
     mut items: Vec<Item>,
     p: &pulse::Settings,
@@ -89,9 +89,10 @@ pub fn cluster(
         let home = groups.iter_mut().rev().find(|(seen, group)| {
             let head = &group[0];
             let near = i.at - group[group.len() - 1].at < WINDOW;
-            let linked = links
-                .get(&i.id)
-                .is_some_and(|event| group.iter().any(|g| links.get(&g.id) == Some(event)));
+            let linked = group.iter().any(|g| g.url == i.url)
+                || links
+                    .get(&i.id)
+                    .is_some_and(|event| group.iter().any(|g| links.get(&g.id) == Some(event)));
             if linked {
                 true
             } else if i.kind == "release" || head.kind == "release" {
@@ -204,21 +205,27 @@ mod tests {
             ),
         ];
         let links = [("d", "d"), ("x", "d")].map(|(a, b)| (a.to_owned(), b.to_owned()));
-        let found = cluster(
-            raw.iter()
-                .map(|(id, s, k, t, at)| item(id, s, k, t, at * h))
-                .collect(),
-            &settings(),
-            401 * h,
-            &links.into(),
+        let mut items: Vec<Item> = raw
+            .iter()
+            .map(|(id, s, k, t, at)| item(id, s, k, t, at * h))
+            .collect();
+        let mut hn = item(
+            "hn",
+            "Hacker News",
+            "news",
+            "Show HN: something else",
+            23 * h,
         );
+        hn.url = items[3].url.clone();
+        items.push(hn);
+        let found = cluster(items, &settings(), 401 * h, &links.into());
         let story = |key| found.iter().find(|s| s.key == key).unwrap();
         assert_eq!((story("a").sources, story("a").items.len()), (3, 3));
         assert_eq!(story("a").topics, ["Модели"]);
         assert_eq!(
             story("d").sources,
-            2,
-            "связанные редактором записи — один сюжет"
+            3,
+            "связанные редактором и ведущие на тот же адрес записи — один сюжет"
         );
         assert_eq!(story("e").items.len(), 2);
         assert_eq!(found.len(), 4, "поздний повтор за окном — отдельный сюжет");

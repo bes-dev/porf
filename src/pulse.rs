@@ -141,7 +141,8 @@ fn parse_hn(raw: &[u8]) -> Result<Vec<Item>> {
                 return None;
             }
             Some(Item {
-                id: digest(&url),
+                // Своё id: обсуждение на HN — отдельный источник сюжета, а не дубль статьи.
+                id: digest(&format!("hn:{url}")),
                 source: "Hacker News".into(),
                 title: cut(&title, 250),
                 text: format!(
