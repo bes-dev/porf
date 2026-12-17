@@ -444,7 +444,7 @@ async fn main() -> Result<()> {
         "investigate" => desk::investigation(&args[2..]).await?,
         "brief" => pulse::brief(&config()?).await?,
         "weekly" => ops::weekly(&config()?).await?,
-        "pulse" => pulse::collect(&config()?).await?,
+        "pulse" => pulse::sweep(&config()?).await?,
         "ideas" => desk::ideas::supplement().await?,
         "column" => voice::column().await?,
         "proof" => voice::reproof().await?,

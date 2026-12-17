@@ -2,7 +2,7 @@
 //! с числом независимых источников и весом.
 use super::*;
 use pulse::Item;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Serialize)]
 pub struct Story {
@@ -35,7 +35,53 @@ fn same(a: &HashSet<String>, b: &HashSet<String>) -> bool {
     shared >= 3 && shared * 10 >= 6 * a.len().min(b.len())
 }
 const WINDOW: i64 = 72 * 3600;
-pub fn cluster(mut items: Vec<Item>, p: &pulse::Settings, now: i64) -> Vec<Story> {
+fn store() -> Result<Connection> {
+    let d = db()?;
+    d.execute_batch(
+        "CREATE TABLE IF NOT EXISTS event_links(item TEXT PRIMARY KEY, event TEXT NOT NULL)",
+    )?;
+    Ok(d)
+}
+/// Запоминает группы записей, которые редактор сводки счёл одним событием.
+pub fn remember(groups: &[Vec<String>]) -> Result<()> {
+    let d = store()?;
+    for g in groups.iter().filter(|g| g.len() > 1) {
+        // Группа получает уже известную метку любой своей записи, чтобы события
+        // разных сводок срастались.
+        let event: String = g
+            .iter()
+            .find_map(|id| {
+                d.query_row("SELECT event FROM event_links WHERE item=?", [id], |r| {
+                    r.get(0)
+                })
+                .ok()
+            })
+            .unwrap_or_else(|| g[0].clone());
+        for id in g {
+            d.execute(
+                "INSERT OR REPLACE INTO event_links VALUES(?,?)",
+                [id, &event],
+            )?;
+        }
+    }
+    Ok(())
+}
+/// Сюжеты по записям Пульса с `from` до `now`.
+pub fn recent(p: &pulse::Settings, from: i64, now: i64) -> Result<Vec<Story>> {
+    let links = store()?
+        .prepare("SELECT item,event FROM event_links")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(cluster(pulse::items(from, now + 1)?, p, now, &links))
+}
+/// Запись входит в сюжет, если редактор связал её с одной из его записей, а иначе —
+/// по общим корням заголовка в пределах трёх суток.
+pub fn cluster(
+    mut items: Vec<Item>,
+    p: &pulse::Settings,
+    now: i64,
+    links: &HashMap<String, String>,
+) -> Vec<Story> {
     items.sort_by_key(|i| i.at);
     let mut groups: Vec<(HashSet<String>, Vec<Item>)> = vec![];
     for i in items {
@@ -43,7 +89,12 @@ pub fn cluster(mut items: Vec<Item>, p: &pulse::Settings, now: i64) -> Vec<Story
         let home = groups.iter_mut().rev().find(|(seen, group)| {
             let head = &group[0];
             let near = i.at - group[group.len() - 1].at < WINDOW;
-            if i.kind == "release" || head.kind == "release" {
+            let linked = links
+                .get(&i.id)
+                .is_some_and(|event| group.iter().any(|g| links.get(&g.id) == Some(event)));
+            if linked {
+                true
+            } else if i.kind == "release" || head.kind == "release" {
                 near && i.kind == head.kind && i.source == head.source
             } else {
                 near && same(seen, &words)
@@ -106,53 +157,70 @@ mod tests {
     #[test]
     fn one_event_from_three_sources_is_one_story() {
         let h = 3600;
+        let raw = [
+            (
+                "a",
+                "one",
+                "news",
+                "OpenAI releases GPT Astra model for developers",
+                10,
+            ),
+            (
+                "b",
+                "two",
+                "news",
+                "GPT Astra model released by OpenAI today",
+                12,
+            ),
+            (
+                "c",
+                "three",
+                "news",
+                "Developers get OpenAI GPT Astra model",
+                20,
+            ),
+            (
+                "d",
+                "one",
+                "news",
+                "Linux kernel privilege escalation disclosed",
+                21,
+            ),
+            (
+                "x",
+                "two",
+                "news",
+                "Kernel maintainers patch Dirty Wrap",
+                22,
+            ),
+            ("e", "repo", "release", "repo · v1.2", 5),
+            ("f", "repo", "release", "repo · v1.3", 30),
+            (
+                "g",
+                "one",
+                "news",
+                "OpenAI releases GPT Astra model for developers",
+                400,
+            ),
+        ];
+        let links = [("d", "d"), ("x", "d")].map(|(a, b)| (a.to_owned(), b.to_owned()));
         let found = cluster(
-            vec![
-                item(
-                    "a",
-                    "one",
-                    "news",
-                    "OpenAI releases GPT Astra model for developers",
-                    10 * h,
-                ),
-                item(
-                    "b",
-                    "two",
-                    "news",
-                    "GPT Astra model released by OpenAI today",
-                    12 * h,
-                ),
-                item(
-                    "c",
-                    "three",
-                    "news",
-                    "Developers get OpenAI GPT Astra model",
-                    20 * h,
-                ),
-                item(
-                    "d",
-                    "one",
-                    "news",
-                    "Linux kernel privilege escalation disclosed",
-                    21 * h,
-                ),
-                item("e", "repo", "release", "repo · v1.2", 5 * h),
-                item("f", "repo", "release", "repo · v1.3", 30 * h),
-                item(
-                    "g",
-                    "one",
-                    "news",
-                    "OpenAI releases GPT Astra model for developers",
-                    400 * h,
-                ),
-            ],
+            raw.iter()
+                .map(|(id, s, k, t, at)| item(id, s, k, t, at * h))
+                .collect(),
             &settings(),
             401 * h,
+            &links.into(),
         );
-        let astra = found.iter().find(|s| s.key == "a").unwrap();
-        assert_eq!((astra.sources, astra.items.len()), (3, 3));
-        assert_eq!(astra.topics, ["Модели"]);
-        assert_eq!(found.iter().find(|s| s.key == "e").unwrap().items.len(), 2);
+        let story = |key| found.iter().find(|s| s.key == key).unwrap();
+        assert_eq!((story("a").sources, story("a").items.len()), (3, 3));
+        assert_eq!(story("a").topics, ["Модели"]);
+        assert_eq!(
+            story("d").sources,
+            2,
+            "связанные редактором записи — один сюжет"
+        );
+        assert_eq!(story("e").items.len(), 2);
         assert_eq!(found.len(), 4, "поздний повтор за окном — отдельный сюжет");
         assert_eq!(found[0].key, "g");
     }

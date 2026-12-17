@@ -191,7 +191,7 @@ fn top(stories: &[Story], stamp: i64) -> Result<String> {
 pub(super) fn api() -> Result<serde_json::Value> {
     let p = config()?.pulse.context("Мониторинг отключён")?;
     let stamp = pulse::now();
-    let stories = stories::cluster(pulse::items(stamp - 7 * 86400, stamp + 1)?, &p, stamp);
+    let stories = stories::recent(&p, stamp - 7 * 86400, stamp)?;
     Ok(json!({"signals":signals::recent(50)?,"stories":stories,"topics":p.topics}))
 }
 pub(super) fn page() -> Result<Html<String>> {
@@ -200,7 +200,7 @@ pub(super) fn page() -> Result<Html<String>> {
     };
     let stamp = pulse::now();
     let likes = pulse::likes()?;
-    let stories = stories::cluster(pulse::items(stamp - 14 * 86400, stamp + 1)?, &p, stamp);
+    let stories = stories::recent(&p, stamp - 14 * 86400, stamp)?;
     let items: Vec<Item> = stories.iter().map(|s| s.lead().clone()).collect();
     let mut s = String::new();
     let (time, ok, total, failed) = pulse::scan()?.unwrap_or_default();
