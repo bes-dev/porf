@@ -148,6 +148,7 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/api/runs/diff", get(api_diff_runs))
         .route("/api/runs/{id}/fork", post(api_fork_run))
         .route("/mcp/publish", post(api_mcp_publish))
+        .route("/api/seismograph/signal", post(api_seismograph_signal))
         .route(
             "/api/pulse",
             get(|| async {

@@ -1,6 +1,6 @@
 # PORF
 
-**Personal Observatory for Research & Features** — self-hosted движок AI-генеративных онлайн-СМИ на Rust. В одном компактном исполняемом файле живут сборщик источников, универсальный графовый движок тёмных фабрик [**Millwright**](https://github.com/bes-dev/millwright) (`millwright-core` + `millwright-drivers`, Kam–Ullman статический верификатор, Model Stylesheets, ACP v1 / OpenAI), живой **Пульс**, планировщик, SQLite (WAL + FTS5), PNG-генератор OpenGraph-карточек и модульное веб-приложение. Node и Python для запуска не нужны.
+**Personal Observatory for Research & Features** — self-hosted движок AI-генеративных онлайн-СМИ на Rust. В одном компактном исполняемом файле живут сборщик источников, универсальный графовый движок тёмных фабрик [**Millwright**](https://github.com/bes-dev/millwright) (`millwright-core` + `millwright-drivers`, Kam–Ullman статический верификатор, Model Stylesheets, ACP v1 / OpenAI), живой **Пульс** (с webhook-шлюзом приёма кросс-доменных сигналов от внешнего монитора [**Seismograph**](https://github.com/bes-dev/seismograph) на `POST /api/seismograph/signal`), планировщик, SQLite (WAL + FTS5), PNG-генератор OpenGraph-карточек и модульное веб-приложение. Node и Python для запуска не нужны.
 
 [Эксплуатация и серверный деплой (Docker / Caddy / systemd)](deploy/DEPLOY.md) · [Хостинг и бэкапы](docs/hosting.md) · [Пульс, сюжеты и сигналы](docs/pulse.md) · [Движок DarkFactory и ACP](docs/darkfactory.md)
 

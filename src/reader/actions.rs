@@ -539,3 +539,139 @@ pub(super) async fn api_mcp_publish(axum::Json(msg): axum::Json<serde_json::Valu
         None => StatusCode::NO_CONTENT.into_response(),
     }
 }
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub(super) struct SeismographSignalPayload {
+    id: String,
+    kind: String,
+    severity: String,
+    title: String,
+    detail: String,
+    url: String,
+    entity: String,
+    magnitude: f64,
+    z_score: f64,
+    created_at: i64,
+}
+
+fn ingest_seismograph_signal_into(
+    d: &rusqlite::Connection,
+    p: &SeismographSignalPayload,
+) -> Result<(bool, String)> {
+    let title = desk::clean(&p.title);
+    ensure!(!title.is_empty(), "empty seismograph signal title");
+    let raw_id = if p.id.trim().is_empty() {
+        digest(&format!("{}:{}:{}", p.kind, title, p.url))
+    } else {
+        p.id.trim().to_owned()
+    };
+    let key = format!("seismo:{raw_id}");
+    let at = if p.created_at > 0 {
+        p.created_at
+    } else {
+        pulse::now()
+    };
+    let kind = if p.kind.trim().is_empty() {
+        "seismo".to_owned()
+    } else {
+        format!("seismo:{}", p.kind.trim())
+    };
+    let severity = match p.severity.to_lowercase().as_str() {
+        "critical" => "critical",
+        "high" | "medium" => "high",
+        _ => "info",
+    };
+    let detail = {
+        let mut parts = Vec::new();
+        if p.magnitude > 0.0 {
+            parts.push(format!("M{:.1}", p.magnitude));
+        }
+        if p.z_score > 0.0 {
+            parts.push(format!("Z={:.1}σ", p.z_score));
+        }
+        if !p.entity.trim().is_empty() {
+            parts.push(p.entity.trim().to_owned());
+        }
+        if !p.detail.trim().is_empty() {
+            parts.push(desk::clean(&p.detail));
+        }
+        parts.join(" · ")
+    };
+    let changed = d.execute(
+        "INSERT OR IGNORE INTO signals(key,at,kind,title,detail,url,severity,status) VALUES(?,?,?,?,?,?,?,?)",
+        params![key, at, kind, title, detail, p.url.trim(), severity, "open"],
+    )?;
+    // Also surface high/critical Seismograph alerts directly inside Pulse wire.
+    let item = pulse::Item {
+        id: format!("seismo-{raw_id}"),
+        url: p.url.trim().to_owned(),
+        source: "Seismograph".into(),
+        title: title.clone(),
+        text: detail,
+        at,
+        kind: "seismo".into(),
+    };
+    let _ = d.execute(
+        "INSERT OR IGNORE INTO wire VALUES(?,?,?)",
+        params![item.id, item.at, serde_json::to_string(&item)?],
+    );
+    Ok((changed > 0, key))
+}
+
+/// Webhook-шлюз приёма сигналов из внешнего монитора **Seismograph** (`POST /api/seismograph/signal`).
+/// Защищён админ-авторизацией (`Bearer <server.token>` или сессия).
+pub(super) async fn api_seismograph_signal(
+    axum::Json(payload): axum::Json<SeismographSignalPayload>,
+) -> Response {
+    let res = tokio::task::spawn_blocking(move || -> Result<(bool, String, String, String)> {
+        let d = db()?;
+        let (inserted, key) = ingest_seismograph_signal_into(&d, &payload)?;
+        Ok((inserted, key, payload.severity, payload.title))
+    })
+    .await;
+    match res {
+        Ok(Ok((inserted, key, sev, title))) => {
+            if inserted {
+                info!("seismo", "[{sev}] {title} ({key})");
+            }
+            axum::Json(json!({ "ok": true, "inserted": inserted, "key": key })).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod seismo_bridge_tests {
+    use super::*;
+
+    #[test]
+    fn seismograph_signal_ingest_is_idempotent() -> Result<()> {
+        let conn = rusqlite::Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE signals(key TEXT PRIMARY KEY, at INTEGER, kind TEXT, title TEXT, detail TEXT, url TEXT, severity TEXT, status TEXT);
+             CREATE TABLE wire(id TEXT PRIMARY KEY, at INTEGER, doc TEXT);",
+        )?;
+        let payload = SeismographSignalPayload {
+            id: "sig-xdom-1".into(),
+            kind: "cross_domain".into(),
+            severity: "critical".into(),
+            title: "Cross-domain convergence (M8.4): CVE-2026-4411".into(),
+            detail: "Domains: cyber + tech".into(),
+            url: "https://example.org/cve".into(),
+            entity: "CVE-2026-4411".into(),
+            magnitude: 8.4,
+            z_score: 3.1,
+            created_at: 1_700_000_000,
+        };
+        let (first, key) = ingest_seismograph_signal_into(&conn, &payload)?;
+        assert!(first);
+        assert_eq!(key, "seismo:sig-xdom-1");
+        let (second, _) = ingest_seismograph_signal_into(&conn, &payload)?;
+        assert!(!second);
+        let wire_count: i64 = conn.query_row("SELECT count(*) FROM wire", [], |r| r.get(0))?;
+        assert_eq!(wire_count, 1);
+        Ok(())
+    }
+}
