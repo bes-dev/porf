@@ -247,23 +247,45 @@ pub(super) fn home() -> Result<Html<String>> {
         .map(|p| p.topics.keys().cloned().collect())
         .unwrap_or_default();
 
-    let stream = cms::list_public_stream(32).unwrap_or_default();
-    let edition_meta = if !c.domain.niche.trim().is_empty() {
-        format!(
-            r#"<span class="dl-date">{} · {}</span>"#,
-            day(&today),
-            esc(c.domain.niche.trim())
-        )
+    let stream = cms::list_public_stream(36).unwrap_or_default();
+    let all_entities = cms::list_entities(12).unwrap_or_default();
+    let latest_digest = cms::list_digests(1).ok().and_then(|mut v| v.pop());
+    let niche_label = if !c.domain.niche.trim().is_empty() {
+        c.domain.niche.trim().to_owned()
     } else {
-        format!(r#"<span class="dl-date">{}</span>"#, day(&today))
+        profile::get().tagline.join(" · ")
     };
 
-    // 2-Zone Living Vertical Intelligence Frontpage (Particle × RuntimeWire × Semafor):
-    // Left (~68%): Breaking Banner + Lead Living Story + Living Stories Grid + Fast Signals Strip + Entities Strip
-    // Right (360px): Unified «ПУЛЬС» Live Rail (Seismograph signals + scrollable wire)
-    let mut s = format!(r#"<div class="front-stage" data-latest="{latest_stamp}">"#);
+    // Vertical Domain Telemetry Ribbon (Specialist Micro-Media Header Bar)
+    let digest_link = match &latest_digest {
+        Some(dig) => format!(
+            r#"<a href="/digest/{}">{} ↗</a>"#,
+            esc(&dig.slug),
+            esc(&dig.title)
+        ),
+        None => r#"<a href="/digests">Дайджесты</a>"#.into(),
+    };
+    let mut s = format!(
+        r#"<div class="domain-ribbon">
+  <div class="dr-left">
+    <span class="dr-pulse-dot" aria-hidden="true"></span>
+    <span class="dr-niche">{}</span>
+    <div class="dr-stats"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> в Пульсе</span><span>·</span><span>{}</span></div>
+  </div>
+  <div class="dr-links">{digest_link}<a href="/entities">Сущности</a><a href="/tags">Теги</a><a href="/authors">Авторы</a></div>
+</div>
+<div class="front-stage" data-latest="{latest_stamp}">"#,
+        esc(&niche_label),
+        stream.len(),
+        i18n::plural(stream.len(), ["сюжет", "сюжета", "сюжетов"])
+            .split_whitespace()
+            .last()
+            .unwrap_or("сюжетов"),
+        wire_items.len(),
+        day(&today),
+    );
 
-    // ===== LEFT ZONE: LIVING VERTICAL BROADSHEET =====
+    // ===== LEFT ZONE: LIVING VERTICAL INTELLIGENCE FEED =====
     s.push_str(r#"<div class="editorial-col">"#);
     let fp = cms::get_frontpage_config().unwrap_or_default();
     if fp.breaking_active && !fp.breaking_text.trim().is_empty() {
@@ -274,15 +296,11 @@ pub(super) fn home() -> Result<Html<String>> {
         };
         write!(
             s,
-            r#"<a class="breaking-banner" href="{}" style="display:flex;align-items:center;gap:10px;padding:10px 14px;margin-bottom:14px;border-radius:8px;background:rgba(185,28,28,.12);border:1px solid rgba(185,28,28,.38);color:inherit;text-decoration:none"><strong style="background:#b91c1c;color:#fff;font-size:11px;padding:2px 7px;border-radius:4px;letter-spacing:.6px">СРОЧНО</strong><span style="font-weight:600">{}</span><span style="margin-left:auto;opacity:.75">↗</span></a>"#,
+            r#"<a class="breaking-banner" href="{}"><span class="breaking-pill">СРОЧНО</span><b>{}</b><span style="margin-left:auto;opacity:.75">↗</span></a>"#,
             esc(href),
             esc(&fp.breaking_text)
         )?;
     }
-    write!(
-        s,
-        r#"<div class="ed-dateline"><div>{edition_meta}</div><div style="display:flex;gap:12px"><a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/tags">Теги</a><a href="/authors">Авторы</a></div></div>"#
-    )?;
 
     let mut hero_ids: HashSet<String> = HashSet::new();
     let curated_hero: Option<&cms::StreamEntry> = if !fp.hero_article_id.trim().is_empty() {
@@ -306,116 +324,170 @@ pub(super) fn home() -> Result<Html<String>> {
         let fmt = lead.effective_format();
         let fmt_lbl = cms::format_label_ru(fmt);
         let sig_html = if lead.significance > 0.0 {
-            format!(r#" · <b>M {:.1}</b>"#, lead.significance)
+            format!(
+                r#"<span class="sig-badge">M {:.1}</span>"#,
+                lead.significance
+            )
         } else {
             String::new()
         };
         let upd_html = if !lead.updates.is_empty() {
-            format!(r#" · ↻ {} обн."#, lead.updates.len())
+            format!(
+                r#"<span class="upd-badge">↻ {} обн.</span>"#,
+                lead.updates.len()
+            )
         } else {
             String::new()
         };
-        let tldr_preview = if !lead.tldr.is_empty() {
-            let li: String = lead
-                .tldr
+        let lead_bullets: Vec<String> = if !lead.tldr.is_empty() {
+            lead.tldr.iter().take(4).cloned().collect()
+        } else if !lead.evidence.is_empty() {
+            lead.evidence
                 .iter()
-                .take(2)
-                .map(|b| format!("<li>{}</li>", esc(&cut(b, 130))))
-                .collect();
-            format!(r#"<ul class="lead-tldr">{li}</ul>"#)
+                .take(3)
+                .map(|e| e.claim.clone())
+                .collect()
         } else {
-            String::new()
+            lead.story
+                .blocks
+                .iter()
+                .filter(|b| !b.text.trim().is_empty())
+                .take(3)
+                .map(|b| cut(b.text.trim(), 160))
+                .collect()
         };
+        let tldr_li: String = lead_bullets
+            .iter()
+            .map(|b| format!("<li>{}</li>", esc(b)))
+            .collect();
+        let lead_ents: String = cms::get_article_entities(&lead.id)
+            .unwrap_or_default()
+            .into_iter()
+            .take(4)
+            .map(|e| {
+                format!(
+                    r#"<a class="sc-ent" href="/entity/{}">◆ {}</a>"#,
+                    esc(&e.slug),
+                    esc(&e.name)
+                )
+            })
+            .collect();
+        let lead_href = lead.canonical_path();
+
         write!(
             s,
-            r#"<a class="lead-split" href="{}"><div class="lead-copy"><label><span class="fmt-pill fmt-{fmt}">{fmt_lbl}</span> {} · {} мин · {}{sig_html}{upd_html}</label><h1>{}</h1><p>{}</p>{tldr_preview}</div><div class="lead-art">{}</div></a>"#,
-            esc(&lead.canonical_path()),
+            r#"<section class="hero-story">
+  <div class="hero-body">
+    <div class="hero-meta">
+      <span class="fmt-pill fmt-{fmt}">{fmt_lbl}</span>{sig_html}{upd_html}
+      <span class="sc-sec">{}</span>
+      <span>· {} мин · {}</span>
+    </div>
+    <h1 class="hero-title"><a href="{href}">{}</a></h1>
+    <p class="hero-lead">{}</p>
+    <div id="hero-tldr" class="hero-tldr-box" hidden><label>⚡ ЗА 30 СЕКУНД</label><ul>{tldr_li}</ul></div>
+    <div class="hero-foot">
+      <div class="sc-ents">{lead_ents}</div>
+      <div class="hero-acts">
+        <button type="button" class="btn-sm" id="hero-tldr-btn" aria-expanded="false">⚡ За 30 сек</button>
+        <a class="btn-link btn-primary" href="{href}">Открыть сюжет →</a>
+      </div>
+    </div>
+  </div>
+  <a class="hero-art" href="{href}" aria-label="{}">{}</a>
+</section>"#,
             esc(&lead.section),
             minutes(lead),
             i18n::plural(lead.sources.len(), ["источник", "источника", "источников"]),
             esc(&lead.story.title),
             esc(&lead.story.lead),
+            esc(&lead.story.title),
             art(0, &lead.id),
+            href = esc(&lead_href),
         )?;
-        let mut shown_sec: HashSet<String> = HashSet::from([lead.id.clone()]);
 
-        // Grid of Living Stories & Deep Investigations
-        let mut story_cards: Vec<&cms::StreamEntry> = stream
+        let mut feed_cards: Vec<&cms::StreamEntry> = stream
             .iter()
-            .filter(|e| e.pinned && e.article.effective_format() != "signal")
+            .filter(|e| e.pinned && e.article.id != lead.id)
             .collect();
         for e in &stream {
-            if e.article.effective_format() != "signal"
-                && !story_cards.iter().any(|x| x.article.id == e.article.id)
-            {
-                story_cards.push(e);
+            if e.article.id != lead.id && !feed_cards.iter().any(|x| x.article.id == e.article.id) {
+                feed_cards.push(e);
             }
         }
-        s.push_str(r#"<div class="sec-row">"#);
-        let mut sec_count = 0usize;
-        for entry in story_cards {
-            if sec_count >= 6 {
-                break;
-            }
-            let a = &entry.article;
-            if !shown_sec.insert(a.id.clone()) {
-                continue;
-            }
-            let afmt = a.effective_format();
-            let afmt_lbl = cms::format_label_ru(afmt);
-            let pin_star = if entry.pinned { "★ " } else { "" };
-            let sig = if a.significance > 0.0 {
-                format!(" · M {:.1}", a.significance)
-            } else {
-                String::new()
-            };
+        let story_cnt = feed_cards
+            .iter()
+            .filter(|e| e.article.effective_format() == "story")
+            .count();
+        let sig_cnt = feed_cards
+            .iter()
+            .filter(|e| e.article.effective_format() == "signal")
+            .count();
+        let deep_cnt = feed_cards
+            .iter()
+            .filter(|e| e.article.effective_format() == "deep")
+            .count();
+
+        if !feed_cards.is_empty() {
             write!(
                 s,
-                r#"<a class="sec-card" href="{}"><label>{pin_star}<span class="fmt-pill fmt-{afmt}">{afmt_lbl}</span> {} · {} мин{sig}</label><h3>{}</h3><p>{}</p></a>"#,
-                esc(&a.canonical_path()),
-                esc(&a.section),
-                minutes(a),
-                esc(&a.story.title),
-                snippet(&a.story.lead, 115)
+                r#"<div class="feed-toolbar">
+  <div class="feed-tabs" role="tablist" aria-label="Фильтр формата">
+    <button type="button" class="feed-tab" data-feed-filter="all" aria-pressed="true">Все ({})</button>
+    <button type="button" class="feed-tab" data-feed-filter="story" aria-pressed="false">● Живые сюжеты ({story_cnt})</button>
+    <button type="button" class="feed-tab" data-feed-filter="signal" aria-pressed="false">● Сигналы ({sig_cnt})</button>
+    <button type="button" class="feed-tab" data-feed-filter="deep" aria-pressed="false">Глубокие разборы ({deep_cnt})</button>
+  </div>
+  <span id="feed-visible-count" class="feed-count">{} материалов</span>
+</div>
+<div class="story-grid" id="front-story-grid">"#,
+                feed_cards.len(),
+                feed_cards.len().min(12),
             )?;
-            sec_count += 1;
-        }
-        s.push_str("</div>");
-
-        // Fast Signals Strip (Semafor Signals / RuntimeWire style)
-        let fast_signals: Vec<&cms::StreamEntry> = stream
-            .iter()
-            .filter(|e| {
-                e.article.effective_format() == "signal" && shown_sec.insert(e.article.id.clone())
-            })
-            .take(6)
-            .collect();
-        if !fast_signals.is_empty() {
-            s.push_str(r#"<section class="signals-strip"><div class="shelf"><h2>● Быстрые сигналы</h2><a href="/digests">Дайджесты ↗</a></div><div class="sig-list">"#);
-            for entry in fast_signals {
+            for entry in feed_cards.iter().take(12) {
                 let a = &entry.article;
+                let afmt = a.effective_format();
+                let afmt_lbl = cms::format_label_ru(afmt);
+                let pin_star = if entry.pinned { "★ " } else { "" };
                 let sig = if a.significance > 0.0 {
                     format!(r#"<span class="sig-badge">M {:.1}</span>"#, a.significance)
                 } else {
                     String::new()
                 };
+                let upd = if !a.updates.is_empty() {
+                    format!(r#"<span class="upd-badge">↻ {}</span>"#, a.updates.len())
+                } else {
+                    String::new()
+                };
+                let ents_html: String = cms::get_article_entities(&a.id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(2)
+                    .map(|e| format!(r#"<span class="sc-ent">◆ {}</span>"#, esc(&e.name)))
+                    .collect();
                 write!(
                     s,
-                    r#"<a class="sig-row" href="{}"><span class="fmt-pill fmt-signal">● Сигнал</span>{sig}<div><b>{}</b><small>{} · {}</small></div></a>"#,
+                    r#"<a class="story-card" data-fmt="{afmt}" href="{}">
+  <div class="sc-top">{pin_star}<span class="fmt-pill fmt-{afmt}">{afmt_lbl}</span>{sig}{upd}<span class="sc-sec">{}</span></div>
+  <h3>{}</h3>
+  <p>{}</p>
+  <div class="sc-foot"><div class="sc-ents">{ents_html}</div><span>{} мин · {}</span></div>
+</a>"#,
                     esc(&a.canonical_path()),
-                    esc(&a.story.title),
                     esc(&a.section),
-                    snippet(&a.story.lead, 95)
+                    esc(&a.story.title),
+                    snippet(&a.story.lead, 145),
+                    minutes(a),
+                    i18n::plural(a.sources.len(), ["ист.", "ист.", "ист."]),
                 )?;
             }
-            s.push_str("</div></section>");
+            s.push_str("</div>");
         }
 
         // Top Domain Entities Strip (Particle Entity Pages)
-        let top_entities = cms::list_entities(8).unwrap_or_default();
-        if !top_entities.is_empty() {
-            s.push_str(r#"<section class="entities-strip" style="margin:14px 0"><div class="shelf"><h2>Ключевые сущности домена</h2><a href="/entities">Все сущности ↗</a></div><div style="display:flex;flex-wrap:wrap;gap:7px">"#);
-            for ent in top_entities {
+        if !all_entities.is_empty() {
+            s.push_str(r#"<section class="entities-strip" style="margin:6px 0 18px"><div class="shelf"><h2>Ключевые сущности домена</h2><a href="/entities">Все сущности ↗</a></div><div style="display:flex;flex-wrap:wrap;gap:7px">"#);
+            for ent in all_entities.iter().take(10) {
                 let _ = write!(
                     s,
                     r#"<a class="tax-pill entity-pill" href="/entity/{}">◆ {} <small style="opacity:.7">({})</small></a>"#,
@@ -429,20 +501,20 @@ pub(super) fn home() -> Result<Html<String>> {
 
         let series_list = cms::list_series().unwrap_or_default();
         if !series_list.is_empty() {
-            s.push_str(r#"<section class="series-strip" style="margin:14px 0"><div class="shelf"><h2>Спецпроекты и серии</h2><a href="/tags">Все теги ↗</a></div><div class="sec-row">"#);
+            s.push_str(r#"<section class="series-strip" style="margin:10px 0 18px"><div class="shelf"><h2>Спецпроекты и серии</h2><a href="/tags">Все теги ↗</a></div><div class="story-grid">"#);
             let featured_slug = fp.featured_series.trim();
             let mut ordered = series_list;
             if !featured_slug.is_empty() {
                 ordered.sort_by_key(|ser| ser.slug != featured_slug);
             }
-            for ser in ordered.into_iter().take(3) {
+            for ser in ordered.into_iter().take(4) {
                 let _ = write!(
                     s,
-                    r#"<a class="sec-card" href="/series/{}"><label>Серия · {}</label><h3>{}</h3><p>{}</p></a>"#,
+                    r#"<a class="story-card" href="/series/{}"><div class="sc-top"><span class="fmt-pill fmt-deep">Серия</span><span class="sc-sec">{}</span></div><h3>{}</h3><p>{}</p></a>"#,
                     esc(&ser.slug),
                     i18n::plural(ser.count, ["материал", "материала", "материалов"]),
                     esc(&ser.title),
-                    esc(&cut(&ser.description, 110))
+                    esc(&cut(&ser.description, 120))
                 );
             }
             s.push_str("</div></section>");

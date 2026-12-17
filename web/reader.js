@@ -22,9 +22,12 @@ document.addEventListener('keydown',e=>{
  if(e.key==='/'){e.preventDefault();$('.header-search input')?.focus()}
  if(e.key==='m')$('[data-op=done]')?.click();
  if(e.key==='s')$('[data-op=star]')?.click();
+ if(e.key==='1')$('[data-depth-btn=brief]')?.click();
+ if(e.key==='2')$('[data-depth-btn=full]')?.click();
+ if(e.key==='3')$('[data-depth-btn=sources]')?.click();
 });
 const page=location.pathname;
-const active=page.startsWith('/essay/')?'/essays':/^\/(read|issue|section)\//.test(page)||page==='/section'?'/archive':page;
+const active=page.startsWith('/entity/')?'/entities':page.startsWith('/digest/')?'/digests':page.startsWith('/essay/')?'/essays':/^\/(issue|section)\//.test(page)||page==='/section'?'/archive':page;
 document.querySelectorAll('header a').forEach(a=>{if(a.pathname===active)a.setAttribute('aria-current','page')});
 
 function reveal(){
@@ -585,16 +588,96 @@ if($('#jn-rows')){
  setInterval(refreshPanels,10000);
 }
 
-// 7b. Liquid Content depth switcher & Story Q&A form
-for(const wrap of document.querySelectorAll('[data-liquid]')){
- const btns=[...wrap.querySelectorAll('[data-depth-btn]')];
- const panes=[...wrap.querySelectorAll('[data-depth]')];
- btns.forEach(b=>b.onclick=()=>{
-  const d=b.dataset.depthBtn;
-  btns.forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
-  panes.forEach(p=>p.hidden=p.dataset.depth!==d);
+// 7b. Living Vertical Intelligence UI (Hero 30s toggle, Feed filters, Liquid depth sync, Reading bar, Entities filter, Copy MD & Story Q&A)
+const heroTldrBtn=$('#hero-tldr-btn'), heroTldr=$('#hero-tldr');
+if(heroTldrBtn&&heroTldr){
+ heroTldrBtn.onclick=()=>{
+  const open=heroTldr.hidden;
+  heroTldr.hidden=!open;
+  heroTldrBtn.setAttribute('aria-expanded',String(open));
+  heroTldrBtn.textContent=open?'Скрыть выжимку':'⚡ За 30 сек';
+ };
+}
+
+const storyGrid=$('#front-story-grid');
+if(storyGrid){
+ const cards=[...storyGrid.querySelectorAll('.story-card')];
+ const tabs=[...document.querySelectorAll('[data-feed-filter]')];
+ const cnt=$('#feed-visible-count');
+ tabs.forEach(t=>t.onclick=()=>{
+  const f=t.dataset.feedFilter;
+  tabs.forEach(x=>x.setAttribute('aria-pressed',String(x===t)));
+  let shown=0;
+  for(const c of cards){
+   const match=f==='all'||c.dataset.fmt===f;
+   c.hidden=!match;
+   if(match)shown++;
+  }
+  if(cnt)cnt.textContent=shown+' материалов';
  });
 }
+
+const allDepthBtns=[...document.querySelectorAll('[data-depth-btn]')];
+const allDepthPanes=[...document.querySelectorAll('[data-depth]')];
+if(allDepthBtns.length&&allDepthPanes.length){
+ const setDepth=d=>{
+  allDepthBtns.forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.depthBtn===d)));
+  allDepthPanes.forEach(p=>p.hidden=p.dataset.depth!==d);
+ };
+ allDepthBtns.forEach(b=>b.onclick=()=>setDepth(b.dataset.depthBtn));
+}
+
+const progBar=$('#read-progress');
+if(progBar){
+ const onScroll=()=>{
+  const max=Math.max(1,document.documentElement.scrollHeight-innerHeight);
+  progBar.style.width=Math.min(100,Math.max(0,scrollY*100/max))+'%';
+ };
+ addEventListener('scroll',onScroll,{passive:true});
+ onScroll();
+}
+
+const entGrid=$('#ent-grid');
+if(entGrid){
+ const cards=[...entGrid.querySelectorAll('.ent-card')];
+ const tabs=[...document.querySelectorAll('[data-ent-kind]')];
+ const search=$('#ent-search');
+ let curKind='all';
+ const applyEnt=()=>{
+  const q=(search?.value||'').trim().toLowerCase();
+  for(const c of cards){
+   const ok=(curKind==='all'||c.dataset.kind===curKind)&&(!q||(c.dataset.name||'').includes(q));
+   c.hidden=!ok;
+  }
+ };
+ tabs.forEach(t=>t.onclick=()=>{
+  curKind=t.dataset.entKind;
+  tabs.forEach(x=>x.setAttribute('aria-pressed',String(x===t)));
+  applyEnt();
+ });
+ search?.addEventListener('input',applyEnt);
+}
+
+document.querySelectorAll('[data-copy-md]').forEach(b=>b.onclick=async()=>{
+ const orig=b.innerHTML;
+ try{
+  const r=await fetch(b.dataset.copyMd);
+  if(!r.ok)throw Error('HTTP '+r.status);
+  await navigator.clipboard.writeText(await r.text());
+  b.textContent='✓ Markdown скопирован';
+ }catch{b.textContent='Не удалось скопировать'}
+ setTimeout(()=>{b.innerHTML=orig},2200);
+});
+
+document.querySelectorAll('[data-copy-text]').forEach(b=>b.onclick=async()=>{
+ const orig=b.textContent;
+ try{
+  await navigator.clipboard.writeText(b.dataset.copyText);
+  b.textContent='✓ Скопировано';
+ }catch{b.textContent='Ошибка'}
+ setTimeout(()=>{b.textContent=orig},2000);
+});
+
 const askForm=$('#story-ask-form');
 if(askForm){
  askForm.onsubmit=async e=>{

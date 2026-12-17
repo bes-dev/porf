@@ -110,7 +110,8 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                 esc(&tag.name)
             );
         }
-        for ent in cms::get_article_entities(id).unwrap_or_default() {
+        let entities = cms::get_article_entities(id).unwrap_or_default();
+        for ent in &entities {
             let _ = write!(
                 tax_bar,
                 r#"<a class="tax-pill entity-pill" href="/entity/{}">◆ {}</a>"#,
@@ -175,34 +176,117 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                 }
             }
             format!(
-                r#"<section class="story-qa" id="story-qa"><h3>Вопросы по сюжету</h3>{qa_html}<form id="story-ask-form" action="/a/{}/ask" method="post" class="inline-form" style="margin-top:10px"><input name="question" required maxlength="600" placeholder="Задайте вопрос по первоисточникам этого сюжета…"><button class="btn-sm btn-primary">Спросить агента</button><output></output></form></section>"#,
+                r#"<section class="story-qa" id="story-qa"><h3>Вопросы по сюжету</h3><p class="muted-sm">Агент отвечает строго по верифицированным первоисточникам этого сюжета.</p>{qa_html}<form id="story-ask-form" action="/a/{}/ask" method="post"><div class="qa-form-row"><input name="question" required maxlength="600" placeholder="Задайте вопрос по фактам или первоисточникам сюжета…"><button class="btn-sm btn-primary">Спросить агента</button></div><output></output></form></section>"#,
                 esc(&a.effective_slug())
             )
         };
         let liquid_body = render_liquid_article(a);
-        let mut s = if is_admin {
-            let m = marks(&d, id)?;
-            let mut out = format!(
-                r##"<div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/issue/{n}">Выпуск № {n:03}</a></div>{status_banner}<article data-id="{id}" data-progress="{}">{}<div class="actions">"##,
-                m.progress,
-                heading(a)
-            );
+        let src_cnt = a.sources.len().max(a.evidence.len());
+        let ver = cms::article_version(id).unwrap_or(1);
+        let sig_row = if a.significance > 0.0 {
+            let pct = (a.significance * 10.0).clamp(5.0, 100.0);
+            format!(
+                r#"<div class="rail-kv"><span>Значимость</span><b>M {:.1} / 10</b></div><div class="sig-meter"><i style="width:{pct:.0}%"></i></div>"#,
+                a.significance
+            )
+        } else {
+            String::new()
+        };
+        let upd_row = if !a.updates.is_empty() {
+            format!(r#"<span>Обновлений</span><b>{}</b>"#, a.updates.len())
+        } else {
+            String::new()
+        };
+        let rail_entities = if entities.is_empty() {
+            String::new()
+        } else {
+            let pills: String = entities
+                .iter()
+                .map(|e| {
+                    format!(
+                        r#"<a class="tax-pill entity-pill" href="/entity/{}">◆ {}</a>"#,
+                        esc(&e.slug),
+                        esc(&e.name)
+                    )
+                })
+                .collect();
+            format!(
+                r#"<div class="rail-card"><label>Сущности сюжета</label><div style="display:flex;flex-wrap:wrap;gap:6px">{pills}</div></div>"#
+            )
+        };
+        let md_path = format!("/a/{}.md", a.effective_slug());
+        let m = if is_admin {
+            marks(&d, id)?
+        } else {
+            Marks::default()
+        };
+        let admin_rail_acts = if is_admin {
+            let mut acts = String::new();
             for (op, on, title, active) in [
-                ("star", m.star, "☆ Сохранить", "★ На полке"),
+                ("star", m.star, "☆ На полку", "★ На полке"),
                 ("done", m.done, "Отметить прочитанным", "✓ Прочитано"),
-                ("follow", m.follow, "+ Следить", "✓ Слежу"),
+                ("follow", m.follow, "+ Следить за сюжетом", "✓ Слежу"),
             ] {
-                write!(
-                    out,
-                    r#"<button data-op="{op}" aria-pressed="{on}" data-on="{active}" data-off="{title}">{}</button>"#,
+                let _ = write!(
+                    acts,
+                    r#"<button type="button" data-op="{op}" aria-pressed="{on}" data-on="{active}" data-off="{title}">{}</button>"#,
                     if on { active } else { title }
-                )?;
+                );
             }
-            write!(
-                out,
-                r##"<button data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="#notes">Заметки ↓</a><a href="/desk/edit/{id}">Править</a></div>{tax_html}{}{}{corr_box}{answered_qa}</article><section id="notes"><h3>На полях</h3>"##,
-                hero_html, liquid_body
-            )?;
+            let _ = write!(
+                acts,
+                r##"<button type="button" data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="/desk/edit/{id}"><span>✎ Править сюжет</span><span>→</span></a>"##
+            );
+            acts
+        } else {
+            String::new()
+        };
+
+        let story_rail = format!(
+            r##"<aside class="story-rail" aria-label="Панель сюжета">
+  <div class="rail-card">
+    <label>Глубина чтения · Liquid Content</label>
+    <div class="rail-depth">
+      <button type="button" class="liq-btn" data-depth-btn="brief" aria-pressed="false"><span>⚡ 30 секунд</span><kbd>1</kbd></button>
+      <button type="button" class="liq-btn" data-depth-btn="full" aria-pressed="true"><span>📐 Разбор</span><kbd>2</kbd></button>
+      <button type="button" class="liq-btn" data-depth-btn="sources" aria-pressed="false"><span>🔍 Источники ({src_cnt})</span><kbd>3</kbd></button>
+    </div>
+  </div>
+  <div class="rail-card">
+    <label>Паспорт · Reality Check</label>
+    {sig_row}
+    <div class="rail-kv">
+      <span>Формат</span><b>{}</b>
+      <span>Первоисточники</span><b>{}</b>
+      <span>Цитаты</span><b>{}</b>
+      {upd_row}
+      <span>Версия</span><b>v{ver}</b>
+    </div>
+  </div>
+  {rail_entities}
+  <div class="rail-card">
+    <label>Действия</label>
+    <div class="rail-acts">
+      <button type="button" data-copy-md="{}"><span>⎘ Копировать .md</span><span>MD</span></button>
+      <a href="#story-qa"><span>💬 Спросить по сюжету</span><span>↓</span></a>
+      {admin_rail_acts}
+    </div>
+  </div>
+</aside>"##,
+            cms::format_label_ru(a.effective_format()),
+            a.sources.len(),
+            a.evidence.len(),
+            esc(&md_path),
+        );
+
+        let mut s = if is_admin {
+            let mut out = format!(
+                r##"<div class="read-progress" id="read-progress"></div><div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/issue/{n}">Выпуск № {n:03}</a></div>{status_banner}<div class="story-shell"><div class="story-main"><article data-id="{id}" data-progress="{}">{}{tax_html}{}{}{corr_box}{answered_qa}</article><section id="notes"><h3>На полях</h3>"##,
+                m.progress,
+                heading(a),
+                hero_html,
+                liquid_body
+            );
             let mut q = d.prepare("SELECT n,quote,note,answer FROM notes WHERE id=? ORDER BY n")?;
             let mut rows = q.query([id])?;
             while let Some(r) = rows.next()? {
@@ -215,11 +299,13 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                     r.get::<_, i64>(0)?
                 )?;
             }
-            out.push_str(r#"<form id="note"><textarea name="quote" placeholder="Выделите фрагмент статьи или вставьте цитату" maxlength="4000"></textarea><textarea name="note" placeholder="Ваша заметка, вопрос по статье или замечание по стилю" required maxlength="2000"></textarea><button value="note">Сохранить</button> <button value="ask">Спросить редакцию ↗</button> <button value="anti">⚑ Урок по стилю</button><output></output></form></section><button id="clip" hidden>На поля ↘</button>"#);
+            out.push_str(r#"<form id="note"><textarea name="quote" placeholder="Выделите фрагмент статьи или вставьте цитату" maxlength="4000"></textarea><textarea name="note" placeholder="Ваша заметка, вопрос по статье или замечание по стилю" required maxlength="2000"></textarea><button value="note">Сохранить</button> <button value="ask">Спросить редакцию ↗</button> <button value="anti">⚑ Урок по стилю</button><output></output></form></section></div>"#);
+            out.push_str(&story_rail);
+            out.push_str(r#"</div><button id="clip" hidden>На поля ↘</button>"#);
             out
         } else {
             format!(
-                r##"<div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/digests">Дайджесты</a></div>{status_banner}<article>{}{tax_html}{}{}{corr_box}{answered_qa}</article>"##,
+                r##"<div class="read-progress" id="read-progress"></div><div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/digests">Дайджесты</a></div>{status_banner}<div class="story-shell"><div class="story-main"><article data-id="{id}">{}{tax_html}{}{}{corr_box}{answered_qa}</article></div>{story_rail}</div>"##,
                 heading(a),
                 hero_html,
                 liquid_body
