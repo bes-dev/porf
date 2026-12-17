@@ -368,7 +368,12 @@ pub(super) fn body_fragment(run_id: &str) -> Result<String> {
 
     let mut step_rows = String::new();
     let mut prev_ts = s.started_at;
-    let can_replay_graph = graph_for_id(&s.graph_id).is_some() && s.status != "running";
+    let graph_opt = graph_for_id(&s.graph_id);
+    let inner_loops = graph_opt
+        .as_ref()
+        .map(factory::check::loop_body_states)
+        .unwrap_or_default();
+    let can_replay_graph = graph_opt.is_some() && s.status != "running";
     let mut replay_seen = std::collections::HashSet::new();
     for StepLog {
         state,
@@ -419,6 +424,7 @@ pub(super) fn body_fragment(run_id: &str) -> Result<String> {
         };
         let note_clean = if note == state { "" } else { note.as_str() };
         let replayable = can_replay_graph
+            && !inner_loops.contains_key(state)
             && replay_seen.insert(state.clone())
             && !matches!(
                 state.as_str(),
@@ -592,7 +598,7 @@ pub(super) async fn approve(Route(id): Route<String>) -> Response {
         let res = match graph_id.as_str() {
             "porf-newsroom" => newsroom::resume(&run_id).await.map(|_| ()),
             "porf-edition" => desk::issue().await,
-            "porf-scout" => scout::run().await,
+            "porf-scout" => scout::resume(&run_id).await,
             _ => Err(anyhow::anyhow!("Неизвестный граф {graph_id}")),
         };
         if let Err(e) = res {
@@ -623,7 +629,7 @@ pub(super) async fn retry(Route(id): Route<String>) -> Response {
         let res = match graph_id.as_str() {
             "porf-newsroom" => newsroom::resume(&run_id).await.map(|_| ()),
             "porf-edition" => desk::issue().await,
-            "porf-scout" => scout::run().await,
+            "porf-scout" => scout::resume(&run_id).await,
             _ => Err(anyhow::anyhow!("Неизвестный граф {graph_id}")),
         };
         if let Err(e) = res {
@@ -661,7 +667,7 @@ pub(super) async fn replay(Route((id, state)): Route<(String, String)>) -> Respo
         let res = match graph_id.as_str() {
             "porf-newsroom" => newsroom::resume(&run_id).await.map(|_| ()),
             "porf-edition" => desk::issue().await,
-            "porf-scout" => scout::run().await,
+            "porf-scout" => scout::resume(&run_id).await,
             _ => Err(anyhow::anyhow!("Неизвестный граф {graph_id}")),
         };
         if let Err(e) = res {

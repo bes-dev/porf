@@ -674,7 +674,7 @@ pub fn export_to(i: &Issue, path: &str) -> Result<()> {
     )?;
     Ok(())
 }
-fn reading(id: &str) -> Result<Html<String>> {
+fn reading(id: &str, is_admin: bool) -> Result<Html<String>> {
     let d = db()?;
     let all = archive()?;
     for (n, i) in &all {
@@ -682,24 +682,6 @@ fn reading(id: &str) -> Result<Html<String>> {
             continue;
         };
         record_pageview(&format!("/read/{id}"), &a.story.title);
-        let m = marks(&d, id)?;
-        let mut s = format!(
-            r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a><article data-id="{id}" data-progress="{}">{}<div class="actions">"##,
-            esc(&i.title),
-            m.progress,
-            heading(a)
-        );
-        for (op, on, title, active) in [
-            ("star", m.star, "☆ Сохранить", "★ На полке"),
-            ("done", m.done, "Отметить прочитанным", "✓ Прочитано"),
-            ("follow", m.follow, "+ Следить", "✓ Слежу"),
-        ] {
-            write!(
-                s,
-                r#"<button data-op="{op}" aria-pressed="{on}" data-on="{active}" data-off="{title}">{}</button>"#,
-                if on { active } else { title }
-            )?;
-        }
         let corr_box = if a.corrections.is_empty() {
             String::new()
         } else {
@@ -712,25 +694,54 @@ fn reading(id: &str) -> Result<Html<String>> {
                 r#"<div class="box"><label>Исправления и уточнения редакции</label><ul style="margin:6px 0 0 18px;padding:0;font-size:14.5px">{items}</ul></div>"#
             )
         };
-        write!(
-            s,
-            r##"<button data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="#notes">Заметки ↓</a><a href="/desk/edit/{id}">Править</a></div>{}{}{corr_box}</article><section id="notes"><h3>На полях</h3>"##,
-            art(j, id),
-            prose(a)
-        )?;
-        let mut q = d.prepare("SELECT n,quote,note,answer FROM notes WHERE id=? ORDER BY n")?;
-        let mut rows = q.query([id])?;
-        while let Some(r) = rows.next()? {
+        let mut s = if is_admin {
+            let m = marks(&d, id)?;
+            let mut out = format!(
+                r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a><article data-id="{id}" data-progress="{}">{}<div class="actions">"##,
+                esc(&i.title),
+                m.progress,
+                heading(a)
+            );
+            for (op, on, title, active) in [
+                ("star", m.star, "☆ Сохранить", "★ На полке"),
+                ("done", m.done, "Отметить прочитанным", "✓ Прочитано"),
+                ("follow", m.follow, "+ Следить", "✓ Слежу"),
+            ] {
+                write!(
+                    out,
+                    r#"<button data-op="{op}" aria-pressed="{on}" data-on="{active}" data-off="{title}">{}</button>"#,
+                    if on { active } else { title }
+                )?;
+            }
             write!(
-                s,
-                r#"<div class=note><blockquote>{}</blockquote><b>{}</b><p>{}</p><button data-remove="{}">Удалить</button></div>"#,
-                esc(&r.get::<_, String>(1)?),
-                esc(&r.get::<_, String>(2)?),
-                esc(&r.get::<_, String>(3)?),
-                r.get::<_, i64>(0)?
+                out,
+                r##"<button data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="#notes">Заметки ↓</a><a href="/desk/edit/{id}">Править</a></div>{}{}{corr_box}</article><section id="notes"><h3>На полях</h3>"##,
+                art(j, id),
+                prose(a)
             )?;
-        }
-        s.push_str(r#"<form id="note"><textarea name="quote" placeholder="Выделите фрагмент статьи или вставьте цитату" maxlength="4000"></textarea><textarea name="note" placeholder="Ваша заметка, вопрос по статье или замечание по стилю" required maxlength="2000"></textarea><button value="note">Сохранить</button> <button value="ask">Спросить редакцию ↗</button> <button value="anti">⚑ Урок по стилю</button><output></output></form></section><button id="clip" hidden>На поля ↘</button>"#);
+            let mut q = d.prepare("SELECT n,quote,note,answer FROM notes WHERE id=? ORDER BY n")?;
+            let mut rows = q.query([id])?;
+            while let Some(r) = rows.next()? {
+                write!(
+                    out,
+                    r#"<div class=note><blockquote>{}</blockquote><b>{}</b><p>{}</p><button data-remove="{}">Удалить</button></div>"#,
+                    esc(&r.get::<_, String>(1)?),
+                    esc(&r.get::<_, String>(2)?),
+                    esc(&r.get::<_, String>(3)?),
+                    r.get::<_, i64>(0)?
+                )?;
+            }
+            out.push_str(r#"<form id="note"><textarea name="quote" placeholder="Выделите фрагмент статьи или вставьте цитату" maxlength="4000"></textarea><textarea name="note" placeholder="Ваша заметка, вопрос по статье или замечание по стилю" required maxlength="2000"></textarea><button value="note">Сохранить</button> <button value="ask">Спросить редакцию ↗</button> <button value="anti">⚑ Урок по стилю</button><output></output></form></section><button id="clip" hidden>На поля ↘</button>"#);
+            out
+        } else {
+            format!(
+                r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a><article>{}{}{}{corr_box}</article>"##,
+                esc(&i.title),
+                heading(a),
+                art(j, id),
+                prose(a)
+            )
+        };
         for (_, other) in &all {
             for o in &other.articles {
                 if o.id != id && o.thread == a.thread {
@@ -949,12 +960,10 @@ fn is_public_read_path(path: &str) -> bool {
         path,
         "/" | "/archive"
             | "/section"
-            | "/essays"
             | "/pulse"
             | "/notebook"
             | "/porfiry"
             | "/search"
-            | "/saved"
             | "/feed.xml"
             | "/feed.json"
             | "/opml.xml"
@@ -962,14 +971,37 @@ fn is_public_read_path(path: &str) -> bool {
             | "/robots.txt"
             | "/favicon.svg"
             | "/manifest.webmanifest"
+            | "/healthz"
     ) || path.starts_with("/issue/")
         || path.starts_with("/read/")
-        || path.starts_with("/essay/")
         || path.starts_with("/entity/")
         || path.starts_with("/feed/")
         || path.starts_with("/assets/")
         || path.starts_with("/og/")
         || path.starts_with("/unsubscribe/")
+}
+
+fn has_admin_auth(headers: &axum::http::HeaderMap, srv: &ServerConfig) -> bool {
+    let tok = srv.token.trim();
+    if tok.is_empty() {
+        return true;
+    }
+    let bearer_ok = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|v| ct_eq(v, tok));
+    let cookie_ok = headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|c| {
+            c.split(';').any(|kv| {
+                kv.trim()
+                    .strip_prefix("porf_token=")
+                    .is_some_and(|v| ct_eq(v, tok))
+            })
+        });
+    bearer_ok || cookie_ok
 }
 
 fn rate_limit_ok(bucket: &str, max_per_min: usize) -> bool {
@@ -986,6 +1018,9 @@ fn rate_limit_ok(bucket: &str, max_per_min: usize) -> bool {
             v.retain(|t| now.duration_since(*t) < window);
             !v.is_empty()
         });
+        if map.len() > 4096 {
+            map.clear();
+        }
     }
     let list = map.entry(bucket.to_owned()).or_default();
     list.retain(|t| now.duration_since(*t) < window);
@@ -997,11 +1032,20 @@ fn rate_limit_ok(bucket: &str, max_per_min: usize) -> bool {
 }
 
 fn client_key(req: &axum::extract::Request) -> String {
+    // Prefer X-Real-IP set by trusted reverse proxy (Caddy/Nginx), else rightmost X-Forwarded-For hop.
+    if let Some(ip) = req
+        .headers()
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return ip.to_owned();
+    }
     req.headers()
         .get("x-forwarded-for")
-        .or_else(|| req.headers().get("x-real-ip"))
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
+        .and_then(|s| s.rsplit(',').next())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("local")
@@ -1012,6 +1056,9 @@ async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next)
     let srv = config().map(|c| c.server).unwrap_or_default();
     let path = req.uri().path().to_owned();
     let method = req.method().clone();
+    if path == "/healthz" && method == "GET" {
+        return (StatusCode::OK, "ok").into_response();
+    }
     let if_none_match = req
         .headers()
         .get("if-none-match")
@@ -1020,6 +1067,7 @@ async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next)
     let is_login = path == "/login";
     let is_subscribe = path == "/subscribe" && method == "POST";
     let is_public_get = srv.public && method == "GET" && is_public_read_path(&path);
+    let is_admin = has_admin_auth(req.headers(), &srv);
 
     // Rate limiting on sensitive and public endpoints
     let ip = client_key(&req);
@@ -1048,6 +1096,10 @@ async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next)
             .into_response();
     }
 
+    if (is_login && method == "POST" || is_subscribe) && !origin_matches_host(&req) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
     if srv.token.trim().is_empty() {
         let host = req.headers().get("host").and_then(|v| v.to_str().ok());
         if host != Some(srv.bind.as_str()) || (method == "POST" && !origin_matches_host(&req)) {
@@ -1061,18 +1113,7 @@ async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .is_some_and(|v| ct_eq(v, tok));
-        let cookie_ok = req
-            .headers()
-            .get("cookie")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|c| {
-                c.split(';').any(|kv| {
-                    kv.trim()
-                        .strip_prefix("porf_token=")
-                        .is_some_and(|v| ct_eq(v, tok))
-                })
-            });
-        if !(bearer_ok || cookie_ok) {
+        if !is_admin {
             let wants_html = req
                 .headers()
                 .get("accept")
@@ -1099,19 +1140,20 @@ async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next)
         info!("web", "POST {p} → {}", res.status().as_u16());
     }
 
-    // Public GET HTML/Feed ETag + 304 Not Modified & Cache-Control
+    // Public anonymous GET HTML/Feed ETag + 304 Not Modified & Cache-Control
+    // Never publicly cache authenticated admin responses or large binary EPUB downloads.
     if is_public_get
+        && !is_admin
         && res.status() == StatusCode::OK
         && !res.headers().contains_key(axum::http::header::ETAG)
         && !path.starts_with("/assets/")
         && !path.starts_with("/og/")
+        && !path.ends_with("/epub")
     {
         let (mut parts, body) = res.into_parts();
         if let Ok(bytes) = axum::body::to_bytes(body, 2 * 1024 * 1024).await {
-            let tag = format!(
-                "\"{}\"",
-                digest(&String::from_utf8_lossy(&bytes))[..12].to_owned()
-            );
+            let sum = format!("{:x}", Sha256::digest(&bytes));
+            let tag = format!("\"{}\"", &sum[..12]);
             parts
                 .headers
                 .insert(axum::http::header::ETAG, tag.parse().unwrap());
@@ -1259,12 +1301,18 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/issue/{n}/epub", get(download_epub))
         .route(
             "/read/{id}",
-            get(|Route(id): Route<String>| async move {
-                match tokio::task::spawn_blocking(move || reading(&id)).await {
-                    Ok(r) => render(r),
-                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-                }
-            }),
+            get(
+                |Route(id): Route<String>, headers: axum::http::HeaderMap| async move {
+                    let srv = config().map(|c| c.server).unwrap_or_default();
+                    let is_admin = !srv.public || has_admin_auth(&headers, &srv);
+                    match tokio::task::spawn_blocking(move || reading(&id, is_admin)).await {
+                        Ok(r) => render(r),
+                        Err(e) => {
+                            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+                        }
+                    }
+                },
+            ),
         )
         .route(
             "/section",
@@ -1726,11 +1774,16 @@ async fn asset_js(headers: axum::http::HeaderMap) -> Response {
         JS,
     )
 }
-async fn og_site_png(headers: axum::http::HeaderMap) -> Response {
-    let p = profile::get();
-    let brand = p.name.clone();
-    let title = p.tagline.join(" ");
-    let key = format!("site:{brand}:{title}");
+fn og_cache() -> &'static Mutex<std::collections::HashMap<String, Vec<u8>>> {
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<String, Vec<u8>>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+async fn og_cached_response(
+    headers: &axum::http::HeaderMap,
+    key: String,
+    render_fn: impl FnOnce() -> Vec<u8> + Send + 'static,
+) -> Response {
     let etag = format!("\"{}\"", &digest(&key)[..12]);
     if headers
         .get("if-none-match")
@@ -1749,12 +1802,23 @@ async fn og_site_png(headers: axum::http::HeaderMap) -> Response {
         )
             .into_response();
     }
-    let Ok(bytes) = tokio::task::spawn_blocking(move || {
-        og::render_card_png(&brand, "ONLINE EDITION", &title, "", &key)
-    })
-    .await
-    else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let bytes = if let Some(hit) = og_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        hit
+    } else {
+        let Ok(rendered) = tokio::task::spawn_blocking(render_fn).await else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let mut cache = og_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, rendered.clone());
+        rendered
     };
     (
         [
@@ -1770,9 +1834,26 @@ async fn og_site_png(headers: axum::http::HeaderMap) -> Response {
         .into_response()
 }
 
+async fn og_site_png(headers: axum::http::HeaderMap) -> Response {
+    let p = profile::get();
+    let brand = p.name.clone();
+    let title = p.tagline.join(" ");
+    let key = format!("site:{brand}:{title}");
+    let seed = key.clone();
+    og_cached_response(&headers, key, move || {
+        og::render_card_png(&brand, "ONLINE EDITION", &title, "", &seed)
+    })
+    .await
+}
+
 async fn og_article_png(Route(raw): Route<String>, headers: axum::http::HeaderMap) -> Response {
     let id = raw.strip_suffix(".png").unwrap_or(&raw).to_owned();
-    let Ok(Some((num, _issue, art))) = find_article(&id) else {
+    let found = tokio::task::spawn_blocking(move || find_article(&id))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+    let Some((num, _issue, art)) = found else {
         return og_site_png(headers).await;
     };
     let brand = profile::get().name.clone();
@@ -1781,45 +1862,13 @@ async fn og_article_png(Route(raw): Route<String>, headers: axum::http::HeaderMa
         "{}:{}:{}:{}",
         art.id, art.story.title, art.story.lead, art.updated_at
     );
-    let etag = format!("\"{}\"", &digest(&key)[..12]);
-    if headers
-        .get("if-none-match")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim() == etag)
-    {
-        return (
-            StatusCode::NOT_MODIFIED,
-            [
-                (axum::http::header::ETAG, etag),
-                (
-                    axum::http::header::CACHE_CONTROL,
-                    "public, max-age=86400".to_owned(),
-                ),
-            ],
-        )
-            .into_response();
-    }
+    let seed = key.clone();
     let title = art.story.title;
     let lead = art.story.lead;
-    let Ok(bytes) = tokio::task::spawn_blocking(move || {
-        og::render_card_png(&brand, &kicker, &title, &lead, &key)
+    og_cached_response(&headers, key, move || {
+        og::render_card_png(&brand, &kicker, &title, &lead, &seed)
     })
     .await
-    else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    (
-        [
-            (axum::http::header::CONTENT_TYPE, "image/png".to_owned()),
-            (axum::http::header::ETAG, etag),
-            (
-                axum::http::header::CACHE_CONTROL,
-                "public, max-age=86400".to_owned(),
-            ),
-        ],
-        bytes,
-    )
-        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1947,7 +1996,9 @@ async fn sitemap_xml() -> Response {
             }
         }
     }
-    if let Ok(posts) = essays::list() {
+    if !config().map(|c| c.server.public).unwrap_or(false)
+        && let Ok(posts) = essays::list()
+    {
         for p in posts.into_iter().take(120) {
             let _ = write!(
                 xml,
@@ -2366,6 +2417,7 @@ async fn sse_events()
                         break;
                     }
                 }
+                _ = tx.closed() => break,
                 else => break,
             }
         }
@@ -2581,6 +2633,11 @@ mod tests {
         assert!(is_public_read_path("/feed.json"));
         assert!(is_public_read_path("/entity/openai"));
         assert!(is_public_read_path("/assets/style.css"));
+        assert!(is_public_read_path("/healthz"));
+        assert!(is_public_read_path("/og/site.png"));
+        assert!(!is_public_read_path("/saved"));
+        assert!(!is_public_read_path("/essays"));
+        assert!(!is_public_read_path("/essay/123"));
         assert!(!is_public_read_path("/desk"));
         assert!(!is_public_read_path("/journal"));
         assert!(!is_public_read_path("/runs/inv-1"));

@@ -299,6 +299,12 @@ pub fn rewind_run(
         "Состояние '{target_state}' не найдено в графе '{}'",
         graph.id
     );
+    let inner_loops = check::loop_body_states(graph);
+    if let Some(enclosing) = inner_loops.get(target_state) {
+        bail!(
+            "Этап '{target_state}' находится внутри цикла '{enclosing}': делайте перезапуск с этапа '{enclosing}'"
+        );
+    }
     let row: Option<(String, String, String, String)> = conn
         .query_row(
             "SELECT graph_id, status, bus, produced FROM factory_runs WHERE run_id=?",
@@ -325,6 +331,16 @@ pub fn rewind_run(
     for st in &downstream {
         produced.remove(st);
         bus.retries.remove(st);
+        let stage_path = Path::new("var/factory").join(run_id).join(st);
+        if stage_path.is_dir() {
+            let _ = std::fs::remove_dir_all(&stage_path);
+        }
+    }
+    if target_state == graph.initial {
+        let vault = Path::new("var/factory").join(run_id).join("vault");
+        if vault.is_dir() {
+            let _ = std::fs::remove_dir_all(&vault);
+        }
     }
     bus.data.remove("human_approved");
     bus.data.remove("reject_reason");
@@ -1491,6 +1507,7 @@ fn execute_scope<'a>(
                             (idx, entry_name, out, sub_bus, sub_prod, r, it, ot)
                         });
                     }
+                    let base_data = bus.data.clone();
                     let mut ok_count = 0usize;
                     let mut last_err: Option<anyhow::Error> = None;
                     let mut paused_prompt: Option<String> = None;
@@ -1511,7 +1528,9 @@ fn execute_scope<'a>(
                             Ok(ScopeOutcome::Done(true)) => {
                                 ok_count += 1;
                                 for (k, v) in sub_bus.data {
-                                    bus.data.insert(k, v);
+                                    if base_data.get(&k) != Some(&v) {
+                                        bus.data.insert(k, v);
+                                    }
                                 }
                             }
                             Ok(ScopeOutcome::Done(false)) => {

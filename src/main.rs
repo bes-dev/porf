@@ -386,15 +386,51 @@ fn db() -> Result<Connection> {
     }
     Ok(db)
 }
+type PageviewMap = std::collections::HashMap<(String, String), (String, i64)>;
+
+fn pageview_buf() -> &'static Mutex<PageviewMap> {
+    static BUF: OnceLock<Mutex<PageviewMap>> = OnceLock::new();
+    BUF.get_or_init(Default::default)
+}
+
 fn record_pageview(path: &str, title: &str) {
     let day = Local::now().date_naive().to_string();
     let title_short = cut(title, 120);
-    if let Ok(d) = db() {
-        let _ = d.execute(
-            "INSERT INTO page_stats(day,path,title,views) VALUES(?1,?2,?3,1)
-             ON CONFLICT(day,path) DO UPDATE SET views=views+1, title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE page_stats.title END",
-            params![day, path, title_short],
-        );
+    let should_flush = {
+        let mut map = pageview_buf().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map
+            .entry((day, path.to_owned()))
+            .or_insert_with(|| (title_short.clone(), 0));
+        if !title_short.is_empty() {
+            entry.0 = title_short;
+        }
+        entry.1 += 1;
+        map.len() >= 50
+    };
+    if should_flush {
+        flush_pageviews();
+    }
+}
+
+pub fn flush_pageviews() {
+    let batch: Vec<_> = {
+        let mut map = pageview_buf().lock().unwrap_or_else(|e| e.into_inner());
+        if map.is_empty() {
+            return;
+        }
+        map.drain().collect()
+    };
+    if let Ok(mut d) = db()
+        && let Ok(tx) = d.transaction()
+    {
+        for ((day, path), (title, count)) in batch {
+            let _ = tx.execute(
+                "INSERT INTO page_stats(day,path,title,views) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(day,path) DO UPDATE SET views=views+?4, title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE page_stats.title END",
+                params![day, path, title, count],
+            );
+        }
+        let _ = tx.commit();
     }
 }
 fn graph_for_id(graph_id: &str) -> Option<factory::ir::FactoryGraph> {
@@ -613,7 +649,7 @@ async fn main() -> Result<()> {
                     println!("{} · {}", done.run_id, done.final_state);
                 }
                 "porf-edition" => desk::issue().await?,
-                "porf-scout" => scout::run().await?,
+                "porf-scout" => scout::resume(run).await?,
                 other => bail!("Неизвестный граф {other}"),
             }
         }

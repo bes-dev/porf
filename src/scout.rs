@@ -292,16 +292,20 @@ impl FactoryExecutor for Scout {
 }
 
 pub async fn run() -> Result<()> {
+    let run_id = format!("scout-{}", Local::now().format("%Y%m%d-%H%M%S"));
+    resume(&run_id).await
+}
+
+pub async fn resume(run_id: &str) -> Result<()> {
     let _lock = ops::lock("scout")?;
     let cfg = config()?;
-    let run_id = format!("scout-{}", Local::now().format("%Y%m%d-%H%M%S"));
     let done = run_graph(
         Arc::new(graph()),
         Arc::new(Scout { cfg }),
-        run_id.clone(),
+        run_id.to_owned(),
         "Разведка источников".into(),
         ScalarBus::default(),
-        PathBuf::from("var/factory").join(&run_id),
+        PathBuf::from("var/factory").join(run_id),
         PathBuf::from("var/porf.sqlite"),
     )
     .await?;

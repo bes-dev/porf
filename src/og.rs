@@ -226,6 +226,9 @@ fn glyph(ch: char) -> [u8; 7] {
         '%' => [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13],
         '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
         '&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
+        '$' => [0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04],
+        '€' => [0x06, 0x09, 0x1E, 0x08, 0x1E, 0x09, 0x06],
+        '₽' => [0x1E, 0x11, 0x1E, 0x10, 0x1C, 0x10, 0x10],
         _ => [0x00; 7],
     }
 }
@@ -283,17 +286,15 @@ pub fn render_card_png(
         c.draw_text_wrapped(subtitle, 68, after_title + 22, 740, 3, 3, muted);
     }
 
-    // Bottom rule + colophon
+    // Bottom rule + colophon (dynamic publication tagline)
     c.rect(68, 558, 740, 2, line);
-    c.draw_text_wrapped(
-        &format!("{brand} · PERSONAL OBSERVATORY FOR RESEARCH & FEATURES"),
-        68,
-        578,
-        740,
-        2,
-        1,
-        muted,
-    );
+    let tagline = crate::profile::get().tagline.join(" ");
+    let colophon = if tagline.trim().is_empty() {
+        brand.to_owned()
+    } else {
+        format!("{brand} · {tagline}")
+    };
+    c.draw_text_wrapped(&colophon, 68, 578, 740, 2, 1, muted);
 
     encode_png_rgb(W as u32, H as u32, &c.px)
 }

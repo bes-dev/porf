@@ -62,10 +62,15 @@ pub fn subscribe(raw_email: &str) -> Result<String> {
         domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.'),
         "Укажите корректный домен почты"
     );
-    let token = digest(&format!(
-        "unsub:{email}:{}",
-        Local::now().timestamp_nanos_opt().unwrap_or(0)
-    ));
+    let mut rnd = [0u8; 16];
+    let entropy = if let Ok(mut f) = fs::File::open("/dev/urandom")
+        && std::io::Read::read_exact(&mut f, &mut rnd).is_ok()
+    {
+        format!("{rnd:02x?}")
+    } else {
+        format!("{}", Local::now().timestamp_nanos_opt().unwrap_or(0))
+    };
+    let token = digest(&format!("unsub:{email}:{entropy}"));
     let d = crate::db()?;
     d.execute(
         "INSERT INTO subscribers(email,status,token,created_at) VALUES(?1,'active',?2,?3)
@@ -209,7 +214,11 @@ pub async fn send_email_issue(c: &Config, num: i64, issue: &Issue) -> Result<usi
                     "to": [email],
                     "subject": subject,
                     "html": html,
-                    "text": text
+                    "text": text,
+                    "headers": {
+                        "List-Unsubscribe": format!("<{unsub_url}>"),
+                        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+                    }
                 });
                 if !em.reply_to.is_empty() {
                     body["reply_to"] = json!(em.reply_to);
@@ -221,11 +230,19 @@ pub async fn send_email_issue(c: &Config, num: i64, issue: &Issue) -> Result<usi
                 r
             }
         };
-        if let Ok(resp) = req.send().await
-            && resp.status().is_success()
-        {
-            sent += 1;
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                sent += 1;
+            }
+            Ok(resp) => {
+                warn!("email", "Сбой доставки {email}: {}", resp.status());
+            }
+            Err(e) => {
+                warn!("email", "Ошибка отправки {email}: {e}");
+            }
         }
+        // Respect provider rate limits (e.g. Resend 2 req/sec default).
+        tokio::time::sleep(std::time::Duration::from_millis(550)).await;
     }
     Ok(sent)
 }

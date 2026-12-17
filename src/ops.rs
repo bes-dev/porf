@@ -133,7 +133,9 @@ pub async fn upload_latest_backup_s3(c: &Config) -> Result<()> {
         "AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
     );
 
-    let cl = desk::client()?;
+    let cl = reqwest::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()?;
     let resp = cl
         .put(&url)
         .header("host", host)

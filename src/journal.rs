@@ -49,7 +49,8 @@ fn store() -> Option<&'static Mutex<Connection>> {
         d.execute_batch(
             "PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,level TEXT NOT NULL,scope TEXT NOT NULL,ctx TEXT NOT NULL,msg TEXT NOT NULL,data TEXT NOT NULL,body TEXT NOT NULL);
- CREATE INDEX IF NOT EXISTS journal_scope ON journal(scope,at);",
+ CREATE INDEX IF NOT EXISTS journal_scope ON journal(scope,at);
+ CREATE INDEX IF NOT EXISTS journal_at ON journal(at);",
         )
         .ok()?;
         Some(Mutex::new(d))

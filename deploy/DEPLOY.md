@@ -4,8 +4,9 @@
 
 1. Initialize an outlet directory (or mount an existing one into `porf_data`):
    ```sh
-   porf --dir ./outlet init tech-ai
+   porf --dir ./outlet init ai
    ```
+   > **Docker note:** The slim container image does not bundle local ACP CLIs (`agy`). Configure `[roles.default]` with `driver = "openai"`, `base_url`, `model`, and `api_key_env` in `magazine.toml` for containerized deployments.
 2. Configure `magazine.toml` for public publishing:
    ```toml
    [server]

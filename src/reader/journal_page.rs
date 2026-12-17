@@ -240,6 +240,7 @@ fn eval_card() -> Result<String> {
     Ok(out)
 }
 fn readership_card() -> Result<String> {
+    crate::flush_pageviews();
     let d = db()?;
     let since = (Local::now().date_naive() - chrono::Days::new(7)).to_string();
     let total: i64 = d

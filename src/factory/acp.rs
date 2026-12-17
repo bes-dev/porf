@@ -188,19 +188,26 @@ impl Connection {
                 self.stderr_hint()
             )));
         }
-        match rx.await {
-            Ok(Ok(v)) => Ok(v),
-            Ok(Err(m)) if looks_plan_exhausted(&m) => {
+        match tokio::time::timeout(Duration::from_secs(45), rx).await {
+            Ok(Ok(Ok(v))) => Ok(v),
+            Ok(Ok(Err(m))) if looks_plan_exhausted(&m) => {
                 Err(AcpError::RateLimited(format!("{m}{}", self.stderr_hint())))
             }
-            Ok(Err(m)) if looks_transient(&m) => {
+            Ok(Ok(Err(m))) if looks_transient(&m) => {
                 Err(AcpError::Unavailable(format!("{m}{}", self.stderr_hint())))
             }
-            Ok(Err(m)) => Err(AcpError::Protocol(format!("{m}{}", self.stderr_hint()))),
-            Err(_) => Err(AcpError::Unavailable(format!(
+            Ok(Ok(Err(m))) => Err(AcpError::Protocol(format!("{m}{}", self.stderr_hint()))),
+            Ok(Err(_)) => Err(AcpError::Unavailable(format!(
                 "ACP process ended before reply{}",
                 self.stderr_hint()
             ))),
+            Err(_) => {
+                self.pending.lock().expect("pending").remove(&id);
+                Err(AcpError::TimedOut(format!(
+                    "ACP '{method}' timed out after 45s{}",
+                    self.stderr_hint()
+                )))
+            }
         }
     }
 

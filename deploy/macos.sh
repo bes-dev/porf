@@ -16,10 +16,13 @@ case "${1:-status}" in
   status) launchctl print "$domain/$label" ;;
   start) launchctl bootstrap "$domain" "$plist" ;;
   install)
+    cargo clean -p porf --release
     cargo build --locked --release
     mkdir -p "$folder" var/bin
     install -m 700 target/release/porf var/bin/porf.new
     mv -f var/bin/porf.new var/bin/porf
+    cargo clean -p porf --release
+    rm -f target/release/atelier* target/debug/atelier*
     tmp=$(mktemp "$folder/.porf.XXXXXX")
     trap 'rm -f "$tmp"' EXIT
     plutil -create xml1 "$tmp"
@@ -55,5 +58,10 @@ case "${1:-status}" in
     done
     [ "$ok" -eq 1 ] || launchctl bootstrap "$domain" "$plist"
     ;;
-  *) echo "usage: $0 install|start|status|stop|uninstall" >&2; exit 2 ;;
+  prune)
+    cargo clean -p porf
+    cargo clean -p porf --release
+    rm -rf target/debug/incremental target/release/incremental target/debug/atelier* target/release/atelier*
+    ;;
+  *) echo "usage: $0 install|start|status|stop|uninstall|prune" >&2; exit 2 ;;
 esac

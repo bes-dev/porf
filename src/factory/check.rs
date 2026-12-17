@@ -237,6 +237,59 @@ pub fn downstream_states(graph: &FactoryGraph, start: &str) -> BTreeSet<String> 
     visited
 }
 
+/// Returns all states belonging to the body of any `StateKind::Loop`, mapping each inner state
+/// to its enclosing `Loop` state name. Prevents top-level time-travel replay from entering a
+/// loop body without its loop scope.
+pub fn loop_body_states(graph: &FactoryGraph) -> std::collections::BTreeMap<String, String> {
+    let mut inner = std::collections::BTreeMap::new();
+    for (loop_name, def) in &graph.states {
+        if let StateKind::Loop { body_entry, .. } = &def.kind {
+            let mut visited = BTreeSet::new();
+            let mut queue = VecDeque::new();
+            queue.push_back(body_entry.clone());
+            while let Some(cur) = queue.pop_front() {
+                if !visited.insert(cur.clone()) {
+                    continue;
+                }
+                inner.insert(cur.clone(), loop_name.clone());
+                let Some(sdef) = graph.states.get(&cur) else {
+                    continue;
+                };
+                match &sdef.kind {
+                    StateKind::Code { next, .. }
+                    | StateKind::Agent { next, .. }
+                    | StateKind::WaitHuman { next, .. } => queue.push_back(next.clone()),
+                    StateKind::Check {
+                        on_true, on_false, ..
+                    } => {
+                        queue.push_back(on_true.clone());
+                        queue.push_back(on_false.clone());
+                    }
+                    StateKind::Switch { branches } => {
+                        for br in branches {
+                            queue.push_back(br.target.clone());
+                        }
+                    }
+                    StateKind::Loop {
+                        body_entry, next, ..
+                    } => {
+                        queue.push_back(body_entry.clone());
+                        queue.push_back(next.clone());
+                    }
+                    StateKind::Parallel { branches, next, .. } => {
+                        for br in branches {
+                            queue.push_back(br.clone());
+                        }
+                        queue.push_back(next.clone());
+                    }
+                    StateKind::Final { .. } => {}
+                }
+            }
+        }
+    }
+    inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
