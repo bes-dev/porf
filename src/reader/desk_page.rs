@@ -143,7 +143,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
           <div class="cab-card-head"><h3>Заказать спецразбор (DarkFactory)</h3><small>ACP + MCP → Beat Sheet → черновик → ОТК</small></div>
           <form id="investigate" action="/investigate" class="cab-form">
             <label>Тема или вопрос</label>
-            <input required name="topic" placeholder="Например: Как устроен ACP v1 и почему он меняет харнессы" maxlength="300">
+            <input required name="topic" placeholder="Например: Главный сдвиг недели и что за ним стоит" maxlength="300">
             <label>Стартовые HTTPS-ссылки (опционально)</label>
             <textarea name="urls" rows="2" placeholder="https://..." maxlength="2000"></textarea>
             <button class="btn-primary">Запустить расследование</button>

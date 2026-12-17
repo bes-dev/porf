@@ -63,7 +63,7 @@ pub fn investigation_graph() -> FactoryGraph {
             "field_report",
             StateKind::Agent {
                 role: "reporter".into(),
-                contract: "Провести агентную разведку по первоисточникам через MCP-инструменты (HN/GitHub/OpenAlex/страницы/архив) и собрать верифицированное Досье".into(),
+                contract: "Провести агентную разведку по первоисточникам (встроенный поиск агента + MCP Source Vault) и собрать верифицированное Досье".into(),
                 tools: vec![
                     "porf_search_web".into(),
                     "porf_fetch_source".into(),
@@ -405,7 +405,7 @@ impl FactoryExecutor for NewsroomExecutor {
                     let dossier = VaultDossier::load(&ctx.work_root);
                     let story = self.latest_story(ctx)?;
                     let ev = dossier.to_evidence();
-                    let mut report = linter::check(&story, &ev);
+                    let mut report = linter::check(&story, &ev, &self.cfg.lint);
                     let min_sources = ctx
                         .bus
                         .config
@@ -633,12 +633,12 @@ impl FactoryExecutor for NewsroomExecutor {
 
                     if !mcp_servers.is_empty() {
                         let prompt = format!(
-                            "Ты полевой корреспондент журнала {NAME}. Тема расследования: «{topic}».\n\
-                             У тебя есть MCP-инструменты `porf_search_web`, `porf_fetch_source`, `porf_read_source`, `porf_search_archive`, `porf_record_evidence`, `porf_reject_pitch`.\n\
+                            "Ты полевой корреспондент издания {NAME}. Тема расследования: «{topic}».\n\
+                             У тебя есть MCP-инструменты Source Vault: `porf_fetch_source`, `porf_read_source`, `porf_search_archive`, `porf_record_evidence`, `porf_reject_pitch` (и `porf_search_web`). Если у тебя есть собственный встроенный веб-поиск, используй его свободно для нахождения сильных первоисточников, а затем загружай найденные URL в Source Vault через `porf_fetch_source`.\n\
                              Задача:\n\
-                             1. Изучи уже загруженные источники (если есть) и при необходимости добери 1–3 сильных первоисточника (код, документация, arXiv, обсуждения на HN).\n\
+                             1. Изучи уже загруженные источники (если есть) и при необходимости добери 1–3 сильных первоисточника по теме (официальные документы, исследования, отчёты, публичные данные, код или независимый разбор).\n\
                              2. Вызови `porf_record_evidence` минимум 5–8 раз с ТОЧНЫМИ дословными цитатами из Source Vault (укажи kind: fact/vendor_claim/contradiction/code/metric и caveat).\n\
-                             3. Если за темой пустой PR без технической глубины — вызови `porf_reject_pitch`.\n\
+                             3. Если за темой пустой PR без фактов и проверяемой глубины — вызови `porf_reject_pitch`.\n\
                              Уже в Source Vault: {}\n\
                              Память архива {NAME}: {}\n\
                              По завершении верни краткий JSON {{\"done\":true,\"summary\":\"...\"}}.",
@@ -741,13 +741,13 @@ impl FactoryExecutor for NewsroomExecutor {
                          {style}\n\
                          {brief_line}\
                          Тема: «{topic}». Дата номера: {date}. Даты источников: {dates}. Целевой объём: около {words} слов.\n\
-                         Факты и цифры строго из Досье. Без точки с запятой в прозе. Избегай одинаковых конструкций в начале абзацев. Не называй сгенерированные фрагменты выходами. Один подзаголовок на 3–5 абзацев. Не пиши номера ссылок в тексте. Каждый блок обязан содержать refs (номера evidence с 1).\n\
+                         Факты и цифры строго из Досье. Избегай одинаковых конструкций в начале абзацев. Один подзаголовок на 3–5 абзацев. Не пиши номера ссылок в тексте. Каждый блок обязан содержать refs (номера evidence с 1).\n\
                          Поддерживаются богатые типы блоков (поле kind):\n\
                          - \"prose\" (обычный абзац)\n\
                          - \"info\" или \"warning\" или \"tldr\" (фирменная врезка)\n\
-                         - \"code\" (реальный фрагмент кода/команды из источника + поле lang)\n\
+                         - \"code\" (реальный фрагмент документа, формулы или кода из источника + поле lang)\n\
                          - \"table\" (сравнительная таблица: поле rows — массив строк, где первая строка — заголовки)\n\
-                         Используй 1–2 врезки и при уместности таблицу или блок кода, чтобы текст дышал как настоящий журнал.\n\
+                         Используй 1–2 врезки и при уместности таблицу или цитируемый фрагмент, чтобы материал читался как качественный журнал.\n\
                          Верни строго JSON:\n\
                          {{\"title\":\"временный заголовок\",\"lead\":\"одно предложение до 25 слов\",\"blocks\":[{{\"kind\":\"prose\",\"heading\":\"\",\"text\":\"...\",\"lang\":\"\",\"rows\":[],\"refs\":[1]}}]}}\n\
                          Beat Sheet: {beats}\n\

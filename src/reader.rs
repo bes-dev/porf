@@ -102,7 +102,7 @@ fn art(index: usize, id: &str) -> String {
 }
 fn shell(title: &str, body: String) -> Html<String> {
     Html(i18n::page(format!(
-        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="alternate" type="application/rss+xml" href="/feed.xml"><title>{} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><style>{CSS}</style><body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav"><a href="/pulse">Пульс</a><a href="/porfiry">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={};{JS}</script></body></html>"#,
+        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="alternate" type="application/rss+xml" href="/feed.xml"><title>{} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><style>{CSS}</style><body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav"><a href="/pulse">Пульс</a><a href="/notebook">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={};{JS}</script></body></html>"#,
         esc(title),
         i18n::script()
     )))
@@ -247,7 +247,7 @@ fn issue_page(n: i64) -> Result<Html<String>> {
     }
     write!(
         s,
-        r#"<section class="letter"><div><label>От редактора</label><h3>{}</h3></div><p>{}<a class="signature" href="/porfiry#column-{num}">Записная книжка {PERSONA_OF} ↗</a></p></section><div class="grid">"#,
+        r#"<section class="letter"><div><label>От редактора</label><h3>{}</h3></div><p>{}<a class="signature" href="/notebook#column-{num}">Записная книжка {PERSONA_OF} ↗</a></p></section><div class="grid">"#,
         esc(&i.title),
         esc(&i.letter)
     )?;
@@ -810,7 +810,11 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/stream/save/{id}", post(stream_save))
         .route("/stream/delete/{id}", post(stream_delete))
         .route("/stream/check", get(stream_check))
-        .route("/porfiry", get(|| async { render(notebook()) }))
+        .route("/notebook", get(|| async { render(notebook()) }))
+        .route(
+            "/porfiry",
+            get(|| async { axum::response::Redirect::permanent("/notebook") }),
+        )
         .route("/pulse", get(|| async { render(pulse_page::page()) }))
         .route("/pulse/like/{id}", post(pulse_page::heart_update))
         .route("/pulse/refresh", post(pulse_page::refresh))
@@ -1028,7 +1032,7 @@ fn essays_page(filter: Filter) -> Result<Html<String>> {
         let status = if p.translation.is_empty() {
             "Перевод по запросу"
         } else {
-            "Читать по-русски"
+            "Читать перевод"
         };
         let title = p.display_title();
         write!(
@@ -1071,11 +1075,11 @@ fn essay_page(id: &str) -> Result<Html<String>> {
     );
     let ready = !p.translation.is_empty();
     if ready {
-        s.push_str(r#"<button data-lang="ru" aria-pressed="true">Перевод</button><button data-lang="en" aria-pressed="false">Оригинал</button>"#)
+        s.push_str(r#"<button data-lang="translated" aria-pressed="true">Перевод</button><button data-lang="original" aria-pressed="false">Оригинал</button>"#)
     } else {
         write!(
             s,
-            r#"<button data-post="/translate/{id}">Перевести на русский</button>"#
+            r#"<button data-post="/translate/{id}">Перевести {TO_LANGUAGE}</button>"#
         )?
     }
     write!(
@@ -1086,7 +1090,7 @@ fn essay_page(id: &str) -> Result<Html<String>> {
     if ready {
         write!(
             s,
-            r#"<div id="ru" lang="ru"><small>Машинный перевод {NAME} по тексту публикации</small>{}</div>"#,
+            r#"<div id="translated" lang="{LANG}"><small>Машинный перевод {NAME} по тексту публикации</small>{}</div>"#,
             render_post(&p.translation)
         )?
     } else {
@@ -1094,7 +1098,7 @@ fn essay_page(id: &str) -> Result<Html<String>> {
     }
     write!(
         s,
-        r#"<div id="en" lang="en" {}>{}</div></article>"#,
+        r#"<div id="original" {}>{}</div></article>"#,
         if ready { "hidden" } else { "" },
         render_post(&p.body)
     )?;
@@ -1136,9 +1140,18 @@ fn notebook() -> Result<Html<String>> {
     let authors = essays::list()?;
     let next = topics::next(&c)?.map(|t| t.name.as_str());
     let letters = voice::letters()?;
-    let mut s = String::from(
-        r##"<div class="line"><label>Записная книжка</label><a class="back" href="#themes">Семь направлений ↓</a></div>"##,
-    );
+    let themes_jump = if c.topics.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r##"<a class="back" href="#themes">{} ↓</a>"##,
+            i18n::plural(
+                c.topics.len(),
+                ["направление", "направления", "направлений"]
+            )
+        )
+    };
+    let mut s = format!(r#"<div class="line"><label>Записная книжка</label>{themes_jump}</div>"#);
     for (pos, (n, l)) in letters.iter().enumerate() {
         if pos > 0 {
             write!(
@@ -1177,7 +1190,20 @@ fn notebook() -> Result<Html<String>> {
             s.push_str("</details>")
         }
     }
-    s.push_str("<h2 id=themes>Направления исследований</h2><p>К пяти постоянным рубрикам каждый раз добавляется одна из этих тем.</p><div class=topics>");
+    if !c.topics.is_empty() {
+        let base_sections = if c.sections.is_empty() {
+            c.articles
+        } else {
+            c.sections.len()
+        };
+        write!(
+            s,
+            "<h2 id=themes>Направления исследований</h2><p>К {} постоянным рубрикам каждый раз добавляется одна из этих тем.</p><div class=topics>",
+            base_sections
+        )?;
+    } else {
+        s.push_str("<div class=topics>");
+    }
     for t in &c.topics {
         write!(
             s,
@@ -1472,7 +1498,8 @@ async fn download_epub(Route(n): Route<i64>) -> Response {
     else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let disp = format!("attachment; filename=\"porf-{n:03}-{date}.epub\"");
+    let slug = profile::slug();
+    let disp = format!("attachment; filename=\"{slug}-{n:03}-{date}.epub\"");
     (
         [
             (

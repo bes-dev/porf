@@ -29,6 +29,7 @@ mod mcp;
 mod memory;
 mod newsroom;
 mod ops;
+mod presets;
 mod profile;
 mod pulse;
 mod reader;
@@ -84,6 +85,10 @@ struct Config {
     telegram: Option<delivery::TelegramConfig>,
     #[serde(default)]
     alerts: AlertsConfig,
+    #[serde(default)]
+    lint: linter::LintConfig,
+    #[serde(default)]
+    author_rules: std::collections::BTreeMap<String, essays::AuthorRule>,
     #[serde(default)]
     editorial_initiative: bool,
     #[serde(default)]
@@ -436,10 +441,20 @@ fn index_articles(tx: &Connection, i: &Issue) -> Result<()> {
 }
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("init") {
+        let force = args.iter().skip(2).any(|a| a == "--force");
+        let preset = args
+            .iter()
+            .skip(2)
+            .find(|a| !a.starts_with('-'))
+            .map(String::as_str)
+            .unwrap_or("general");
+        return presets::init(preset, force);
+    }
     fs::create_dir_all("var/jobs")?;
     db()?;
     std::panic::set_hook(Box::new(|p| error!("panic", "{p}")));
-    let args: Vec<_> = std::env::args().collect();
     match args.get(1).map(String::as_str).unwrap_or("serve") {
         "check" => println!(
             "{}",
@@ -513,7 +528,7 @@ async fn main() -> Result<()> {
             reader::export(&i)?
         }
         _ => bail!(
-            "porf [check|audit|pause|resume|tick|retry RUN|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|search QUERY|research TOPIC]"
+            "porf [init [PRESET]|check|audit|pause|resume|tick|retry RUN|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|search QUERY|research TOPIC]"
         ),
     }
     Ok(())

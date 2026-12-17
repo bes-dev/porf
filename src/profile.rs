@@ -69,6 +69,10 @@ pub struct SectionRule {
     pub plan: String,
     /// Рубрике нужен источник не старше стольких дней.
     pub fresh_days: Option<i64>,
+    /// Целевой объём статьи рубрики в словах (если не задан — по позиции).
+    pub words: Option<usize>,
+    /// Минимум разных первоисточников в досье статьи рубрики.
+    pub min_sources: Option<usize>,
 }
 
 static CURRENT: RwLock<Option<Publication>> = RwLock::new(None);
@@ -77,6 +81,27 @@ pub fn set(p: &Publication) {
 }
 pub fn get() -> Publication {
     CURRENT.read().unwrap().clone().unwrap_or_default()
+}
+/// ASCII-слаг имени издания для имён файлов, URN и User-Agent.
+pub fn slug() -> String {
+    let raw = get().name;
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_end_matches('-');
+    if trimmed.is_empty() {
+        "edition".into()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// Слово из профиля, которое подставляется прямо в format!: `"Ты {PERSONA}"`.

@@ -176,10 +176,11 @@ async fn page(client: &Client, mut s: Source) -> Result<Source> {
     Ok(s)
 }
 pub(crate) fn client() -> Result<Client> {
+    let ua = format!("{}/0.2 personal reader", profile::slug());
     Ok(Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("PORF/0.1 personal reader")
+        .user_agent(ua)
         .timeout(Duration::from_secs(20))
         .build()?)
 }
@@ -448,7 +449,7 @@ async fn plan(
         .filter(|(_, r)| !r.plan.is_empty())
         .map(|(name, r)| format!("Рубрика «{name}»: {} ", r.plan))
         .collect();
-    let p=stage(c,"plan",format!(r#"Ты главный редактор. Дата {date}. {ideas} Обязательные рубрики {slots}. В точности воспроизведи их в section по одной в указанном порядке, если список задан. {hints} Меняй ракурс по отношению к архиву. {POLICY} Письмо редактора — небольшое авторское наблюдение, связывающее сюжеты, без перечисления оглавления. Интересы: {}. {}. Составь связный выпуск из {} разных историй. Первая — главный очерк по нескольким работам, затем аналитика и короткие находки. Приоритет научным статьям. Группируй родственные исследования. Избегай повторов, продолжай отмеченные сюжеты с прежним thread. Не выдавай старое за новости. Верни {{"title":"название номера до 5 слов","letter":"короткое предисловие","stories":[{{"section":"точное имя рубрики","thread":"постоянное имя сюжета","angle":"вопрос и конфликт","ids":["точный id"]}}]}}. По 1–3 разных источника, не повторяй между статьями. Архив [дата,сюжет,название,лид,слежу,звезда,прочитано]: {}. Кандидаты [id,дата,название,фрагмент]: {}"#,c.interests,c.voice,c.articles,json!(history),json!(list)),|p:&Plan|{
+    let p=stage(c,"plan",format!(r#"Ты главный редактор. Дата {date}. {ideas} Обязательные рубрики {slots}. В точности воспроизведи их в section по одной в указанном порядке, если список задан. {hints} Меняй ракурс по отношению к архиву. {POLICY} Письмо редактора — небольшое авторское наблюдение, связывающее сюжеты, без перечисления оглавления. Интересы: {}. {}. Составь связный выпуск из {} разных историй. Первая — главный очерк по нескольким работам, затем аналитика и короткие находки. Приоритет сильным первоисточникам и исследованиям. Группируй родственные материалы. Избегай повторов, продолжай отмеченные сюжеты с прежним thread. Не выдавай старое за новости. Верни {{"title":"название номера до 5 слов","letter":"короткое предисловие","stories":[{{"section":"точное имя рубрики","thread":"постоянное имя сюжета","angle":"вопрос и конфликт","ids":["точный id"]}}]}}. По 1–3 разных источника, не повторяй между статьями. Архив [дата,сюжет,название,лид,слежу,звезда,прочитано]: {}. Кандидаты [id,дата,название,фрагмент]: {}"#,c.interests,c.voice,c.articles,json!(history),json!(list)),|p:&Plan|{
  ensure!(p.stories.len()==c.articles,"Нужно {} статей",c.articles);
  ensure!(c.sections.is_empty() || p.stories.iter().map(|b|&b.section).eq(c.sections.iter()),"Соблюдай рубрики {slots}");
  for b in &p.stories{
@@ -515,6 +516,11 @@ fn validate(s: &Story, n: usize) -> Result<()> {
 }
 
 fn story_words(c: &Config, section: &str, index: usize) -> usize {
+    if let Some(words) = c.section_rules.get(section).and_then(|r| r.words)
+        && words >= 200
+    {
+        return words;
+    }
     match index {
         _ if section == ideas::personal() => 1200,
         _ if section == ideas::discovery() => 850,

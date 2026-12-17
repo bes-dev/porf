@@ -264,11 +264,12 @@ pub fn build_epub(num: i64, issue: &Issue) -> Vec<u8> {
     );
     zip.add("OEBPS/nav.xhtml", nav.as_bytes());
 
+    let slug = crate::profile::slug();
     let opf = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="uid">urn:porf:issue:{num}:{}</dc:identifier>
+    <dc:identifier id="uid">urn:{slug}:issue:{num}:{}</dc:identifier>
     <dc:title>{NAME} № {num:03} · {}</dc:title>
     <dc:creator>{PERSONA} · {NAME}</dc:creator>
     <dc:language>{LANG}</dc:language>

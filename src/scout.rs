@@ -251,13 +251,11 @@ impl FactoryExecutor for Scout {
 Интересы издания: {}
 Темы и ключевые слова: {}
 Уже подключено, не повторяй: {}
-Ищи в сети, если у тебя есть поиск. Нужны машиночитаемые источники, которые обновляются не реже раза в месяц и пишут по этим темам. Годятся:
-- RSS или Atom блога, издания, лаборатории, рассылки;
-- репозиторий GitHub в виде owner/repo (будут читаться его релизы);
+Ищи в сети, если у тебя есть поиск. Нужны машиночитаемые источники, которые обновляются не реже раза в месяц и соответствуют интересам и темам издания. Годятся:
+- RSS или Atom-ленты профильных изданий, официальных институтов, регуляторов, блогов, исследовательских центров и рассылок;
 - Google News: https://news.google.com/rss/search?q=ЗАПРОС
 - Reddit: https://www.reddit.com/r/РАЗДЕЛ/.rss
-- arXiv: https://export.arxiv.org/api/query?search_query=all:ЗАПРОС&sortBy=submittedDate&max_results=30
-- Hacker News: https://hn.algolia.com/api/v1/search_by_date?tags=story&query=ЗАПРОС&numericFilters=points>20
+- при уместности темы: репозитории GitHub в виде owner/repo (релизы), arXiv (https://export.arxiv.org/api/query?search_query=all:ЗАПРОС&sortBy=submittedDate&max_results=30) или Hacker News (https://hn.algolia.com/api/v1/search_by_date?tags=story&query=ЗАПРОС&numericFilters=points>20).
 Каждый адрес проверят программно: мёртвые и нерелевантные отбросят, поэтому не выдумывай адреса. Предложи до {} источников, разных по типу и взгляду, первоисточники важнее пересказов.
 Ответ — только JSON-массив: [{{"url":"адрес или owner/repo","title":"короткое имя","why":"что даёт изданию, до 12 слов"}}]"#,
                 self.cfg.interests,

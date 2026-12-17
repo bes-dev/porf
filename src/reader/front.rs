@@ -88,7 +88,11 @@ fn kind_label(kind: &str) -> &'static str {
 }
 
 fn essay_tile(p: &Post) -> String {
-    let lang = if p.ready { " · RU" } else { "" };
+    let lang_badge = if p.ready {
+        format!(" · {}", profile::get().lang.to_uppercase())
+    } else {
+        String::new()
+    };
     let intro = snippet(&p.intro, 110);
     let intro_html = if intro.is_empty() {
         String::new()
@@ -96,7 +100,7 @@ fn essay_tile(p: &Post) -> String {
         format!("<p>{intro}</p>")
     };
     format!(
-        r#"<a class="essay-tile" href="/essay/{}"><span class="et-meta">{} · {}{lang}</span><h4>{}</h4>{intro_html}</a>"#,
+        r#"<a class="essay-tile" href="/essay/{}"><span class="et-meta">{} · {}{lang_badge}</span><h4>{}</h4>{intro_html}</a>"#,
         p.id,
         esc(&p.author),
         day(&p.date),
@@ -106,7 +110,7 @@ fn essay_tile(p: &Post) -> String {
 
 fn column(n: i64, l: &voice::Letter) -> String {
     format!(
-        r#"<a class="ed-quote" href="/porfiry#column-{n}"><label>Колонка {PERSONA_OF}</label><h3>{}</h3><p>{}</p><span>Читать целиком ↗</span></a>"#,
+        r#"<a class="ed-quote" href="/notebook#column-{n}"><label>Колонка {PERSONA_OF}</label><h3>{}</h3><p>{}</p><span>Читать целиком ↗</span></a>"#,
         esc(&l.title),
         snippet(l.paragraphs.first().map_or("", String::as_str), 165)
     )
@@ -250,7 +254,7 @@ pub(super) fn home() -> Result<Html<String>> {
     s.push_str(r#"<div class="editorial-col">"#);
     write!(
         s,
-        r#"<div class="ed-dateline"><div>{edition_meta}</div><a href="/porfiry">Записная книжка ↗</a></div>"#
+        r#"<div class="ed-dateline"><div>{edition_meta}</div><a href="/notebook">Записная книжка ↗</a></div>"#
     )?;
 
     let mut hero_ids: HashSet<String> = HashSet::new();
@@ -340,7 +344,7 @@ pub(super) fn home() -> Result<Html<String>> {
     } else if let Some(t) = topics::next(&c)? {
         write!(
             s,
-            r##"<a class="ed-quote" href="/porfiry#themes"><label>Вопрос редакции · {}</label><h3>{}</h3><span>Записная книжка ↗</span></a>"##,
+            r##"<a class="ed-quote" href="/notebook#themes"><label>Вопрос редакции · {}</label><h3>{}</h3><span>Записная книжка ↗</span></a>"##,
             esc(&t.name),
             esc(&t.question)
         )?;
@@ -501,7 +505,7 @@ impl<'a> Row<'a> {
     fn html(&self) -> String {
         let info = match self.kind {
             "original" => "Перевод по запросу",
-            "translated" => "На русском",
+            "translated" => "Переведено",
             _ => "",
         };
         format!(

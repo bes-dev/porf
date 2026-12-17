@@ -4,6 +4,18 @@ use reqwest::{Client, Url};
 use scraper::{Html, Selector};
 use std::collections::BTreeMap;
 
+/// Декларативные правила разбора авторского индекса без RSS или особого извлечения текста.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AuthorRule {
+    /// CSS-селектор ссылок на посты, если URL автора — HTML-индекс, а не RSS/Atom.
+    pub link_selector: String,
+    /// Не скачивать страницу поста, если текст уже пришёл в фиде.
+    pub skip_fetch: bool,
+    /// Всегда предпочитать HTML-версию страницы краткому содержимому фида.
+    pub prefer_page: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Post {
     pub id: String,
@@ -240,7 +252,37 @@ fn legacy_html(doc: &Html, author: &str, date: &mut String) -> Result<String> {
     Ok(parts.join("\n\n"))
 }
 
-fn entries(url: &str, data: &[u8]) -> Result<Vec<Entry>> {
+fn entries(url: &str, data: &[u8], rule: Option<&AuthorRule>) -> Result<Vec<Entry>> {
+    if let Some(r) = rule
+        && !r.link_selector.trim().is_empty()
+    {
+        let base = Url::parse(url)?;
+        let doc = Html::parse_document(&String::from_utf8_lossy(data));
+        let sel = Selector::parse(&r.link_selector)
+            .map_err(|_| anyhow::anyhow!("Неверный CSS-селектор {}", r.link_selector))?;
+        let mut seen = std::collections::HashSet::new();
+        return Ok(doc
+            .select(&sel)
+            .filter_map(|a| {
+                let href = a.attr("href")?;
+                let link = base.join(href).ok()?.to_string();
+                if !seen.insert(link.clone()) {
+                    return None;
+                }
+                let title = clean(&a.text().collect::<String>());
+                if title.is_empty() {
+                    return None;
+                }
+                Some(Entry {
+                    title,
+                    url: link,
+                    date: String::new(),
+                    feed_body: String::new(),
+                })
+            })
+            .take(6)
+            .collect());
+    }
     if url == SUTTON || url == GRAHAM {
         return index_entries(url, data);
     }
@@ -287,33 +329,41 @@ fn entries(url: &str, data: &[u8]) -> Result<Vec<Entry>> {
         .take(4)
         .collect())
 }
-async fn acquire(cl: &Client, author: &str, e: Entry) -> Result<Post> {
+async fn acquire(cl: &Client, author: &str, e: Entry, rule: Option<&AuthorRule>) -> Result<Post> {
     let mut date = e.date;
     let mut body = e.feed_body;
-    if !matches!(author, "Ethan Mollick" | "Sebastian Raschka") || body.is_empty() {
+    let skip_fetch = rule.is_some_and(|r| r.skip_fetch)
+        || matches!(author, "Ethan Mollick" | "Sebastian Raschka");
+    let prefer_page = rule.is_some_and(|r| r.prefer_page) || author == "Craig Mod";
+    if !skip_fetch || body.is_empty() {
         match download(cl, &e.url).await {
             Ok(raw) => {
                 let doc = Html::parse_document(&String::from_utf8_lossy(&raw));
                 if date.is_empty() {
                     date = doc
-                        .select(&select("meta[name='dc.date.issued']"))
+                        .select(&select(
+                            "meta[name='dc.date.issued'], meta[property='article:published_time'], time[datetime]",
+                        ))
                         .next()
-                        .and_then(|a| a.attr("content"))
-                        .unwrap_or("")
-                        .into();
+                        .and_then(|a| a.attr("content").or_else(|| a.attr("datetime")))
+                        .map(|s| s.chars().take(10).collect())
+                        .unwrap_or_default();
                 }
                 let full = if matches!(author, "Paul Graham" | "Richard Sutton") {
                     legacy_html(&doc, author, &mut date)?
                 } else {
                     paragraphs(&doc)
                 };
-                if full.len() > body.len() || author == "Craig Mod" && !full.is_empty() {
+                if full.len() > body.len() || (prefer_page && !full.is_empty()) {
                     body = full
                 }
             }
             Err(err) if body.is_empty() => return Err(err),
             Err(_) => (),
         }
+    }
+    if date.is_empty() {
+        date = Local::now().date_naive().to_string();
     }
     ensure!(
         !date.is_empty() && !body.is_empty(),
@@ -344,9 +394,10 @@ pub async fn refresh(c: &Config) -> Result<()> {
     let cl = client()?;
     let mut known: BTreeMap<_, _> = list()?.into_iter().map(|p| (p.id.clone(), p)).collect();
     for (author, url) in &c.authors {
+        let rule = c.author_rules.get(author);
         let items = match download(&cl, url)
             .await
-            .and_then(|data| entries(url, &data))
+            .and_then(|data| entries(url, &data, rule))
         {
             Ok(items) => items,
             Err(e) => {
@@ -358,7 +409,7 @@ pub async fn refresh(c: &Config) -> Result<()> {
             if known.contains_key(&digest(&entry.url)) {
                 continue;
             }
-            match acquire(&cl, author, entry).await {
+            match acquire(&cl, author, entry, rule).await {
                 Ok(p) => {
                     info!(
                         "essays",
@@ -542,9 +593,20 @@ mod tests {
     }
     #[test]
     fn gwern_is_an_index_not_a_newsletter() -> Result<()> {
-        let v=entries("https://gwern.net/blog/newest",br#"<div id="newest-list"><a href="/blog/2026/test">An idea</a><a href="/doc">Skip</a></div>"#)?;
+        let v=entries("https://gwern.net/blog/newest",br#"<div id="newest-list"><a href="/blog/2026/test">An idea</a><a href="/doc">Skip</a></div>"#, None)?;
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].url, "https://gwern.net/blog/2026/test");
+        let custom = AuthorRule {
+            link_selector: "ul.posts a".into(),
+            ..Default::default()
+        };
+        let v2 = entries(
+            "https://example.org/blog/",
+            br#"<ul class="posts"><li><a href="post1.html">First Post</a></li></ul>"#,
+            Some(&custom),
+        )?;
+        assert_eq!(v2.len(), 1);
+        assert_eq!(v2[0].url, "https://example.org/blog/post1.html");
         Ok(())
     }
     #[test]

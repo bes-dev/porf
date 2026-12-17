@@ -104,6 +104,12 @@ impl Edition {
             jobs.spawn(journal::carry(async move {
                 let _token = permits.acquire().await?;
                 let brief = story_brief(&c, &b.section);
+                let min_sources = c
+                    .section_rules
+                    .get(&b.section)
+                    .and_then(|r| r.min_sources)
+                    .unwrap_or(1)
+                    .max(1);
                 let child_id = format!("issue-{date}-story{index}");
                 let res = newsroom::article_for_issue(
                     &c,
@@ -116,7 +122,7 @@ impl Edition {
                         words: story_words(&c, &b.section, index),
                         date: &date,
                         docs: &docs,
-                        min_sources: 1,
+                        min_sources,
                     },
                 )
                 .await;
