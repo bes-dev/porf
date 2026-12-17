@@ -268,7 +268,6 @@ pub(super) fn home() -> Result<Html<String>> {
     let mut s = format!(
         r#"<div class="domain-ribbon">
   <div class="dr-left">
-    <span class="dr-pulse-dot" aria-hidden="true"></span>
     <span class="dr-niche">{}</span>
     <div class="dr-stats"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> в Пульсе</span><span>·</span><span>{}</span></div>
   </div>
@@ -333,7 +332,7 @@ pub(super) fn home() -> Result<Html<String>> {
         };
         let upd_html = if !lead.updates.is_empty() {
             format!(
-                r#"<span class="upd-badge">↻ {} обн.</span>"#,
+                r#"<span class="upd-badge">{} обн.</span>"#,
                 lead.updates.len()
             )
         } else {
@@ -366,7 +365,7 @@ pub(super) fn home() -> Result<Html<String>> {
             .take(4)
             .map(|e| {
                 format!(
-                    r#"<a class="sc-ent" href="/entity/{}">◆ {}</a>"#,
+                    r#"<a class="sc-ent" href="/entity/{}">{}</a>"#,
                     esc(&e.slug),
                     esc(&e.name)
                 )
@@ -381,16 +380,16 @@ pub(super) fn home() -> Result<Html<String>> {
     <div class="hero-meta">
       <span class="fmt-pill fmt-{fmt}">{fmt_lbl}</span>{sig_html}{upd_html}
       <span class="sc-sec">{}</span>
-      <span>· {} мин · {}</span>
+      <span>{} мин · {}</span>
     </div>
     <h1 class="hero-title"><a href="{href}">{}</a></h1>
     <p class="hero-lead">{}</p>
-    <div id="hero-tldr" class="hero-tldr-box" hidden><label>⚡ ЗА 30 СЕКУНД</label><ul>{tldr_li}</ul></div>
+    <div id="hero-tldr" class="hero-tldr-box" hidden><label>ГЛАВНОЕ ЗА 30 СЕКУНД</label><ul>{tldr_li}</ul></div>
     <div class="hero-foot">
       <div class="sc-ents">{lead_ents}</div>
       <div class="hero-acts">
-        <button type="button" class="btn-sm" id="hero-tldr-btn" aria-expanded="false">⚡ За 30 сек</button>
-        <a class="btn-link btn-primary" href="{href}">Открыть сюжет →</a>
+        <button type="button" class="ed-text-btn" id="hero-tldr-btn" aria-expanded="false">Тезисы · 30 сек</button>
+        <a class="ed-read-link" href="{href}">Читать сюжет →</a>
       </div>
     </div>
   </div>
@@ -434,9 +433,9 @@ pub(super) fn home() -> Result<Html<String>> {
                 r#"<div class="feed-toolbar">
   <div class="feed-tabs" role="tablist" aria-label="Фильтр формата">
     <button type="button" class="feed-tab" data-feed-filter="all" aria-pressed="true">Все ({})</button>
-    <button type="button" class="feed-tab" data-feed-filter="story" aria-pressed="false">● Живые сюжеты ({story_cnt})</button>
-    <button type="button" class="feed-tab" data-feed-filter="signal" aria-pressed="false">● Сигналы ({sig_cnt})</button>
-    <button type="button" class="feed-tab" data-feed-filter="deep" aria-pressed="false">Глубокие разборы ({deep_cnt})</button>
+    <button type="button" class="feed-tab" data-feed-filter="story" aria-pressed="false">Живые сюжеты ({story_cnt})</button>
+    <button type="button" class="feed-tab" data-feed-filter="signal" aria-pressed="false">Сигналы ({sig_cnt})</button>
+    <button type="button" class="feed-tab" data-feed-filter="deep" aria-pressed="false">Разборы ({deep_cnt})</button>
   </div>
   <span id="feed-visible-count" class="feed-count">{} материалов</span>
 </div>
@@ -448,14 +447,18 @@ pub(super) fn home() -> Result<Html<String>> {
                 let a = &entry.article;
                 let afmt = a.effective_format();
                 let afmt_lbl = cms::format_label_ru(afmt);
-                let pin_star = if entry.pinned { "★ " } else { "" };
+                let pin_mark = if entry.pinned {
+                    r#"<span class="sc-pin">Закреплено</span>"#
+                } else {
+                    ""
+                };
                 let sig = if a.significance > 0.0 {
                     format!(r#"<span class="sig-badge">M {:.1}</span>"#, a.significance)
                 } else {
                     String::new()
                 };
                 let upd = if !a.updates.is_empty() {
-                    format!(r#"<span class="upd-badge">↻ {}</span>"#, a.updates.len())
+                    format!(r#"<span class="upd-badge">{} обн.</span>"#, a.updates.len())
                 } else {
                     String::new()
                 };
@@ -463,12 +466,12 @@ pub(super) fn home() -> Result<Html<String>> {
                     .unwrap_or_default()
                     .into_iter()
                     .take(2)
-                    .map(|e| format!(r#"<span class="sc-ent">◆ {}</span>"#, esc(&e.name)))
+                    .map(|e| format!(r#"<span class="sc-ent">{}</span>"#, esc(&e.name)))
                     .collect();
                 write!(
                     s,
                     r#"<a class="story-card" data-fmt="{afmt}" href="{}">
-  <div class="sc-top">{pin_star}<span class="fmt-pill fmt-{afmt}">{afmt_lbl}</span>{sig}{upd}<span class="sc-sec">{}</span></div>
+  <div class="sc-top">{pin_mark}<span class="fmt-pill fmt-{afmt}">{afmt_lbl}</span>{sig}{upd}<span class="sc-sec">{}</span></div>
   <h3>{}</h3>
   <p>{}</p>
   <div class="sc-foot"><div class="sc-ents">{ents_html}</div><span>{} мин · {}</span></div>
@@ -484,13 +487,13 @@ pub(super) fn home() -> Result<Html<String>> {
             s.push_str("</div>");
         }
 
-        // Top Domain Entities Strip (Particle Entity Pages)
+        // Top Domain Entities Strip (Editorial Index Line)
         if !all_entities.is_empty() {
-            s.push_str(r#"<section class="entities-strip" style="margin:6px 0 18px"><div class="shelf"><h2>Ключевые сущности домена</h2><a href="/entities">Все сущности ↗</a></div><div style="display:flex;flex-wrap:wrap;gap:7px">"#);
+            s.push_str(r#"<section class="entities-strip"><div class="ed-kicker"><label>Ключевые сущности</label><a href="/entities">Все сущности ↗</a></div><div class="entity-index">"#);
             for ent in all_entities.iter().take(10) {
                 let _ = write!(
                     s,
-                    r#"<a class="tax-pill entity-pill" href="/entity/{}">◆ {} <small style="opacity:.7">({})</small></a>"#,
+                    r#"<a class="entity-link" href="/entity/{}">{} <span>({})</span></a>"#,
                     esc(&ent.slug),
                     esc(&ent.name),
                     ent.count
@@ -501,7 +504,7 @@ pub(super) fn home() -> Result<Html<String>> {
 
         let series_list = cms::list_series().unwrap_or_default();
         if !series_list.is_empty() {
-            s.push_str(r#"<section class="series-strip" style="margin:10px 0 18px"><div class="shelf"><h2>Спецпроекты и серии</h2><a href="/tags">Все теги ↗</a></div><div class="story-grid">"#);
+            s.push_str(r#"<section class="series-strip"><div class="ed-kicker"><label>Спецпроекты и серии</label><a href="/tags">Все теги ↗</a></div><div class="story-grid">"#);
             let featured_slug = fp.featured_series.trim();
             let mut ordered = series_list;
             if !featured_slug.is_empty() {

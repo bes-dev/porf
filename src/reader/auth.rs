@@ -119,8 +119,7 @@ pub(super) fn login_page() -> Response {
 pub(super) fn is_public_read_path(path: &str) -> bool {
     matches!(
         path,
-        "/" | "/archive"
-            | "/section"
+        "/" | "/section"
             | "/pulse"
             | "/notebook"
             | "/porfiry"

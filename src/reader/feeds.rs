@@ -63,7 +63,14 @@ pub(super) async fn sitemap_xml() -> Response {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#,
     );
-    for path in ["/", "/archive", "/pulse", "/essays", "/notebook"] {
+    for path in [
+        "/",
+        "/digests",
+        "/entities",
+        "/pulse",
+        "/essays",
+        "/notebook",
+    ] {
         let _ = write!(xml, "<url><loc>{}{path}</loc></url>", esc(&base));
     }
     if let Ok(issues) = archive() {

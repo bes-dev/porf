@@ -209,7 +209,7 @@ fn check_archive_integrity() -> CheckItem {
             }
             let ok = failed.is_empty();
             CheckItem {
-                name: "Архив выпусков: структурный аудит".into(),
+                name: "Лента публикаций: структурный аудит".into(),
                 passed: ok,
                 detail: if ok {
                     format!(
@@ -223,9 +223,9 @@ fn check_archive_integrity() -> CheckItem {
             }
         }
         Err(e) => CheckItem {
-            name: "Архив выпусков: структурный аудит".into(),
+            name: "Лента публикаций: структурный аудит".into(),
             passed: false,
-            detail: format!("ошибка чтения архива: {e}"),
+            detail: format!("ошибка чтения публикаций: {e}"),
         },
     }
 }

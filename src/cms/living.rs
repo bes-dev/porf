@@ -23,9 +23,9 @@ pub fn normalize_format(raw: &str, has_updates: bool) -> &'static str {
 
 pub fn format_label_ru(fmt: &str) -> &'static str {
     match fmt {
-        "signal" => "● Сигнал",
-        "story" => "● Живой сюжет",
-        _ => "Глубокий разбор",
+        "signal" => "Сигнал",
+        "story" => "Живой сюжет",
+        _ => "Разбор",
     }
 }
 

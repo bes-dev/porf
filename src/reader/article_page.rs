@@ -114,7 +114,7 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
         for ent in &entities {
             let _ = write!(
                 tax_bar,
-                r#"<a class="tax-pill entity-pill" href="/entity/{}">◆ {}</a>"#,
+                r#"<a class="tax-pill entity-pill" href="/entity/{}">{}</a>"#,
                 esc(&ent.slug),
                 esc(&ent.name)
             );
@@ -200,18 +200,18 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
         let rail_entities = if entities.is_empty() {
             String::new()
         } else {
-            let pills: String = entities
+            let links: String = entities
                 .iter()
                 .map(|e| {
                     format!(
-                        r#"<a class="tax-pill entity-pill" href="/entity/{}">◆ {}</a>"#,
+                        r#"<a class="entity-link" href="/entity/{}">{}</a>"#,
                         esc(&e.slug),
                         esc(&e.name)
                     )
                 })
                 .collect();
             format!(
-                r#"<div class="rail-card"><label>Сущности сюжета</label><div style="display:flex;flex-wrap:wrap;gap:6px">{pills}</div></div>"#
+                r#"<div class="rail-card"><label>Сущности сюжета</label><div class="entity-index">{links}</div></div>"#
             )
         };
         let md_path = format!("/a/{}.md", a.effective_slug());
@@ -223,9 +223,9 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
         let admin_rail_acts = if is_admin {
             let mut acts = String::new();
             for (op, on, title, active) in [
-                ("star", m.star, "☆ На полку", "★ На полке"),
-                ("done", m.done, "Отметить прочитанным", "✓ Прочитано"),
-                ("follow", m.follow, "+ Следить за сюжетом", "✓ Слежу"),
+                ("star", m.star, "На полку", "На полке"),
+                ("done", m.done, "Отметить прочитанным", "Прочитано"),
+                ("follow", m.follow, "Следить за сюжетом", "Слежу за сюжетом"),
             ] {
                 let _ = write!(
                     acts,
@@ -235,7 +235,7 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
             }
             let _ = write!(
                 acts,
-                r##"<button type="button" data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="/desk/edit/{id}"><span>✎ Править сюжет</span><span>→</span></a>"##
+                r##"<button type="button" data-op="exemplar" aria-pressed="false" data-on="В эталонах стиля" data-off="В эталоны стиля">В эталоны стиля</button><a href="/desk/edit/{id}"><span>Править сюжет</span><span>→</span></a>"##
             );
             acts
         } else {
@@ -245,15 +245,15 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
         let story_rail = format!(
             r##"<aside class="story-rail" aria-label="Панель сюжета">
   <div class="rail-card">
-    <label>Глубина чтения · Liquid Content</label>
+    <label>Глубина чтения</label>
     <div class="rail-depth">
-      <button type="button" class="liq-btn" data-depth-btn="brief" aria-pressed="false"><span>⚡ 30 секунд</span><kbd>1</kbd></button>
-      <button type="button" class="liq-btn" data-depth-btn="full" aria-pressed="true"><span>📐 Разбор</span><kbd>2</kbd></button>
-      <button type="button" class="liq-btn" data-depth-btn="sources" aria-pressed="false"><span>🔍 Источники ({src_cnt})</span><kbd>3</kbd></button>
+      <button type="button" class="liq-btn" data-depth-btn="brief" aria-pressed="false"><span>30 секунд</span><kbd>1</kbd></button>
+      <button type="button" class="liq-btn" data-depth-btn="full" aria-pressed="true"><span>Разбор</span><kbd>2</kbd></button>
+      <button type="button" class="liq-btn" data-depth-btn="sources" aria-pressed="false"><span>Источники ({src_cnt})</span><kbd>3</kbd></button>
     </div>
   </div>
   <div class="rail-card">
-    <label>Паспорт · Reality Check</label>
+    <label>Паспорт материала</label>
     {sig_row}
     <div class="rail-kv">
       <span>Формат</span><b>{}</b>
@@ -267,8 +267,8 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
   <div class="rail-card">
     <label>Действия</label>
     <div class="rail-acts">
-      <button type="button" data-copy-md="{}"><span>⎘ Копировать .md</span><span>MD</span></button>
-      <a href="#story-qa"><span>💬 Спросить по сюжету</span><span>↓</span></a>
+      <button type="button" data-copy-md="{}"><span>Копировать Markdown</span><span>.md</span></button>
+      <a href="#story-qa"><span>Вопросы по сюжету</span><span>↓</span></a>
       {admin_rail_acts}
     </div>
   </div>
@@ -279,9 +279,10 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
             esc(&md_path),
         );
 
+        let _ = n;
         let mut s = if is_admin {
             let mut out = format!(
-                r##"<div class="read-progress" id="read-progress"></div><div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/issue/{n}">Выпуск № {n:03}</a></div>{status_banner}<div class="story-shell"><div class="story-main"><article data-id="{id}" data-progress="{}">{}{tax_html}{}{}{corr_box}{answered_qa}</article><section id="notes"><h3>На полях</h3>"##,
+                r##"<div class="read-progress" id="read-progress"></div><div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/digests">Дайджесты</a></div>{status_banner}<div class="story-shell"><div class="story-main"><article data-id="{id}" data-progress="{}">{}{tax_html}{}{}{corr_box}{answered_qa}</article><section id="notes"><h3>На полях</h3>"##,
                 m.progress,
                 heading(a),
                 hero_html,

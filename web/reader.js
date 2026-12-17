@@ -27,7 +27,7 @@ document.addEventListener('keydown',e=>{
  if(e.key==='3')$('[data-depth-btn=sources]')?.click();
 });
 const page=location.pathname;
-const active=page.startsWith('/entity/')?'/entities':page.startsWith('/digest/')?'/digests':page.startsWith('/essay/')?'/essays':/^\/(issue|section)\//.test(page)||page==='/section'?'/archive':page;
+const active=page.startsWith('/entity/')?'/entities':page.startsWith('/digest/')?'/digests':page.startsWith('/essay/')?'/essays':page;
 document.querySelectorAll('header a').forEach(a=>{if(a.pathname===active)a.setAttribute('aria-current','page')});
 
 function reveal(){
@@ -595,7 +595,7 @@ if(heroTldrBtn&&heroTldr){
   const open=heroTldr.hidden;
   heroTldr.hidden=!open;
   heroTldrBtn.setAttribute('aria-expanded',String(open));
-  heroTldrBtn.textContent=open?'Скрыть выжимку':'⚡ За 30 сек';
+  heroTldrBtn.textContent=open?'Скрыть тезисы':'Тезисы · 30 сек';
  };
 }
 
@@ -664,7 +664,7 @@ document.querySelectorAll('[data-copy-md]').forEach(b=>b.onclick=async()=>{
   const r=await fetch(b.dataset.copyMd);
   if(!r.ok)throw Error('HTTP '+r.status);
   await navigator.clipboard.writeText(await r.text());
-  b.textContent='✓ Markdown скопирован';
+  b.textContent='Markdown скопирован';
  }catch{b.textContent='Не удалось скопировать'}
  setTimeout(()=>{b.innerHTML=orig},2200);
 });
@@ -673,7 +673,7 @@ document.querySelectorAll('[data-copy-text]').forEach(b=>b.onclick=async()=>{
  const orig=b.textContent;
  try{
   await navigator.clipboard.writeText(b.dataset.copyText);
-  b.textContent='✓ Скопировано';
+  b.textContent='Скопировано';
  }catch{b.textContent='Ошибка'}
  setTimeout(()=>{b.textContent=orig},2000);
 });

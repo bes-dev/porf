@@ -407,10 +407,6 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             }),
         )
         .route(
-            "/archive",
-            get(|| async { blocking_render(|| listing("Архив", "")).await }),
-        )
-        .route(
             "/saved",
             get(|| async { blocking_render(|| listing("Моя полка", "")).await }),
         )
@@ -513,6 +509,7 @@ mod tests {
         assert!(is_public_read_path("/media/abc123"));
         assert!(is_public_read_path("/news-sitemap.xml"));
         assert!(is_public_read_path("/preview/id/sig"));
+        assert!(!is_public_read_path("/archive"));
         assert!(!is_public_read_path("/saved"));
         assert!(!is_public_read_path("/essays"));
         assert!(!is_public_read_path("/essay/123"));

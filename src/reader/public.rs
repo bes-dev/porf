@@ -30,18 +30,9 @@ pub(super) fn issue_page(n: i64) -> Result<Html<String>> {
 }
 pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
     let d = db()?;
-    let mut s = format!(
-        "<h1>{}</h1>",
-        if mode == "Архив" {
-            "Архив выпусков".to_owned()
-        } else {
-            esc(mode)
-        }
-    );
+    let mut s = format!("<h1>{}</h1>", esc(mode));
     if mode == "Рубрика" {
         s = format!("<h1>{}</h1>", esc(q));
-    }
-    if mode == "Архив" || mode == "Рубрика" {
         let mut names = config()?.sections;
         for (_, i) in archive()? {
             for a in i.articles {
@@ -110,18 +101,7 @@ pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
             }
         }
     }
-    for (n, i) in issues {
-        if mode == "Архив" {
-            found = true;
-            write!(
-                s,
-                "<a class=issue href=/issue/{n}>{}<h2>{} ↗</h2><p>{}</p></a>",
-                number(n, &i)?,
-                esc(&i.title),
-                esc(&i.letter)
-            )?;
-            continue;
-        }
+    for (_, i) in issues {
         for (j, a) in i.articles.iter().enumerate() {
             let m = marks(&d, &a.id)?;
             let saved = m.star

@@ -225,24 +225,16 @@ pub(super) fn entities_index_page() -> Result<Html<String>> {
 <div class="ent-grid" id="ent-grid">"#,
         );
         for e in &entities {
-            let initial = e
-                .name
-                .chars()
-                .next()
-                .unwrap_or('◆')
-                .to_uppercase()
-                .to_string();
             let _ = write!(
                 s,
-                r#"<a class="ent-card" data-kind="{}" data-name="{}" href="/entity/{}"><div class="ent-card-head"><span class="ent-mono">{}</span><span class="fmt-pill fmt-deep">{}</span></div><h3>{}</h3><p>{}</p><div class="sc-foot"><span>{}</span><span>Досье →</span></div></a>"#,
+                r#"<a class="ent-card" data-kind="{}" data-name="{}" href="/entity/{}"><div class="ent-card-head"><span class="fmt-pill fmt-deep">{}</span><span>{}</span></div><h3>{}</h3><p>{}</p></a>"#,
                 esc(&e.kind),
                 esc(&e.name.to_lowercase()),
                 esc(&e.slug),
-                esc(&initial),
                 esc(&e.kind),
-                esc(&e.name),
-                esc(&cut(&e.summary, 115)),
                 i18n::plural(e.count, ["сюжет", "сюжета", "сюжетов"]),
+                esc(&e.name),
+                esc(&cut(&e.summary, 130)),
             );
         }
         s.push_str("</div>");
@@ -288,29 +280,18 @@ pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
             esc(&ent.summary)
         )
     };
-    let initial = ent
-        .name
-        .chars()
-        .next()
-        .unwrap_or('◆')
-        .to_uppercase()
-        .to_string();
     let s = format!(
         r#"<div class="line"><a class="back" href="/entities">← Все сущности</a></div>
 <section class="ent-hero">
-  <span class="ent-mono">{}</span>
-  <div>
-    <span class="fmt-pill fmt-deep">◆ {}</span>
-    <h1 style="margin:6px 0 2px">{}</h1>
-    {summary_html}
-    <div class="dr-stats" style="margin-top:10px"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> упоминаний в Пульсе</span></div>
-  </div>
+  <span class="fmt-pill fmt-deep">{}</span>
+  <h1 style="margin:6px 0 4px">{}</h1>
+  {summary_html}
+  <div class="dr-stats" style="margin-top:10px"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> упоминаний в Пульсе</span></div>
 </section>
 <div class="ent-dossier">
   <div><h2>Живые сюжеты и разборы</h2>{}</div>
-  <aside class="cab-card"><h3>Радар Пульса (30д)</h3><div class="sig-list">{wire_html}</div></aside>
+  <aside class="ent-wire-col"><div class="ed-kicker"><label>Радар Пульса · 30 дней</label></div><div class="sig-list">{wire_html}</div></aside>
 </div>"#,
-        esc(&initial),
         esc(&ent.kind),
         esc(&ent.name),
         items.len(),
@@ -342,7 +323,7 @@ pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
 pub(super) fn digests_index_page() -> Result<Html<String>> {
     let digests = cms::list_digests(40)?;
     let mut s = String::from(
-        r#"<div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/archive">Архив выпусков</a></div><h1>Дайджесты и брифинги</h1><p class="lead">Короткие утренние и недельные сводки лучших живых сюжетов и сигналов — без шума.</p>"#,
+        r#"<div class="line"><a class="back" href="/">← Лента сюжетов</a></div><h1>Дайджесты и брифинги</h1><p class="lead">Короткие утренние и недельные сводки лучших живых сюжетов и сигналов — без шума.</p>"#,
     );
     if digests.is_empty() {
         s.push_str(r#"<div class="cab-card" style="margin-top:16px"><p class="muted-sm">Дайджестов пока нет — агенты или редактор могут собрать брифинг в 1 клик через <code>porf_build_digest</code> или <code>POST /api/v1/digests</code>.</p></div>"#);
@@ -377,7 +358,7 @@ pub(super) fn digest_page(slug: &str) -> Result<Html<String>> {
         "УТРЕННИЙ БРИФИНГ"
     };
     let s = format!(
-        r#"<div class="line"><a class="back" href="/digests">← Все дайджесты</a><button type="button" class="btn-sm" data-copy-text="{}">⎘ Копировать Markdown</button></div><article><div class="story-kicker"><span class="fmt-pill fmt-story">{kind_lbl}</span><label>{} · {}</label></div><h1>{}</h1>{}</article>"#,
+        r#"<div class="line"><a class="back" href="/digests">← Все дайджесты</a><button type="button" class="ed-text-btn" data-copy-text="{}">Копировать Markdown</button></div><article><div class="story-kicker"><span class="fmt-pill fmt-story">{kind_lbl}</span><label>{} · {}</label></div><h1>{}</h1>{}</article>"#,
         esc(&dig.markdown),
         esc(&pulse::datetime(dig.created_at)),
         i18n::plural(dig.article_ids.len(), ["сюжет", "сюжета", "сюжетов"]),

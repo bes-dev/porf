@@ -7,7 +7,6 @@ use super::*;
 pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     let c = config()?;
     let d = db()?;
-    let issues_cnt: i64 = d.query_row("SELECT COUNT(*) FROM issues", [], |r| r.get(0))?;
     let published_cnt: i64 = d
         .query_row(
             "SELECT COUNT(*) FROM articles WHERE status='published'",
@@ -269,9 +268,9 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
       <small>ревью: {review_cnt} · черновики: {draft_cnt} · отложено: {sched_cnt}</small>
     </div>
     <div class="mc-gauge">
-      <label>Архив издания</label>
+      <label>Опубликовано</label>
       <strong>{published_cnt} ст.</strong>
-      <small>{issues_cnt} вып. · /llms.txt + Markdown API</small>
+      <small>/llms.txt · Markdown API · RSS</small>
     </div>
     <div class="mc-gauge">
       <label>Пульс (Seismograph)</label>
