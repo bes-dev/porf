@@ -398,6 +398,9 @@ blockquote{border-left:3px solid var(--accent);margin:16px 0;padding-left:20px;f
 .ent-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:99px;font:500 12px/1.5 var(--sans);background:var(--surface-2);color:var(--ink-2);border:1px solid var(--line)}
 .ent-chip:hover{border-color:var(--accent);color:var(--accent)}
 .ent-chip span{font:600 11px/1 var(--mono);color:var(--muted)}
+.chartwrap{margin:20px 0;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:10px}
+.chartwrap figcaption{font-size:13px;color:var(--muted);margin-top:8px}
+.datachart{width:100%;height:auto;display:block}
 .topstories{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:0 28px}
 .topstory{border-top:1px solid var(--line);padding:12px 0}
 .topstory h3{font:650 18px/1.25 var(--serif);margin:4px 0 6px}

@@ -6,14 +6,14 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
@@ -118,6 +118,7 @@ struct Connection {
     outbox: UnboundedSender<Value>,
     pending: Mutex<HashMap<u64, oneshot::Sender<RpcAnswer>>>,
     sessions: Mutex<HashMap<String, UnboundedSender<Value>>>,
+    stderr_tail: Mutex<VecDeque<String>>,
     next_id: AtomicU64,
     alive: AtomicBool,
     child: tokio::sync::Mutex<Child>,
@@ -130,25 +131,39 @@ impl Connection {
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = cmd
             .spawn()
             .map_err(|e| AcpError::Unavailable(format!("cannot spawn {command}: {e}")))?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
         let (outbox, rx) = unbounded_channel();
         let conn = Arc::new(Self {
             outbox,
             pending: Mutex::default(),
             sessions: Mutex::default(),
+            stderr_tail: Mutex::new(VecDeque::with_capacity(32)),
             next_id: AtomicU64::new(1),
             alive: AtomicBool::new(true),
             child: tokio::sync::Mutex::new(child),
         });
         tokio::spawn(write_loop(stdin, rx));
         tokio::spawn(read_loop(stdout, Arc::downgrade(&conn)));
+        tokio::spawn(stderr_loop(stderr, Arc::downgrade(&conn)));
         Ok(conn)
+    }
+
+    fn stderr_hint(&self) -> String {
+        let Ok(buf) = self.stderr_tail.lock() else {
+            return String::new();
+        };
+        if buf.is_empty() {
+            return String::new();
+        }
+        let joined: Vec<&str> = buf.iter().rev().take(5).rev().map(String::as_str).collect();
+        format!(" [stderr: {}]", joined.join(" | "))
     }
 
     fn alive(&self) -> bool {
@@ -157,7 +172,10 @@ impl Connection {
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, AcpError> {
         if !self.alive() {
-            return Err(AcpError::Unavailable("ACP agent process ended".into()));
+            return Err(AcpError::Unavailable(format!(
+                "ACP agent process ended{}",
+                self.stderr_hint()
+            )));
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -165,16 +183,24 @@ impl Connection {
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         if self.outbox.send(msg).is_err() {
             self.pending.lock().expect("pending").remove(&id);
-            return Err(AcpError::Unavailable("ACP stdin closed".into()));
+            return Err(AcpError::Unavailable(format!(
+                "ACP stdin closed{}",
+                self.stderr_hint()
+            )));
         }
         match rx.await {
             Ok(Ok(v)) => Ok(v),
-            Ok(Err(m)) if looks_plan_exhausted(&m) => Err(AcpError::RateLimited(m)),
-            Ok(Err(m)) if looks_transient(&m) => Err(AcpError::Unavailable(m)),
-            Ok(Err(m)) => Err(AcpError::Protocol(m)),
-            Err(_) => Err(AcpError::Unavailable(
-                "ACP process ended before reply".into(),
-            )),
+            Ok(Err(m)) if looks_plan_exhausted(&m) => {
+                Err(AcpError::RateLimited(format!("{m}{}", self.stderr_hint())))
+            }
+            Ok(Err(m)) if looks_transient(&m) => {
+                Err(AcpError::Unavailable(format!("{m}{}", self.stderr_hint())))
+            }
+            Ok(Err(m)) => Err(AcpError::Protocol(format!("{m}{}", self.stderr_hint()))),
+            Err(_) => Err(AcpError::Unavailable(format!(
+                "ACP process ended before reply{}",
+                self.stderr_hint()
+            ))),
         }
     }
 
@@ -228,6 +254,33 @@ impl Connection {
         {
             let _ = child.kill().await;
             let _ = child.wait().await;
+        }
+    }
+}
+
+async fn stderr_loop(stderr: ChildStderr, weak: std::sync::Weak<Connection>) {
+    let mut lines = BufReader::new(stderr).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(conn) = weak.upgrade() else { return };
+        if let Ok(mut buf) = conn.stderr_tail.lock() {
+            if buf.len() >= 32 {
+                buf.pop_front();
+            }
+            buf.push_back(crate::cut(trimmed, 300));
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if low.contains("error") || low.contains("panic") || low.contains("fatal") {
+            crate::journal::write(
+                "warn",
+                "acp",
+                &format!("stderr: {}", crate::cut(trimmed, 240)),
+                serde_json::Value::Null,
+                trimmed,
+            );
         }
     }
 }

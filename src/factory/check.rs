@@ -111,6 +111,13 @@ pub fn analyze(graph: &FactoryGraph) -> Result<AnalysisReport> {
                 queue.push_back(body_entry.clone());
                 queue.push_back(next.clone());
             }
+            StateKind::WaitHuman { next, .. } => {
+                ensure!(
+                    graph.states.contains_key(next),
+                    "WaitHuman '{name}' ведёт в неизвестное '{next}'"
+                );
+                queue.push_back(next.clone());
+            }
             StateKind::Final { .. } => {
                 finals.insert(name.clone());
             }

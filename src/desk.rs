@@ -383,6 +383,7 @@ pub async fn model_role(c: &Config, role: &str, prompt: &str) -> Result<String> 
             system: factory::router::SYSTEM,
             cwd,
             mcp_servers: &[],
+            tool_work_dir: None,
             timeout: Duration::from_secs(480),
             strip_markdown_json: true,
         },
@@ -405,7 +406,9 @@ pub(crate) async fn stage<T: serde::de::DeserializeOwned + Serialize>(
     prompt: String,
     check: impl Fn(&T) -> Result<()>,
 ) -> Result<T> {
-    let key = digest(&format!("{}{}{}", c.model, label, prompt));
+    let role = role_for_stage(label);
+    let backend_key = c.roles.for_role(role, &c.model).key();
+    let key = digest(&format!("{backend_key}{label}{prompt}"));
     let file = format!("var/jobs/{label}-{key}.json");
     if let Ok(raw) = fs::read_to_string(&file) {
         let t = serde_json::from_str(&raw)?;
@@ -414,7 +417,6 @@ pub(crate) async fn stage<T: serde::de::DeserializeOwned + Serialize>(
     }
     info!("desk", "→ {label}");
     ops::event("stage", label)?;
-    let role = role_for_stage(label);
     let mut input = prompt.clone();
     for attempt in 0..3 {
         let raw = journal::within(label, model_role(c, role, &input)).await?;
@@ -587,7 +589,8 @@ fn validate(s: &Story, n: usize) -> Result<()> {
         "Пустой текст"
     );
     for b in &s.blocks {
-        let has_content = !b.text.trim().is_empty() || (b.kind == "table" && !b.rows.is_empty());
+        let has_content = !b.text.trim().is_empty()
+            || (matches!(b.kind.as_str(), "table" | "chart") && !b.rows.is_empty());
         ensure!(
             has_content && !b.refs.is_empty() && b.refs.iter().all(|i| (1..=n).contains(i)),
             "Каждый абзац должен иметь ссылки 1..{n}"

@@ -191,18 +191,56 @@ fn models_card(since: i64) -> Result<String> {
         r#"<table class="jn-table"><thead><tr><th>Роль</th><th>Модель</th><th>Вызовов</th><th>В среднем</th><th>Токенов (in+out)</th><th>Стоимость</th><th>Сбоев</th></tr></thead><tbody>{rows}</tbody></table>{foot}"#
     ))
 }
+fn eval_card() -> Result<String> {
+    let month = Local::now().timestamp() - 30 * 86400;
+    let st = factory::runtime::eval_stats(&db()?, month)?;
+    let first_pass = if st.newsroom_done > 0 {
+        format!(
+            "{:.0}% ({}/{})",
+            100.0 * st.first_pass_done as f64 / st.newsroom_done as f64,
+            st.first_pass_done,
+            st.newsroom_done
+        )
+    } else {
+        "—".into()
+    };
+    let avg_iters = if st.newsroom_done > 0 {
+        format!("{:.2}", st.avg_qa_iters)
+    } else {
+        "—".into()
+    };
+    let mut out = String::new();
+    out += &line(
+        "",
+        "Прогонов за 30 дней",
+        &format!(
+            "{} (готово {}, отклонено {}, сбоев {}, ждут проверки {})",
+            st.total_runs, st.done_runs, st.rejected_runs, st.error_runs, st.waiting_runs
+        ),
+    );
+    out += &line("", "ОТК с первого прохода", &first_pass);
+    out += &line("", "Среднее число кругов ОТК", &avg_iters);
+    out += &line(
+        "",
+        "Всего запросов / токенов фабрики",
+        &format!("{} / {}", st.total_requests, st.total_tokens),
+    );
+    Ok(out)
+}
 pub(super) fn panels() -> Result<String> {
     let day = Local::now().timestamp_millis() - 86_400_000;
     Ok(format!(
         r#"<div class="jn-grid">
 <section class="cab-card"><h3>Сейчас</h3><div class="cab-list">{}</div></section>
 <section class="cab-card"><h3>Задачи</h3><div class="cab-list">{}</div></section>
+<section class="cab-card jn-wide"><h3>Качество и телеметрия фабрики (30 дней)</h3><div class="cab-list">{}</div></section>
 <section class="cab-card jn-wide"><h3>Модели за сутки</h3>{}</section>
 <section class="cab-card jn-wide"><h3>Реестр источников</h3><p class="mono-sm">Источники сверх magazine.toml: найденные разведчиком и добавленные вручную, а также заглушённые.</p>{}</section>
 <section class="cab-card jn-wide"><h3>Источники за сутки</h3>{}</section>
 </div>"#,
         now_card()?,
         jobs_card()?,
+        eval_card()?,
         models_card(day)?,
         registry_card()?,
         sources_card(day)?

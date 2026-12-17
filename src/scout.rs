@@ -270,6 +270,7 @@ impl FactoryExecutor for Scout {
                     system: "",
                     cwd: std::path::Path::new("var/jobs"),
                     mcp_servers: &[],
+                    tool_work_dir: None,
                     timeout: Duration::from_secs(480),
                     strip_markdown_json: true,
                 },

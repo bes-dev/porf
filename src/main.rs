@@ -94,6 +94,9 @@ struct Config {
     author_rules: std::collections::BTreeMap<String, essays::AuthorRule>,
     #[serde(default)]
     editorial_initiative: bool,
+    /// Требовать ручное утверждение статьи в /runs/{id} перед публикацией (HITL).
+    #[serde(default)]
+    require_approval: bool,
     #[serde(default)]
     discovery_feeds: Vec<String>,
     #[serde(default)]
@@ -490,6 +493,8 @@ async fn main() -> Result<()> {
                     res.run_id,
                     if res.success {
                         "опубликовано"
+                    } else if res.paused {
+                        "ждёт утверждения"
                     } else {
                         "отклонено ОТК"
                     },

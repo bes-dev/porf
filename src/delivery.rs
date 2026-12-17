@@ -172,6 +172,16 @@ fn render_article_xhtml(a: &Article) -> String {
                 }
                 body.push_str("</table>");
             }
+            "chart" if !b.rows.is_empty() => {
+                let svg = crate::reader::render_chart_svg(&b.rows, &b.text);
+                if !svg.is_empty() {
+                    let _ = write!(body, "<figure>{svg}");
+                    if !b.text.trim().is_empty() {
+                        let _ = write!(body, "<figcaption>{}</figcaption>", esc(&b.text));
+                    }
+                    body.push_str("</figure>");
+                }
+            }
             _ => {
                 let _ = write!(body, "<p>{}</p>", esc(&b.text));
             }

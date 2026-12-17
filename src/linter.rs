@@ -144,9 +144,9 @@ pub fn check(story: &Story, evidence: &[Evidence], cfg: &LintConfig) -> LintRepo
 
     for (idx, b) in story.blocks.iter().enumerate() {
         let is_code = b.kind == "code";
-        let is_table = b.kind == "table";
+        let is_rows = matches!(b.kind.as_str(), "table" | "chart");
 
-        if (!is_table && b.text.trim().is_empty()) || (is_table && b.rows.is_empty()) {
+        if (!is_rows && b.text.trim().is_empty()) || (is_rows && b.rows.is_empty()) {
             report.blocking.push(LintIssue {
                 block: Some(idx),
                 severity: "blocking".into(),
@@ -165,7 +165,7 @@ pub fn check(story: &Story, evidence: &[Evidence], cfg: &LintConfig) -> LintRepo
             });
         }
 
-        if is_code {
+        if is_code || b.kind == "chart" {
             continue;
         }
 

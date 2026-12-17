@@ -64,6 +64,8 @@ pub enum StateKind {
         exit_guard: Option<String>,
         next: String,
     },
+    /// Human-in-the-loop approval gate: pauses run in `waiting_human` until approved via UI/CLI.
+    WaitHuman { prompt: String, next: String },
     /// Terminal state of either the whole graph or an inner `Loop`.
     Final { success: bool },
 }

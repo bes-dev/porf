@@ -361,6 +361,61 @@ fn listing(mode: &str, q: &str) -> Result<Html<String>> {
     }
     Ok(shell(mode, s))
 }
+pub(crate) fn render_chart_svg(rows: &[Vec<String>], caption: &str) -> String {
+    let mut pairs: Vec<(&str, f64, &str)> = Vec::new();
+    for row in rows {
+        if row.len() < 2 {
+            continue;
+        }
+        let raw_val = row[1].trim();
+        let cleaned: String = raw_val
+            .chars()
+            .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | ','))
+            .collect();
+        let norm = cleaned.replace(',', ".");
+        if let Ok(val) = norm.parse::<f64>()
+            && val.is_finite()
+        {
+            pairs.push((row[0].trim(), val, raw_val));
+        }
+    }
+    if pairs.is_empty() {
+        return String::new();
+    }
+    let max_abs = pairs
+        .iter()
+        .map(|(_, v, _)| v.abs())
+        .fold(0.0f64, f64::max)
+        .max(1e-6);
+    let row_h = 30usize;
+    let h = pairs.len() * row_h + 24;
+    let mut svg = format!(
+        r#"<svg class="datachart" viewBox="0 0 640 {h}" role="img" aria-label="{}">"#,
+        esc(if caption.is_empty() {
+            "Диаграмма"
+        } else {
+            caption
+        })
+    );
+    for (idx, (label, val, raw)) in pairs.iter().enumerate() {
+        let y = 10 + idx * row_h;
+        let bar_w = ((val.abs() / max_abs) * 320.0).round().max(4.0) as usize;
+        let fill = if *val < 0.0 { "#c62828" } else { "#5031bf" };
+        let _ = write!(
+            svg,
+            r#"<text x="4" y="{}" font-size="12" fill="currentColor">{}</text><rect x="210" y="{}" width="{bar_w}" height="18" rx="4" fill="{fill}" fill-opacity=".85"/><text x="{}" y="{}" font-size="12" font-family="monospace" fill="currentColor">{}</text>"#,
+            y + 14,
+            esc(&cut(label, 28)),
+            y + 1,
+            218 + bar_w,
+            y + 14,
+            esc(raw)
+        );
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
 fn prose(a: &Article) -> String {
     let mut s = String::new();
     for b in &a.story.blocks {
@@ -416,6 +471,21 @@ fn prose(a: &Article) -> String {
                     "</table><div class=\"tablerefs\">{refs_html}</div></div>"
                 )
                 .unwrap();
+            }
+            "chart" if !b.rows.is_empty() => {
+                let svg = render_chart_svg(&b.rows, &b.text);
+                if !svg.is_empty() {
+                    let cap = if b.text.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("<figcaption>{}</figcaption>", esc(&b.text))
+                    };
+                    write!(
+                        s,
+                        r#"<figure class="chartwrap">{svg}{cap}<div class="tablerefs">{refs_html}</div></figure>"#
+                    )
+                    .unwrap();
+                }
             }
             _ => {
                 write!(s, "<p>{}{refs_html}</p>", esc(&b.text)).unwrap();
@@ -803,6 +873,7 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         )
         .route("/runs/{id}/cancel", post(runs_page::cancel))
         .route("/runs/{id}/retry", post(runs_page::retry))
+        .route("/runs/{id}/approve", post(runs_page::approve))
         .route("/channels/test", post(channel_test))
         .route("/investigate", post(order_investigation))
         .route("/stream/post", post(stream_post))
@@ -1600,5 +1671,24 @@ async fn stream_check(Query(q): Query<StreamCheckQuery>) -> Response {
             axum::Json(json!({"count": count, "latest": latest})).into_response()
         }
         Err(_) => axum::Json(json!({"count": 0, "latest": q.since})).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chart_svg_renders_bars_and_ignores_header_row() {
+        let rows = vec![
+            vec!["Модель".into(), "Ток/с".into()],
+            vec!["Alpha".into(), "120.5".into()],
+            vec!["Beta".into(), "60".into()],
+        ];
+        let svg = render_chart_svg(&rows, "Скорость");
+        assert!(svg.contains("<svg class=\"datachart\""));
+        assert!(svg.contains("Alpha"));
+        assert!(svg.contains("120.5"));
+        assert!(!svg.contains("Модель"));
     }
 }

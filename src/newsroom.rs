@@ -50,6 +50,7 @@ pub fn investigation_graph() -> FactoryGraph {
         .input("words", false, "Целевой объём статьи в словах")
         .input("min_sources", false, "Минимум разных источников в цитатах")
         .input("urls", false, "Список стартовых HTTPS URL через перенос строки")
+        .input("require_approval", false, "Требовать ручное утверждение перед публикацией")
         .state(
             "ingest",
             StateKind::Code {
@@ -198,6 +199,21 @@ pub fn investigation_graph() -> FactoryGraph {
                 contract: "Журналистский финал: заголовок, лид и концовка после прочтения всего текста".into(),
                 tools: vec![],
                 max_steps: 1,
+                next: "approval_check".into(),
+            },
+        )
+        .state(
+            "approval_check",
+            StateKind::Check {
+                expr: "config.require_approval".into(),
+                on_true: "human_review".into(),
+                on_false: "publish".into(),
+            },
+        )
+        .state(
+            "human_review",
+            StateKind::WaitHuman {
+                prompt: "Проверьте готовый материал и нажмите «Утвердить» для публикации".into(),
                 next: "publish".into(),
             },
         )
@@ -274,6 +290,21 @@ impl NewsroomExecutor {
         mcp_servers: &[McpServerSpec],
         ctx: &NodeCtx,
     ) -> Result<router::Completion> {
+        self.call_with_tools(role, system, prompt, timeout_secs, mcp_servers, None, ctx)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn call_with_tools(
+        &self,
+        role: &str,
+        system: &str,
+        prompt: &str,
+        timeout_secs: u64,
+        mcp_servers: &[McpServerSpec],
+        tool_work_dir: Option<&std::path::Path>,
+        ctx: &NodeCtx,
+    ) -> Result<router::Completion> {
         let cwd = PathBuf::from("var/jobs");
         let _ = std::fs::create_dir_all(&cwd);
         router::complete(
@@ -283,6 +314,7 @@ impl NewsroomExecutor {
                 system,
                 cwd: &cwd,
                 mcp_servers,
+                tool_work_dir,
                 timeout: Duration::from_secs(timeout_secs),
                 strip_markdown_json: true,
             },
@@ -684,17 +716,27 @@ impl FactoryExecutor for NewsroomExecutor {
                         json!(sources_dump)
                     );
                     let comp = self
-                        .call(role, router::SYSTEM, &prompt, 360, &[], ctx)
+                        .call_with_tools(
+                            role,
+                            router::SYSTEM,
+                            &prompt,
+                            360,
+                            &[],
+                            Some(&ctx.work_root),
+                            ctx,
+                        )
                         .await?;
-                    let parsed: ReporterFallbackOutput = serde_json::from_str(&comp.text)
-                        .context("Не удалось разобрать JSON досье от корреспондента")?;
                     let mut updated = VaultDossier::load(&ctx.work_root);
-                    updated.viable = parsed.viable;
-                    updated.reject_reason = parsed.reject_reason;
-                    for f in parsed.findings {
-                        let _ = updated.record_finding(f);
+                    if let Ok(parsed) = serde_json::from_str::<ReporterFallbackOutput>(&comp.text) {
+                        updated.viable = parsed.viable;
+                        updated.reject_reason = parsed.reject_reason;
+                        for f in parsed.findings {
+                            let _ = updated.record_finding(f);
+                        }
+                        updated.save(&ctx.work_root)?;
+                    } else if updated.findings.is_empty() && updated.viable {
+                        anyhow::bail!("Не удалось разобрать JSON досье от корреспондента");
                     }
-                    updated.save(&ctx.work_root)?;
                     Ok(Self::outcome(
                         format!("Собрано {} подтверждённых цитат", updated.findings.len()),
                         &comp,
@@ -747,7 +789,8 @@ impl FactoryExecutor for NewsroomExecutor {
                          - \"info\" или \"warning\" или \"tldr\" (фирменная врезка)\n\
                          - \"code\" (реальный фрагмент документа, формулы или кода из источника + поле lang)\n\
                          - \"table\" (сравнительная таблица: поле rows — массив строк, где первая строка — заголовки)\n\
-                         Используй 1–2 врезки и при уместности таблицу или цитируемый фрагмент, чтобы материал читался как качественный журнал.\n\
+                         - \"chart\" (диаграмма по точным числам из досье: поле rows — пары [\"Подпись\", \"123.4\"], text — короткая подпись единиц)\n\
+                         Используй 1–2 врезки и при уместности таблицу, диаграмму или цитируемый фрагмент, чтобы материал читался как качественный журнал.\n\
                          Верни строго JSON:\n\
                          {{\"title\":\"временный заголовок\",\"lead\":\"одно предложение до 25 слов\",\"blocks\":[{{\"kind\":\"prose\",\"heading\":\"\",\"text\":\"...\",\"lang\":\"\",\"rows\":[],\"refs\":[1]}}]}}\n\
                          Beat Sheet: {beats}\n\
@@ -988,6 +1031,10 @@ async fn investigate(
     bus.set_config("words", Scalar::Int(words as i64));
     bus.set_config("min_sources", Scalar::Int(min_sources.max(1) as i64));
     bus.set_config("urls", Scalar::Str(urls.to_owned()));
+    bus.set_config(
+        "require_approval",
+        Scalar::Bool(!hold && cfg.require_approval),
+    );
 
     let work_root = PathBuf::from("var/factory").join(&run_id);
     let db_path = PathBuf::from("var/porf.sqlite");

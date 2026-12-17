@@ -20,7 +20,7 @@ fn graph_nodes(graph_id: &str) -> Vec<&'static str> {
         "porf-edition" => vec![
             "gather", "ideas", "plan", "write", "extras", "cover", "publish", "done",
         ],
-        "porf-scout" => vec!["discover", "probe", "verify", "admit", "done"],
+        "porf-scout" => vec!["audit", "search", "probe", "found", "connect", "done"],
         _ => vec![
             "ingest",
             "field_report",
@@ -31,6 +31,7 @@ fn graph_nodes(graph_id: &str) -> Vec<&'static str> {
             "qa_loop",
             "final_route",
             "polish",
+            "human_review",
             "publish",
             "done",
         ],
@@ -130,6 +131,13 @@ pub(super) fn page(run_id: &str) -> Result<Html<String>> {
     let dur = (s.updated_at - s.started_at).max(0);
     let actions = {
         let mut a = String::new();
+        if s.status == "waiting_human" {
+            let _ = write!(
+                a,
+                r#"<button type="button" class="btn-primary" data-run-act="approve" data-run-id="{}">Утвердить и продолжить</button>"#,
+                esc(&s.run_id)
+            );
+        }
         if s.status == "running" {
             let _ = write!(
                 a,
@@ -270,6 +278,44 @@ pub(super) async fn cancel(Route(id): Route<String>) -> Response {
     runtime::cancel_run(&id);
     info!("factory", "Запрошена остановка прогона {id}");
     format!("Запрошена остановка прогона {id}").into_response()
+}
+
+pub(super) async fn approve(Route(id): Route<String>) -> Response {
+    let Ok(d) = db() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(Some(detail)) = runtime::get_run(&d, &id) else {
+        return (StatusCode::NOT_FOUND, "Прогон не найден").into_response();
+    };
+    match runtime::approve_run(&d, &id) {
+        Ok(true) => {}
+        Ok(false) => {
+            return (StatusCode::CONFLICT, "Прогон не ждёт утверждения").into_response();
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+    if !try_claim_task(&format!("approve:{id}")) {
+        return (StatusCode::CONFLICT, "Утверждение уже обрабатывается").into_response();
+    }
+    let graph_id = detail.summary.graph_id.clone();
+    let run_id = id.clone();
+    tokio::spawn(async move {
+        let res = match graph_id.as_str() {
+            "porf-newsroom" => newsroom::resume(&run_id).await.map(|_| ()),
+            "porf-edition" => desk::issue().await,
+            "porf-scout" => scout::run().await,
+            _ => Err(anyhow::anyhow!("Неизвестный граф {graph_id}")),
+        };
+        if let Err(e) = res {
+            warn!("factory", "После утверждения {run_id}: {e:#}");
+        }
+        release_task(&format!("approve:{run_id}"));
+    });
+    (
+        StatusCode::ACCEPTED,
+        format!("Прогон {id} утверждён, продолжаем публикацию"),
+    )
+        .into_response()
 }
 
 pub(super) async fn retry(Route(id): Route<String>) -> Response {

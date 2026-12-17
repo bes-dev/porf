@@ -80,7 +80,7 @@ pub async fn serve_stdio(work_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn tool_definitions() -> Value {
+pub(crate) fn tool_definitions() -> Value {
     json!([
         {
             "name": "porf_search_web",
@@ -160,7 +160,7 @@ fn tool_definitions() -> Value {
     ])
 }
 
-async fn dispatch_tool(work_dir: &Path, name: &str, args: &Value) -> Result<Value> {
+pub(crate) async fn dispatch_tool(work_dir: &Path, name: &str, args: &Value) -> Result<Value> {
     match name {
         "porf_search_web" => {
             let q = args["query"].as_str().unwrap_or_default();

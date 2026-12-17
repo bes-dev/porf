@@ -225,11 +225,100 @@ fn clear_cancel(run_id: &str) {
 pub struct RunResult {
     pub run_id: String,
     pub success: bool,
+    pub paused: bool,
     pub final_state: String,
     pub bus: ScalarBus,
     pub work_root: PathBuf,
     pub requests: u64,
     pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EvalStats {
+    pub total_runs: usize,
+    pub done_runs: usize,
+    pub rejected_runs: usize,
+    pub error_runs: usize,
+    pub waiting_runs: usize,
+    pub newsroom_done: usize,
+    pub first_pass_done: usize,
+    pub avg_qa_iters: f64,
+    pub total_requests: u64,
+    pub total_tokens: u64,
+}
+
+/// Утверждает прогон, остановленный на шаге `WaitHuman`, чтобы `resume` продолжил выполнение.
+pub fn approve_run(conn: &Connection, run_id: &str) -> Result<bool> {
+    ensure_schema(conn)?;
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT status, bus FROM factory_runs WHERE run_id=?",
+            [run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((status, bus_raw)) = row else {
+        return Ok(false);
+    };
+    if status != "waiting_human" {
+        return Ok(false);
+    }
+    let mut bus: ScalarBus = serde_json::from_str(&bus_raw).unwrap_or_default();
+    bus.set_data("human_approved", Scalar::Bool(true));
+    conn.execute(
+        "UPDATE factory_runs SET status='approved', bus=?, note='Утверждено редактором', updated_at=? WHERE run_id=?",
+        params![serde_json::to_string(&bus)?, Local::now().timestamp(), run_id],
+    )?;
+    Ok(true)
+}
+
+/// Сводка качества и телеметрии Тёмной Фабрики за период (с метки времени `since_secs`).
+pub fn eval_stats(conn: &Connection, since_secs: i64) -> Result<EvalStats> {
+    ensure_schema(conn)?;
+    let mut stmt = conn.prepare(
+        "SELECT graph_id, status, bus, requests, tokens FROM factory_runs WHERE started_at >= ?",
+    )?;
+    let mut st = EvalStats::default();
+    let mut qa_iters_sum = 0usize;
+    for row in stmt.query_map([since_secs], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, i64>(4)?,
+        ))
+    })? {
+        let (graph_id, status, bus_raw, req, tok) = row?;
+        st.total_runs += 1;
+        st.total_requests += req.max(0) as u64;
+        st.total_tokens += tok.max(0) as u64;
+        match status.as_str() {
+            "done" => st.done_runs += 1,
+            "rejected" => st.rejected_runs += 1,
+            "error" | "interrupted" => st.error_runs += 1,
+            "waiting_human" => st.waiting_runs += 1,
+            _ => {}
+        }
+        if graph_id == "porf-newsroom" && status == "done" {
+            st.newsroom_done += 1;
+            let bus: ScalarBus = serde_json::from_str(&bus_raw).unwrap_or_default();
+            let iters = bus
+                .data
+                .get("loop_iter")
+                .and_then(|s| s.as_f64().ok())
+                .map(|x| x as usize + 1)
+                .unwrap_or(1);
+            qa_iters_sum += iters;
+            if iters <= 1 {
+                st.first_pass_done += 1;
+            }
+        }
+    }
+    if st.newsroom_done > 0 {
+        st.avg_qa_iters = qa_iters_sum as f64 / st.newsroom_done as f64;
+    }
+    Ok(st)
 }
 
 pub fn ensure_schema(conn: &Connection) -> Result<()> {
@@ -568,7 +657,34 @@ pub async fn run_graph(
 
     let tokens = input_tokens + output_tokens;
     match res {
-        Ok(success) => {
+        Ok(ScopeOutcome::Paused(prompt)) => {
+            persist_run(
+                &db_path,
+                &run_id,
+                &graph.id,
+                &title,
+                &cur_state,
+                "waiting_human",
+                &bus,
+                &produced,
+                &prompt,
+                requests,
+                input_tokens,
+                output_tokens,
+            )?;
+            hub().emit(&run_id, &graph.id, &cur_state, "waiting_human", &prompt);
+            Ok(RunResult {
+                run_id,
+                success: false,
+                paused: true,
+                final_state: cur_state,
+                bus,
+                work_root,
+                requests,
+                tokens,
+            })
+        }
+        Ok(ScopeOutcome::Done(success)) => {
             let status = if success { "done" } else { "rejected" };
             let note = if success {
                 "Готово"
@@ -597,6 +713,7 @@ pub async fn run_graph(
             Ok(RunResult {
                 run_id,
                 success,
+                paused: false,
                 final_state: cur_state,
                 bus,
                 work_root,
@@ -633,6 +750,11 @@ pub async fn run_graph(
     }
 }
 
+enum ScopeOutcome {
+    Done(bool),
+    Paused(String),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_scope<'a>(
     graph: Arc<FactoryGraph>,
@@ -649,7 +771,7 @@ fn execute_scope<'a>(
     work_root: &'a Path,
     db_path: &'a Path,
     top_level: bool,
-) -> BoxFuture<'a, Result<bool>> {
+) -> BoxFuture<'a, Result<ScopeOutcome>> {
     Box::pin(async move {
         let mut guard_steps = 0usize;
         loop {
@@ -693,7 +815,33 @@ fn execute_scope<'a>(
                         if success { "done" } else { "rejected" },
                         "",
                     );
-                    return Ok(success);
+                    return Ok(ScopeOutcome::Done(success));
+                }
+                StateKind::WaitHuman { prompt, next } => {
+                    let approved =
+                        matches!(bus.data.get("human_approved"), Some(Scalar::Bool(true)));
+                    if approved {
+                        bus.data.remove("human_approved");
+                        log_step(
+                            db_path,
+                            run_id,
+                            &def.name,
+                            &instance,
+                            "done",
+                            "Утверждено человеком",
+                        );
+                        *cur_state = next;
+                    } else {
+                        log_step(
+                            db_path,
+                            run_id,
+                            &def.name,
+                            &instance,
+                            "waiting_human",
+                            &prompt,
+                        );
+                        return Ok(ScopeOutcome::Paused(prompt));
+                    }
                 }
                 StateKind::Code {
                     handler,
@@ -816,7 +964,8 @@ fn execute_scope<'a>(
                     exit_guard,
                     next,
                 } => {
-                    for iter in 0..max_iters {
+                    let start_iter = bus.retries.get(&def.name).copied().unwrap_or(0) as usize;
+                    for iter in start_iter..max_iters {
                         let mut sub_state = body_entry.clone();
                         let mut sub_vec = instance.clone();
                         sub_vec.push(iter);
@@ -828,7 +977,7 @@ fn execute_scope<'a>(
                             "loop",
                             format!("Итерация {}/{}", iter + 1, max_iters),
                         );
-                        let _ = execute_scope(
+                        let sub_out = execute_scope(
                             graph.clone(),
                             executor.clone(),
                             run_id,
@@ -845,13 +994,33 @@ fn execute_scope<'a>(
                             false,
                         )
                         .await?;
+                        if let ScopeOutcome::Paused(p) = sub_out {
+                            return Ok(ScopeOutcome::Paused(p));
+                        }
                         bus.bump_retry(&def.name);
+                        if top_level {
+                            let _ = persist_run(
+                                db_path,
+                                run_id,
+                                &graph.id,
+                                title,
+                                &def.name,
+                                "running",
+                                bus,
+                                produced,
+                                &format!("Итерация {}/{} завершена", iter + 1, max_iters),
+                                *requests,
+                                *input_tokens,
+                                *output_tokens,
+                            );
+                        }
                         if let Some(ref g) = exit_guard
                             && guard::eval_bool(g, bus)?
                         {
                             break;
                         }
                     }
+                    bus.retries.remove(&def.name);
                     *cur_state = next;
                 }
             }
@@ -868,4 +1037,84 @@ pub fn read_stage_json<T: serde::de::DeserializeOwned>(dir: &Path, file: &str) -
 /// Helper to write a JSON file atomically into a stage directory.
 pub fn write_stage_json<T: Serialize>(dir: &Path, file: &str, value: &T) -> Result<()> {
     Ok(crate::atomic::write_json(&dir.join(file), value)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoopExec;
+    impl FactoryExecutor for NoopExec {
+        fn run_code<'a>(
+            &'a self,
+            _handler: &'a str,
+            _ctx: &'a mut NodeCtx,
+        ) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn run_agent<'a>(
+            &'a self,
+            _role: &'a str,
+            _contract: &'a str,
+            _tools: &'a [String],
+            _max_steps: u32,
+            _ctx: &'a NodeCtx,
+        ) -> BoxFuture<'a, Result<AgentOutcome>> {
+            Box::pin(async { Ok(AgentOutcome::default()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_human_pauses_then_resumes_after_approval() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("porf-hitl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let db_path = dir.join("test.sqlite");
+        let work = dir.join("work");
+        let g = Arc::new(
+            FactoryGraph::new("hitl-test", "review")
+                .state(
+                    "review",
+                    StateKind::WaitHuman {
+                        prompt: "Confirm publish".into(),
+                        next: "done".into(),
+                    },
+                )
+                .state("done", StateKind::Final { success: true }),
+        );
+        let exec = Arc::new(NoopExec);
+        let first = run_graph(
+            g.clone(),
+            exec.clone(),
+            "run-hitl-1".into(),
+            "Test HITL".into(),
+            ScalarBus::default(),
+            work.clone(),
+            db_path.clone(),
+        )
+        .await?;
+        assert!(first.paused);
+        assert!(!first.success);
+        assert_eq!(first.final_state, "review");
+
+        let conn = Connection::open(&db_path)?;
+        assert!(approve_run(&conn, "run-hitl-1")?);
+        drop(conn);
+
+        let second = run_graph(
+            g,
+            exec,
+            "run-hitl-1".into(),
+            "Test HITL".into(),
+            ScalarBus::default(),
+            work,
+            db_path,
+        )
+        .await?;
+        assert!(!second.paused);
+        assert!(second.success);
+        assert_eq!(second.final_state, "done");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
