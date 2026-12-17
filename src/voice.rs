@@ -40,12 +40,17 @@ fn validate(cover: &Cover, issue: &Issue) -> Result<()> {
     Ok(())
 }
 
-pub fn guide(voice: &str) -> String {
+pub fn style_files() -> (String, String) {
     let p = profile::get();
     let rules = fs::read_to_string(&p.voice_file)
         .unwrap_or_else(|_| include_str!("../docs/porfiry.md").to_owned());
     let examples = fs::read_to_string(&p.examples_file)
         .unwrap_or_else(|_| include_str!("../docs/xakep_examples.md").to_owned());
+    (rules, examples)
+}
+
+pub fn guide(voice: &str) -> String {
+    let (rules, examples) = style_files();
     let dynamic = memory::dynamic_few_shot();
     format!("{rules}\n\n{voice}\n\n{examples}{dynamic}")
 }
@@ -80,22 +85,7 @@ pub async fn reproof() -> Result<()> {
     let backup = format!("var/jobs/before-cover-{}.json", digest(&old));
     atomic::write_json(std::path::Path::new(&backup), &i)?;
     finish(&config()?, &mut i).await?;
-    desk::audit(&i)?;
-    let mut d = db()?;
-    let tx = d.transaction()?;
-    ensure!(
-        tx.execute(
-            "UPDATE issues SET doc=? WHERE num=? AND doc=?",
-            params![serde_json::to_string(&i)?, num, old]
-        )? == 1,
-        "Номер изменился во время редактуры"
-    );
-    for a in &i.articles {
-        tx.execute("DELETE FROM search WHERE id=?", [&a.id])?;
-    }
-    index_articles(&tx, &i)?;
-    tx.commit()?;
-    ops::export(&i)
+    replace_issue(num, &old, &i)
 }
 
 #[derive(Deserialize, Serialize)]

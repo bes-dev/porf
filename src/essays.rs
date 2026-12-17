@@ -16,13 +16,17 @@ pub struct Post {
     pub body: String,
     pub translation: String,
 }
-fn library() -> Result<Connection> {
-    let d = db()?;
-    d.execute_batch("CREATE TABLE IF NOT EXISTS essays(id TEXT PRIMARY KEY,doc TEXT NOT NULL,translated TEXT NOT NULL DEFAULT '');")?;
-    Ok(d)
+impl Post {
+    pub fn display_title(&self) -> &str {
+        if self.russian.is_empty() {
+            &self.title
+        } else {
+            &self.russian
+        }
+    }
 }
 pub fn list() -> Result<Vec<Post>> {
-    let d = library()?;
+    let d = db()?;
     let mut q = d.prepare(
         "SELECT doc,translated FROM essays ORDER BY json_extract(doc,'$.date') DESC,id LIMIT 250",
     )?;
@@ -37,7 +41,7 @@ pub fn list() -> Result<Vec<Post>> {
 }
 pub fn get(id: &str) -> Result<Post> {
     let (raw, tr): (String, String) =
-        library()?.query_row("SELECT doc,translated FROM essays WHERE id=?", [id], |r| {
+        db()?.query_row("SELECT doc,translated FROM essays WHERE id=?", [id], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })?;
     let mut p: Post = serde_json::from_str(&raw)?;
@@ -45,7 +49,7 @@ pub fn get(id: &str) -> Result<Post> {
     Ok(p)
 }
 fn save(p: &Post) -> Result<()> {
-    library()?.execute(
+    db()?.execute(
         "INSERT INTO essays(id,doc) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc",
         params![p.id, serde_json::to_string(p)?],
     )?;
@@ -403,7 +407,7 @@ pub async fn translate(id: &str) -> Result<()> {
     let chunks = split(&p);
     lock.try_lock().context("Перевод уже идёт")?;
     let out = parts(c, p.clone(), chunks).await?;
-    library()?.execute(
+    db()?.execute(
         "UPDATE essays SET translated=? WHERE id=?",
         params![out.join("\n\n"), p.id],
     )?;
@@ -490,7 +494,7 @@ pub struct Summary {
     pub ready: bool,
 }
 pub fn catalog(c: &Config, terms: Option<&[String]>) -> Result<Vec<Summary>> {
-    let d = library()?;
+    let d = db()?;
     let mut q=d.prepare("SELECT json_set(json_remove(doc,'$.body','$.translation'),'$.ready',json(CASE WHEN translated='' THEN 'false' ELSE 'true' END)),
         CASE WHEN ?1 THEN json_extract(doc,'$.body') END,
         CASE WHEN ?1 THEN translated END

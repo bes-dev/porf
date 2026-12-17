@@ -51,10 +51,7 @@ async fn download(client: &Client, url: &str) -> Result<Vec<u8>> {
     }
     Ok(body)
 }
-pub(crate) fn extract_html(bytes: &[u8]) -> (String, String) {
-    extract(bytes)
-}
-fn extract(bytes: &[u8]) -> (String, String) {
+pub(crate) fn extract(bytes: &[u8]) -> (String, String) {
     let doc = Html::parse_document(&String::from_utf8_lossy(bytes));
     let read = |css: &str| {
         doc.select(&Selector::parse(css).unwrap())

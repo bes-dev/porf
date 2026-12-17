@@ -33,11 +33,6 @@ pub struct Signal {
     pub detail: String,
     pub url: String,
 }
-fn store() -> Result<Connection> {
-    let d = db()?;
-    d.execute_batch("CREATE TABLE IF NOT EXISTS signals(key TEXT PRIMARY KEY,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,url TEXT NOT NULL)")?;
-    Ok(d)
-}
 pub fn detect(stories: &[Story], p: &pulse::Settings, now: i64) -> Vec<Signal> {
     let day = 86400;
     let mut found: Vec<Signal> = stories
@@ -108,7 +103,7 @@ pub async fn watch(c: &Config) -> Result<()> {
     let Some(p) = &c.pulse else { return Ok(()) };
     let now = pulse::now();
     let found = detect(&stories::recent(p, now - 9 * 86400, now)?, p, now);
-    let d = store()?;
+    let d = db()?;
     let mut fresh = vec![];
     for s in found {
         if d.execute(
@@ -133,7 +128,7 @@ pub async fn watch(c: &Config) -> Result<()> {
     Ok(())
 }
 pub fn recent(limit: usize) -> Result<Vec<Signal>> {
-    let d = store()?;
+    let d = db()?;
     let mut q =
         d.prepare("SELECT key,at,kind,title,detail,url FROM signals ORDER BY at DESC LIMIT ?")?;
     Ok(q.query_map([limit], |r| {

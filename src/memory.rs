@@ -54,7 +54,6 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
 /// can cross-reference past conclusions and verify old predictions.
 pub fn record_article(date: &str, a: &Article) -> Result<()> {
     let conn = db()?;
-    ensure_schema(&conn)?;
     let thesis = format!("{} — {}", a.story.title, a.story.lead);
     let open_q = a
         .story
@@ -72,7 +71,6 @@ pub fn record_article(date: &str, a: &Article) -> Result<()> {
 
 pub fn search(query: &str, limit: usize) -> Result<Vec<Storyline>> {
     let conn = db()?;
-    ensure_schema(&conn)?;
     let mut stmt = conn.prepare(
         "SELECT id,topic,date,article_id,thesis,open_question
          FROM storylines ORDER BY date DESC LIMIT 200",
@@ -110,7 +108,6 @@ pub fn search(query: &str, limit: usize) -> Result<Vec<Storyline>> {
 
 pub fn save_feedback(article_id: &str, kind: &str, excerpt: &str, note: &str) -> Result<()> {
     let conn = db()?;
-    ensure_schema(&conn)?;
     conn.execute(
         "INSERT INTO style_feedback(article_id,kind,excerpt,note,stamp) VALUES(?,?,?,?,?)",
         params![
@@ -126,14 +123,12 @@ pub fn save_feedback(article_id: &str, kind: &str, excerpt: &str, note: &str) ->
 
 pub fn delete_feedback(id: i64) -> Result<()> {
     let conn = db()?;
-    ensure_schema(&conn)?;
     conn.execute("DELETE FROM style_feedback WHERE id=?", [id])?;
     Ok(())
 }
 
 pub fn list_feedback(limit: usize) -> Result<Vec<StyleFeedback>> {
     let conn = db()?;
-    ensure_schema(&conn)?;
     let mut stmt = conn.prepare(
         "SELECT id,article_id,kind,excerpt,note,stamp
          FROM style_feedback ORDER BY id DESC LIMIT ?",

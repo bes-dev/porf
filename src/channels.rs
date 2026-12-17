@@ -14,13 +14,8 @@ pub struct Channel {
     pub note: String,
     pub added: i64,
 }
-fn store() -> Result<Connection> {
-    let d = db()?;
-    d.execute_batch("CREATE TABLE IF NOT EXISTS channels(url TEXT PRIMARY KEY,kind TEXT NOT NULL,title TEXT NOT NULL,state TEXT NOT NULL,origin TEXT NOT NULL,note TEXT NOT NULL,added INTEGER NOT NULL)")?;
-    Ok(d)
-}
 pub fn all() -> Result<Vec<Channel>> {
-    let d = store()?;
+    let d = db()?;
     let mut q = d.prepare(
         "SELECT url,kind,title,state,origin,note,added FROM channels ORDER BY added DESC,url",
     )?;
@@ -57,7 +52,7 @@ pub fn put(raw: &str, title: &str, state: &str, origin: &str, note: &str) -> Res
         "Нужен HTTPS-адрес ленты или owner/repo"
     );
     let title = if label.is_empty() { title } else { &label };
-    store()?.execute(
+    db()?.execute(
         "INSERT INTO channels VALUES(?,?,?,?,?,?,unixepoch()) ON CONFLICT(url) DO UPDATE SET state=excluded.state,note=excluded.note",
         params![url, kind, cut(title, 120), state, origin, cut(note, 400)],
     )?;
@@ -65,7 +60,7 @@ pub fn put(raw: &str, title: &str, state: &str, origin: &str, note: &str) -> Res
     Ok(())
 }
 pub fn remove(url: &str) -> Result<()> {
-    store()?.execute("DELETE FROM channels WHERE url=?", [url])?;
+    db()?.execute("DELETE FROM channels WHERE url=?", [url])?;
     info!("channels", "{url}: удалён из реестра");
     Ok(())
 }

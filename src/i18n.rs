@@ -107,12 +107,6 @@ fn plain(s: &str) -> String {
         .replace("&#39;", "'")
         .replace("&amp;", "&")
 }
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
 /// Перевод одной подписи вне страницы: письма, сообщения бота.
 pub fn say(text: &str) -> String {
     Dictionary::current()
@@ -132,7 +126,7 @@ pub fn page(html: String) -> String {
     let node = |raw: &str| {
         let text = raw.trim();
         match d.say(&plain(text), 3).filter(|_| !text.is_empty()) {
-            Some(t) => raw.replacen(text, &esc(&t), 1),
+            Some(t) => raw.replacen(text, &crate::esc(&t), 1),
             None => raw.to_owned(),
         }
     };

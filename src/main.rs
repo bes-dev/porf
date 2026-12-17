@@ -213,6 +213,13 @@ fn digest(s: &str) -> String {
 fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
+pub fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
 fn db() -> Result<Connection> {
     let db = Connection::open("var/porf.sqlite")?;
     db.busy_timeout(Duration::from_secs(5))?;
@@ -225,6 +232,16 @@ fn db() -> Result<Connection> {
  CREATE TABLE IF NOT EXISTS issues(num INTEGER PRIMARY KEY,day TEXT UNIQUE,doc TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS marks(id TEXT PRIMARY KEY,star INTEGER DEFAULT 0,done INTEGER DEFAULT 0,progress INTEGER DEFAULT 0,follow INTEGER DEFAULT 0);
  CREATE TABLE IF NOT EXISTS notes(n INTEGER PRIMARY KEY,id TEXT,quote TEXT,note TEXT,answer TEXT);
+ CREATE TABLE IF NOT EXISTS wire(id TEXT PRIMARY KEY,at INTEGER NOT NULL,doc TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS wire_time ON wire(at);
+ CREATE TABLE IF NOT EXISTS likes(id TEXT PRIMARY KEY,stamp INTEGER NOT NULL,doc TEXT NOT NULL,article TEXT);
+ CREATE TABLE IF NOT EXISTS scans(id INTEGER PRIMARY KEY,stamp INTEGER NOT NULL,ok INTEGER,total INTEGER,added INTEGER,failed TEXT);
+ CREATE TABLE IF NOT EXISTS briefs(id INTEGER PRIMARY KEY,stamp INTEGER NOT NULL,signature TEXT UNIQUE,doc TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS weekly(issue INTEGER PRIMARY KEY,doc TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS event_links(item TEXT PRIMARY KEY,event TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS signals(key TEXT PRIMARY KEY,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,url TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS channels(url TEXT PRIMARY KEY,kind TEXT NOT NULL,title TEXT NOT NULL,state TEXT NOT NULL,origin TEXT NOT NULL,note TEXT NOT NULL,added INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS essays(id TEXT PRIMARY KEY,doc TEXT NOT NULL,translated TEXT NOT NULL DEFAULT '');
  CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(id UNINDEXED,body);")?;
     factory::runtime::ensure_schema(&db)?;
     memory::ensure_schema(&db)?;
@@ -270,6 +287,24 @@ fn publish(i: &Issue, requests: &[String]) -> Result<()> {
         let _ = memory::record_article(&i.date, a);
     }
     Ok(())
+}
+fn replace_issue(num: i64, old: &str, i: &Issue) -> Result<()> {
+    desk::audit(i)?;
+    let mut d = db()?;
+    let tx = d.transaction()?;
+    ensure!(
+        tx.execute(
+            "UPDATE issues SET doc=? WHERE num=? AND doc=?",
+            params![serde_json::to_string(i)?, num, old]
+        )? == 1,
+        "Выпуск изменился во время обновления"
+    );
+    for a in &i.articles {
+        tx.execute("DELETE FROM search WHERE id=?", [&a.id])?;
+    }
+    index_articles(&tx, i)?;
+    tx.commit()?;
+    ops::export(i)
 }
 fn index_articles(tx: &Connection, i: &Issue) -> Result<()> {
     for a in &i.articles {

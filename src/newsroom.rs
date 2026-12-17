@@ -16,13 +16,11 @@ use crate::factory::runtime::{
 };
 use crate::tools::{self, VaultDossier, VerifiedFinding};
 use crate::{
-    Article, Config, Issue, Source, Story, config, cut, db, desk, digest, linter, memory, ops,
-    voice,
+    Article, Config, Issue, Source, Story, config, cut, db, digest, linter, memory, ops, voice,
 };
 use crate::{NAME, READER, STYLE};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use chrono::Local;
-use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
@@ -267,6 +265,42 @@ impl NewsroomExecutor {
         }
         let d = ctx.dir("draft").context("Нет черновика статьи")?;
         read_stage_json(&d, "story.json")
+    }
+
+    async fn call(
+        &self,
+        role: &str,
+        system: &str,
+        prompt: &str,
+        timeout_secs: u64,
+        mcp_servers: &[McpServerSpec],
+        ctx: &NodeCtx,
+    ) -> Result<router::Completion> {
+        let cwd = PathBuf::from("var/jobs");
+        let _ = std::fs::create_dir_all(&cwd);
+        router::complete(
+            &self.cfg,
+            CallOptions {
+                role,
+                system,
+                cwd: &cwd,
+                mcp_servers,
+                timeout: Duration::from_secs(timeout_secs),
+                strip_markdown_json: true,
+            },
+            prompt,
+            |k, v| ctx.emit(k, v),
+        )
+        .await
+    }
+
+    fn outcome(summary: String, comp: &router::Completion) -> AgentOutcome {
+        AgentOutcome {
+            summary,
+            input_tokens: comp.usage.input_tokens,
+            output_tokens: comp.usage.output_tokens,
+            requests: comp.usage.requests,
+        }
     }
 }
 
@@ -591,9 +625,6 @@ impl FactoryExecutor for NewsroomExecutor {
                 vec![]
             };
 
-            let cwd = PathBuf::from("var/jobs");
-            let _ = std::fs::create_dir_all(&cwd);
-
             match ctx.state.as_str() {
                 "field_report" => {
                     let dossier = VaultDossier::load(&ctx.work_root);
@@ -622,29 +653,23 @@ impl FactoryExecutor for NewsroomExecutor {
                             ),
                             archive
                         );
-                        let comp = router::complete(
-                            &self.cfg,
-                            CallOptions {
+                        let comp = self
+                            .call(
                                 role,
-                                system: "Ты полевой корреспондент издания. Используй MCP-инструменты для сбора проверяемого досье.",
-                                cwd: &cwd,
-                                mcp_servers: &mcp_servers,
-                                timeout: Duration::from_secs(420),
-                                strip_markdown_json: true,
-                            },
-                            &prompt,
-                            |k, v| ctx.emit(k, v),
-                        )
-                        .await?;
-                        return Ok(AgentOutcome {
-                            summary: format!("ACP-разведка ({})", comp.backend),
-                            input_tokens: comp.usage.input_tokens,
-                            output_tokens: comp.usage.output_tokens,
-                            requests: comp.usage.requests,
-                        });
+                                "Ты полевой корреспондент издания. Используй MCP-инструменты для сбора проверяемого досье.",
+                                &prompt,
+                                420,
+                                &mcp_servers,
+                                ctx,
+                            )
+                            .await?;
+                        return Ok(Self::outcome(
+                            format!("ACP-разведка ({})", comp.backend),
+                            &comp,
+                        ));
                     }
 
-                    // Non-ACP fallback: extract verbatim verified findings directly from pre-fetched Source Vault.
+                    // Non-ACP path: extract verbatim verified findings directly from pre-fetched Source Vault.
                     let sources_dump: Vec<_> = dossier
                         .sources
                         .iter()
@@ -660,20 +685,9 @@ impl FactoryExecutor for NewsroomExecutor {
                         crate::profile::IN_LANGUAGE,
                         json!(sources_dump)
                     );
-                    let comp = router::complete(
-                        &self.cfg,
-                        CallOptions {
-                            role,
-                            system: crate::factory::router::SYSTEM,
-                            cwd: &cwd,
-                            mcp_servers: &[],
-                            timeout: Duration::from_secs(360),
-                            strip_markdown_json: true,
-                        },
-                        &prompt,
-                        |k, v| ctx.emit(k, v),
-                    )
-                    .await?;
+                    let comp = self
+                        .call(role, router::SYSTEM, &prompt, 360, &[], ctx)
+                        .await?;
                     let parsed: ReporterFallbackOutput = serde_json::from_str(&comp.text)
                         .context("Не удалось разобрать JSON досье от корреспондента")?;
                     let mut updated = VaultDossier::load(&ctx.work_root);
@@ -683,12 +697,10 @@ impl FactoryExecutor for NewsroomExecutor {
                         let _ = updated.record_finding(f);
                     }
                     updated.save(&ctx.work_root)?;
-                    Ok(AgentOutcome {
-                        summary: format!("Собрано {} подтверждённых цитат", updated.findings.len()),
-                        input_tokens: comp.usage.input_tokens,
-                        output_tokens: comp.usage.output_tokens,
-                        requests: comp.usage.requests,
-                    })
+                    Ok(Self::outcome(
+                        format!("Собрано {} подтверждённых цитат", updated.findings.len()),
+                        &comp,
+                    ))
                 }
                 "beat_sheet" => {
                     let dossier = VaultDossier::load(&ctx.work_root);
@@ -700,28 +712,15 @@ impl FactoryExecutor for NewsroomExecutor {
                          Досье (номера evidence с 1): {}",
                         json!(dossier.to_evidence())
                     );
-                    let comp = router::complete(
-                        &self.cfg,
-                        CallOptions {
-                            role,
-                            system: crate::factory::router::SYSTEM,
-                            cwd: &cwd,
-                            mcp_servers: &[],
-                            timeout: Duration::from_secs(300),
-                            strip_markdown_json: true,
-                        },
-                        &prompt,
-                        |k, v| ctx.emit(k, v),
-                    )
-                    .await?;
+                    let comp = self
+                        .call(role, router::SYSTEM, &prompt, 300, &[], ctx)
+                        .await?;
                     let v: serde_json::Value = serde_json::from_str(&comp.text)?;
                     write_stage_json(&ctx.out_dir(), "beat_sheet.json", &v)?;
-                    Ok(AgentOutcome {
-                        summary: format!("Beat Sheet готов ({})", comp.backend),
-                        input_tokens: comp.usage.input_tokens,
-                        output_tokens: comp.usage.output_tokens,
-                        requests: comp.usage.requests,
-                    })
+                    Ok(Self::outcome(
+                        format!("Beat Sheet готов ({})", comp.backend),
+                        &comp,
+                    ))
                 }
                 "draft" => {
                     let dossier = VaultDossier::load(&ctx.work_root);
@@ -758,33 +757,16 @@ impl FactoryExecutor for NewsroomExecutor {
                         dossier.findings.len(),
                         json!(dossier.to_evidence())
                     );
-                    let comp = router::complete(
-                        &self.cfg,
-                        CallOptions {
-                            role,
-                            system: crate::factory::router::SYSTEM,
-                            cwd: &cwd,
-                            mcp_servers: &[],
-                            timeout: Duration::from_secs(420),
-                            strip_markdown_json: true,
-                        },
-                        &prompt,
-                        |k, v| ctx.emit(k, v),
-                    )
-                    .await?;
+                    let comp = self
+                        .call(role, router::SYSTEM, &prompt, 420, &[], ctx)
+                        .await?;
                     let story: Story = serde_json::from_str(&comp.text)
                         .context("Писатель вернул невалидный JSON Story")?;
                     write_stage_json(&ctx.out_dir(), "story.json", &story)?;
-                    Ok(AgentOutcome {
-                        summary: format!(
-                            "Черновик: {} блоков ({})",
-                            story.blocks.len(),
-                            comp.backend
-                        ),
-                        input_tokens: comp.usage.input_tokens,
-                        output_tokens: comp.usage.output_tokens,
-                        requests: comp.usage.requests,
-                    })
+                    Ok(Self::outcome(
+                        format!("Черновик: {} блоков ({})", story.blocks.len(), comp.backend),
+                        &comp,
+                    ))
                 }
                 "factcheck" => {
                     let dossier = VaultDossier::load(&ctx.work_root);
@@ -800,20 +782,9 @@ impl FactoryExecutor for NewsroomExecutor {
                         json!(dossier.to_evidence()),
                         json!(story)
                     );
-                    let comp = router::complete(
-                        &self.cfg,
-                        CallOptions {
-                            role,
-                            system: crate::factory::router::SYSTEM,
-                            cwd: &cwd,
-                            mcp_servers: &[],
-                            timeout: Duration::from_secs(300),
-                            strip_markdown_json: true,
-                        },
-                        &prompt,
-                        |k, v| ctx.emit(k, v),
-                    )
-                    .await?;
+                    let comp = self
+                        .call(role, router::SYSTEM, &prompt, 300, &[], ctx)
+                        .await?;
                     let verdict: FactcheckVerdict =
                         serde_json::from_str(&comp.text).unwrap_or(FactcheckVerdict {
                             approved: true,
@@ -821,8 +792,8 @@ impl FactoryExecutor for NewsroomExecutor {
                             summary: "Нет структурированных замечаний".into(),
                         });
                     write_stage_json(&ctx.out_dir(), "factcheck.json", &verdict)?;
-                    Ok(AgentOutcome {
-                        summary: format!(
+                    Ok(Self::outcome(
+                        format!(
                             "Фактчек: {} ({})",
                             if verdict.approved {
                                 "OK"
@@ -831,10 +802,8 @@ impl FactoryExecutor for NewsroomExecutor {
                             },
                             comp.backend
                         ),
-                        input_tokens: comp.usage.input_tokens,
-                        output_tokens: comp.usage.output_tokens,
-                        requests: comp.usage.requests,
-                    })
+                        &comp,
+                    ))
                 }
                 "surgical_fix" => {
                     let dossier = VaultDossier::load(&ctx.work_root);
@@ -855,28 +824,15 @@ impl FactoryExecutor for NewsroomExecutor {
                         json!(dossier.to_evidence()),
                         json!(story)
                     );
-                    let comp = router::complete(
-                        &self.cfg,
-                        CallOptions {
-                            role,
-                            system: crate::factory::router::SYSTEM,
-                            cwd: &cwd,
-                            mcp_servers: &[],
-                            timeout: Duration::from_secs(360),
-                            strip_markdown_json: true,
-                        },
-                        &prompt,
-                        |k, v| ctx.emit(k, v),
-                    )
-                    .await?;
+                    let comp = self
+                        .call(role, router::SYSTEM, &prompt, 360, &[], ctx)
+                        .await?;
                     let fixed: Story = serde_json::from_str(&comp.text)?;
                     write_stage_json(&ctx.out_dir(), "story.json", &fixed)?;
-                    Ok(AgentOutcome {
-                        summary: format!("Хирургическая правка ({})", comp.backend),
-                        input_tokens: comp.usage.input_tokens,
-                        output_tokens: comp.usage.output_tokens,
-                        requests: comp.usage.requests,
-                    })
+                    Ok(Self::outcome(
+                        format!("Хирургическая правка ({})", comp.backend),
+                        &comp,
+                    ))
                 }
                 "polish" => {
                     let story = self.latest_story(ctx)?;
@@ -888,28 +844,15 @@ impl FactoryExecutor for NewsroomExecutor {
                          Статья: {}",
                         json!(story)
                     );
-                    let comp = router::complete(
-                        &self.cfg,
-                        CallOptions {
-                            role,
-                            system: crate::factory::router::SYSTEM,
-                            cwd: &cwd,
-                            mcp_servers: &[],
-                            timeout: Duration::from_secs(180),
-                            strip_markdown_json: true,
-                        },
-                        &prompt,
-                        |k, v| ctx.emit(k, v),
-                    )
-                    .await?;
+                    let comp = self
+                        .call(role, router::SYSTEM, &prompt, 180, &[], ctx)
+                        .await?;
                     let pol: PolishResult = serde_json::from_str(&comp.text)?;
                     write_stage_json(&ctx.out_dir(), "polish.json", &pol)?;
-                    Ok(AgentOutcome {
-                        summary: format!("Обложка материала: {}", pol.title),
-                        input_tokens: comp.usage.input_tokens,
-                        output_tokens: comp.usage.output_tokens,
-                        requests: comp.usage.requests,
-                    })
+                    Ok(Self::outcome(
+                        format!("Обложка материала: {}", pol.title),
+                        &comp,
+                    ))
                 }
                 other => anyhow::bail!("Неизвестный agent-узел newsroom: {other}"),
             }
@@ -917,34 +860,16 @@ impl FactoryExecutor for NewsroomExecutor {
     }
 }
 
-/// Publishes a newly produced article into the latest issue (or creates a standalone Special issue)
-/// and updates FTS5 search + Editorial Memory atomically.
+/// Добавляет статью в последний выпуск (или создаёт новый) и обновляет индекс и память.
 fn publish_into_magazine(date: &str, article: Article) -> Result<String> {
     let article_id = article.id.clone();
-    let d = db()?;
-    let existing = crate::archive()?;
-    if let Some((num, mut issue)) = existing.into_iter().next() {
+    if let Some((num, mut issue)) = crate::archive()?.into_iter().next() {
         let old = serde_json::to_string(&issue)?;
         issue.articles.retain(|a| a.id != article_id);
         issue.articles.push(article.clone());
-        desk::audit(&issue)?;
-        let mut conn = db()?;
-        let tx = conn.transaction()?;
-        ensure!(
-            tx.execute(
-                "UPDATE issues SET doc=? WHERE num=? AND doc=?",
-                params![serde_json::to_string(&issue)?, num, old]
-            )? == 1,
-            "Номер изменился во время публикации"
-        );
-        for a in &issue.articles {
-            tx.execute("DELETE FROM search WHERE id=?", [&a.id])?;
-        }
-        crate::index_articles(&tx, &issue)?;
-        tx.commit()?;
-        let _ = ops::export(&issue);
+        crate::replace_issue(num, &old, &issue)?;
+        let _ = memory::record_article(date, &article);
     } else {
-        drop(d);
         let issue = Issue {
             date: date.to_owned(),
             title: article.story.title.clone(),
@@ -955,7 +880,6 @@ fn publish_into_magazine(date: &str, article: Article) -> Result<String> {
         crate::publish(&issue, &[])?;
         let _ = ops::export(&issue);
     }
-    let _ = memory::record_article(date, &article);
     let _ = ops::event("factory_publish", &article.story.title);
     Ok(article_id)
 }

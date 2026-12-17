@@ -2,7 +2,7 @@
 //! - Pure-Rust EPUB3 generator (Store ZIP + IEEE CRC32, zero external crates).
 //! - Two-way Telegram Bot (broadcasts Pulse briefs & Issues, ingests forwarded URLs/topics).
 
-use crate::{Article, Config, Issue, cut, desk, digest, pulse};
+use crate::{Article, Config, Issue, cut, desk, digest, esc, pulse};
 use crate::{LANG, NAME, PERSONA};
 use anyhow::{Result, ensure};
 use chrono::Local;
@@ -36,14 +36,6 @@ impl TelegramConfig {
         }
         None
     }
-}
-
-fn esc_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 /// Standard IEEE 802.3 CRC-32 for valid ZIP / EPUB3 archives.
@@ -144,13 +136,13 @@ fn render_article_xhtml(a: &Article) -> String {
     let _ = write!(
         body,
         "<p class=\"sec\">{}</p><h1>{}</h1><p class=\"lead\">{}</p>",
-        esc_xml(&a.section),
-        esc_xml(&a.story.title),
-        esc_xml(&a.story.lead)
+        esc(&a.section),
+        esc(&a.story.title),
+        esc(&a.story.lead)
     );
     for b in &a.story.blocks {
         if !b.heading.is_empty() {
-            let _ = write!(body, "<h2>{}</h2>", esc_xml(&b.heading));
+            let _ = write!(body, "<h2>{}</h2>", esc(&b.heading));
         }
         match b.kind.as_str() {
             "info" | "warning" | "tldr" => {
@@ -162,11 +154,11 @@ fn render_article_xhtml(a: &Article) -> String {
                 let _ = write!(
                     body,
                     "<aside class=\"box\"><strong>{label}</strong><p>{}</p></aside>",
-                    esc_xml(&b.text)
+                    esc(&b.text)
                 );
             }
             "code" => {
-                let _ = write!(body, "<pre><code>{}</code></pre>", esc_xml(&b.text));
+                let _ = write!(body, "<pre><code>{}</code></pre>", esc(&b.text));
             }
             "table" if !b.rows.is_empty() => {
                 body.push_str("<table>");
@@ -174,14 +166,14 @@ fn render_article_xhtml(a: &Article) -> String {
                     body.push_str("<tr>");
                     let tag = if ri == 0 { "th" } else { "td" };
                     for cell in row {
-                        let _ = write!(body, "<{tag}>{}</{tag}>", esc_xml(cell));
+                        let _ = write!(body, "<{tag}>{}</{tag}>", esc(cell));
                     }
                     body.push_str("</tr>");
                 }
                 body.push_str("</table>");
             }
             _ => {
-                let _ = write!(body, "<p>{}</p>", esc_xml(&b.text));
+                let _ = write!(body, "<p>{}</p>", esc(&b.text));
             }
         }
     }
@@ -191,8 +183,8 @@ fn render_article_xhtml(a: &Article) -> String {
             let _ = write!(
                 body,
                 "<li><a href=\"{}\">{}</a></li>",
-                esc_xml(&s.url),
-                esc_xml(&s.title)
+                esc(&s.url),
+                esc(&s.title)
             );
         }
         body.push_str("</ul>");
@@ -202,7 +194,7 @@ fn render_article_xhtml(a: &Article) -> String {
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{LANG}">
 <head><title>{}</title><link rel="stylesheet" type="text/css" href="style.css"/></head>
 <body>{body}</body></html>"#,
-        esc_xml(&a.story.title)
+        esc(&a.story.title)
     )
 }
 
@@ -230,9 +222,9 @@ pub fn build_epub(num: i64, issue: &Issue) -> Vec<u8> {
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{LANG}">
 <head><title>{NAME} № {num:03}</title><link rel="stylesheet" type="text/css" href="style.css"/></head>
 <body><p class="sec">{NAME} · Выпуск № {num:03} · {}</p><h1>{}</h1><p>{}</p></body></html>"#,
-        esc_xml(&issue.date),
-        esc_xml(&issue.title),
-        esc_xml(&issue.letter)
+        esc(&issue.date),
+        esc(&issue.title),
+        esc(&issue.letter)
     );
     zip.add("OEBPS/cover.xhtml", cover.as_bytes());
 
@@ -259,8 +251,8 @@ pub fn build_epub(num: i64, issue: &Issue) -> Vec<u8> {
         let _ = writeln!(
             nav_items,
             "<li><a href=\"{fname}\">{} · {}</a></li>",
-            esc_xml(&a.section),
-            esc_xml(&a.story.title)
+            esc(&a.section),
+            esc(&a.story.title)
         );
     }
 
@@ -285,9 +277,9 @@ pub fn build_epub(num: i64, issue: &Issue) -> Vec<u8> {
   <manifest>{manifest}</manifest>
   <spine>{spine}</spine>
 </package>"#,
-        esc_xml(&issue.date),
-        esc_xml(&issue.title),
-        esc_xml(&issue.date)
+        esc(&issue.date),
+        esc(&issue.title),
+        esc(&issue.date)
     );
     zip.add("OEBPS/content.opf", opf.as_bytes());
     zip.finish()

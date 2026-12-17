@@ -14,13 +14,6 @@ use rusqlite::OptionalExtension;
 use std::{collections::HashSet, fmt::Write};
 const CSS: &str = include_str!("../web/style.css");
 const JS: &str = include_str!("../web/reader.js");
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
 fn day(s: &str) -> String {
     let months = [
         "января",
@@ -915,11 +908,7 @@ fn essays_page(filter: Filter) -> Result<Html<String>> {
         } else {
             "Читать по-русски"
         };
-        let title = if p.russian.is_empty() {
-            &p.title
-        } else {
-            &p.russian
-        };
+        let title = p.display_title();
         write!(
             s,
             r#"<a class="post" href="/essay/{}"><div><strong>{}</strong><time>{}</time></div><div><h2>{}</h2><p>{}</p><label>{status} ↗</label></div></a>"#,
@@ -950,11 +939,7 @@ fn render_post(text: &str) -> String {
 }
 fn essay_page(id: &str) -> Result<Html<String>> {
     let p = essays::get(id)?;
-    let title = if p.russian.is_empty() {
-        &p.title
-    } else {
-        &p.russian
-    };
+    let title = p.display_title();
     let mut s = format!(
         r#"<a class="back" href="/essays">← Эссеисты</a><article class="essay"><label>{} &nbsp; / &nbsp; {}</label><h1>{}</h1><p class="lead">{}</p><div class="actions">"#,
         esc(&p.author),
@@ -1112,11 +1097,7 @@ fn notebook() -> Result<Html<String>> {
                 "<a href=/essay/{}>{} · {} ↗</a>",
                 p.id,
                 esc(&p.author),
-                esc(if p.russian.is_empty() {
-                    &p.title
-                } else {
-                    &p.russian
-                })
+                esc(p.display_title())
             )?;
         }
         s.push_str("</section>");
@@ -1128,11 +1109,17 @@ async fn feed() -> Response {
     let Ok(issues) = archive() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    let base = format!(
+        "http://{}",
+        config()
+            .map(|c| c.server.bind)
+            .unwrap_or_else(|_| default_bind())
+    );
     let mut xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>{NAME} · {PERSONA}</title><link>http://127.0.0.1:47853/</link><description>{TAGLINE}</description><language>ru</language>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>{NAME} · {PERSONA}</title><link>{base}/</link><description>{TAGLINE}</description><language>{LANG}</language>"#
     );
     for (n, i) in issues.into_iter().take(30) {
-        let u = format!("http://127.0.0.1:47853/issue/{n}");
+        let u = format!("{base}/issue/{n}");
         write!(xml,"<item><title>№ {n:03} · {}</title><link>{u}</link><guid>{u}</guid><description>{}</description></item>",esc(&i.title),esc(&i.letter)).unwrap();
     }
     xml.push_str("</channel></rss>");
@@ -1214,6 +1201,16 @@ struct InvestigateForm {
     urls: String,
 }
 
+fn spawn_investigation(topic: String, urls: String) {
+    tokio::spawn(async move {
+        if let Err(e) =
+            newsroom::run_investigation(&topic, &urls, &profile::get().special_section).await
+        {
+            warn!("web", "DarkFactory investigation error: {e:#}");
+        }
+    });
+}
+
 async fn order_investigation(Form(f): Form<InvestigateForm>) -> Response {
     let topic = f.topic.trim().to_owned();
     let urls = f.urls.trim().to_owned();
@@ -1225,13 +1222,7 @@ async fn order_investigation(Form(f): Form<InvestigateForm>) -> Response {
             .into_response();
     }
     let title_copy = topic.clone();
-    tokio::spawn(async move {
-        if let Err(e) =
-            newsroom::run_investigation(&topic, &urls, &profile::get().special_section).await
-        {
-            warn!("web", "DarkFactory investigation error: {e:#}");
-        }
-    });
+    spawn_investigation(topic, urls);
     format!(
         "Запущен DarkFactory-разбор «{title_copy}». Прогресс отображается ниже в реальном времени."
     )
@@ -1289,16 +1280,7 @@ async fn stream_post(Form(f): Form<StreamPostForm>) -> Response {
             "Опубликовано в потоке и добавлено в заявки ♥".into_response()
         }
         "investigate" => {
-            let topic = item.title.clone();
-            let seed = item.url.clone();
-            tokio::spawn(async move {
-                if let Err(e) =
-                    newsroom::run_investigation(&topic, &seed, &profile::get().special_section)
-                        .await
-                {
-                    warn!("web", "DarkFactory error: {e:#}");
-                }
-            });
+            spawn_investigation(item.title, item.url);
             "Опубликовано и отправлено в цех DarkFactory ⚡".into_response()
         }
         _ => "Опубликовано в потоке".into_response(),
@@ -1309,16 +1291,9 @@ async fn stream_investigate(Route(id): Route<String>) -> Response {
     let Ok(Some(item)) = pulse::get_item(&id) else {
         return (StatusCode::NOT_FOUND, "Запись не найдена").into_response();
     };
-    let topic = item.title.clone();
-    let url = item.url.clone();
-    tokio::spawn(async move {
-        if let Err(e) =
-            newsroom::run_investigation(&topic, &url, &profile::get().special_section).await
-        {
-            warn!("web", "DarkFactory stream error: {e:#}");
-        }
-    });
-    format!("Отправлено в DarkFactory: «{}»", cut(&item.title, 70)).into_response()
+    let preview = cut(&item.title, 70);
+    spawn_investigation(item.title, item.url);
+    format!("Отправлено в DarkFactory: «{preview}»").into_response()
 }
 
 async fn stream_save(Route(id): Route<String>, Form(a): Form<Action>) -> Response {

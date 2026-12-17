@@ -51,13 +51,10 @@ impl VaultDossier {
     }
 
     pub fn save(&self, work_dir: &Path) -> Result<()> {
-        let dir = work_dir.join("vault");
-        fs::create_dir_all(&dir)?;
-        let path = dir.join("dossier.json");
-        let tmp = dir.join(".dossier.json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(tmp, path)?;
-        Ok(())
+        Ok(crate::atomic::write_json(
+            &work_dir.join("vault").join("dossier.json"),
+            self,
+        )?)
     }
 
     pub fn add_source(&mut self, src: Source) {
@@ -206,7 +203,7 @@ pub async fn fetch_source(work_dir: &Path, raw_url: &str) -> Result<Value> {
     }
     let cl = desk::client()?;
     let bytes = desk::load(&cl, &url).await?;
-    let (title, body) = desk::extract_html(&bytes);
+    let (title, body) = desk::extract(&bytes);
     let text = if body.is_empty() {
         cut(&desk::clean(&String::from_utf8_lossy(&bytes)), 24000)
     } else {

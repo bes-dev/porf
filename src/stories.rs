@@ -21,7 +21,7 @@ impl Story {
     }
 }
 const STOP: &str = " the and for from with how new are this that using into can you your our has have was will what why when not but its via about more than all one two get got now out use used over just их для что это как или при над под без его она они был была были уже ещё еще так там тут где кто чем том тем эти этот эта также после перед между через новый новая новое ";
-fn tokens(title: &str) -> HashSet<String> {
+pub(crate) fn tokens(title: &str) -> HashSet<String> {
     title
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -35,16 +35,9 @@ fn same(a: &HashSet<String>, b: &HashSet<String>) -> bool {
     shared >= 3 && shared * 10 >= 6 * a.len().min(b.len())
 }
 const WINDOW: i64 = 72 * 3600;
-fn store() -> Result<Connection> {
-    let d = db()?;
-    d.execute_batch(
-        "CREATE TABLE IF NOT EXISTS event_links(item TEXT PRIMARY KEY, event TEXT NOT NULL)",
-    )?;
-    Ok(d)
-}
 /// Запоминает группы записей, которые редактор сводки счёл одним событием.
 pub fn remember(groups: &[Vec<String>]) -> Result<()> {
-    let d = store()?;
+    let d = db()?;
     for g in groups.iter().filter(|g| g.len() > 1) {
         // Группа получает уже известную метку любой своей записи, чтобы события
         // разных сводок срастались.
@@ -68,7 +61,7 @@ pub fn remember(groups: &[Vec<String>]) -> Result<()> {
 }
 /// Сюжеты по записям Пульса с `from` до `now`.
 pub fn recent(p: &pulse::Settings, from: i64, now: i64) -> Result<Vec<Story>> {
-    let links = store()?
+    let links = db()?
         .prepare("SELECT item,event FROM event_links")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;

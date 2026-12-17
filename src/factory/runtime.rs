@@ -255,6 +255,13 @@ pub fn list_runs(conn: &Connection, limit: usize) -> Result<Vec<RunSummary>> {
     Ok(rows)
 }
 
+fn open_db(db_path: &Path) -> Result<Connection> {
+    let conn = Connection::open(db_path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    ensure_schema(&conn)?;
+    Ok(conn)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn persist_run(
     db_path: &Path,
@@ -269,9 +276,7 @@ fn persist_run(
     requests: u64,
     tokens: u64,
 ) -> Result<()> {
-    let conn = Connection::open(db_path)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    ensure_schema(&conn)?;
+    let conn = open_db(db_path)?;
     let now = Local::now().timestamp();
     conn.execute(
         "INSERT INTO factory_runs(run_id,graph_id,title,state,status,bus,produced,note,requests,tokens,started_at,updated_at)
@@ -310,8 +315,7 @@ fn log_step(
     status: &str,
     note: &str,
 ) {
-    if let Ok(conn) = Connection::open(db_path) {
-        let _ = ensure_schema(&conn);
+    if let Ok(conn) = open_db(db_path) {
         let _ = conn.execute(
             "INSERT INTO factory_steps(run_id,state,instance,status,note,stamp) VALUES(?,?,?,?,?,?)",
             params![
@@ -351,8 +355,7 @@ pub async fn run_graph(
     // Resume from persisted state if present and incomplete.
     let (mut cur_state, mut bus, mut produced, mut requests, mut tokens) =
         {
-            let conn = Connection::open(&db_path)?;
-            ensure_schema(&conn)?;
+            let conn = open_db(&db_path)?;
             let saved: Option<(String, String, String, String, i64, i64)> = conn
             .query_row(
                 "SELECT state,status,bus,produced,requests,tokens FROM factory_runs WHERE run_id=?",
@@ -662,10 +665,5 @@ pub fn read_stage_json<T: serde::de::DeserializeOwned>(dir: &Path, file: &str) -
 
 /// Helper to write a JSON file atomically into a stage directory.
 pub fn write_stage_json<T: Serialize>(dir: &Path, file: &str, value: &T) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(file);
-    let tmp = dir.join(format!(".{file}.tmp"));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
-    std::fs::rename(tmp, path)?;
-    Ok(())
+    Ok(crate::atomic::write_json(&dir.join(file), value)?)
 }

@@ -26,10 +26,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         "Поставить на паузу"
     };
 
-    let porfiry_md = fs::read_to_string(profile::get().voice_file)
-        .unwrap_or_else(|_| include_str!("../../docs/porfiry.md").to_owned());
-    let xakep_md = fs::read_to_string(profile::get().examples_file)
-        .unwrap_or_else(|_| include_str!("../../docs/xakep_examples.md").to_owned());
+    let (porfiry_md, xakep_md) = voice::style_files();
 
     let feedback_rows = memory::list_feedback(20).unwrap_or_default();
     let mut fb_html = String::new();
