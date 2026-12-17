@@ -383,7 +383,7 @@ pub(super) fn home() -> Result<Html<String>> {
     {
         write!(
             s,
-            r#"<a class="pr-brief pr-signal" href="/pulse#top"><label>Сигнал</label><b>{}</b><p>{}</p></a>"#,
+            r#"<a class="pr-brief pr-signal" href="/pulse#headlines"><label>Сигнал</label><b>{}</b><p>{}</p></a>"#,
             esc(&x.title),
             esc(&x.detail)
         )?;

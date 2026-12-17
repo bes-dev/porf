@@ -184,7 +184,7 @@ fn top(stories: &[Story], stamp: i64) -> Result<String> {
         return Ok(String::new());
     }
     Ok(format!(
-        r#"<section id="top"><h2>Главное за двое суток</h2><p>Темы, которые растут быстрее обычного, и сюжеты, о которых пишут сразу несколько источников.</p><div class="signals">{signals}</div><div class="topstories">{leading}</div></section>"#
+        r#"<section id="headlines"><h2>Главное за двое суток</h2><p>Темы, которые растут быстрее обычного, и сюжеты, о которых пишут сразу несколько источников.</p><div class="signals">{signals}</div><div class="topstories">{leading}</div></section>"#
     ))
 }
 /// Пульс для программ: сигналы, сюжеты за неделю и темы.

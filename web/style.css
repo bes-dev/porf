@@ -406,8 +406,8 @@ blockquote{border-left:3px solid var(--accent);margin:16px 0;padding-left:20px;f
 #jn-add input{min-width:min(420px,60vw)}
 .jn-table th,.jn-table td:nth-child(4){white-space:nowrap}
 /* Пульс: сигналы и сюжеты */
-#top{margin-top:34px;padding-top:14px;border-top:2px solid var(--line-strong)}
-#top>p{font-size:14px;color:var(--muted);margin-bottom:12px}
+#headlines{margin-top:34px;padding-top:14px;border-top:2px solid var(--line-strong)}
+#headlines>p{font-size:14px;color:var(--muted);margin-bottom:12px}
 .signals{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-bottom:8px}
 .signals:empty{display:none}
 .signal{display:block;padding:12px 14px;border-left:3px solid var(--live);background:var(--surface);border-radius:0 8px 8px 0}
