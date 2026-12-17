@@ -1,0 +1,341 @@
+use super::*;
+use chrono::{Days, NaiveDate, NaiveDateTime};
+use rusqlite::OptionalExtension;
+use std::path::Path;
+
+pub fn check_quota(limit: usize) -> Result<()> {
+    let d = db()?;
+    let today = Local::now().date_naive().to_string();
+    let used: usize = d
+        .query_row("SELECT used FROM calls WHERE day=?", [&today], |r| r.get(0))
+        .optional()?
+        .unwrap_or_default();
+    ensure!(
+        limit > 0 && used < limit,
+        "Исчерпан дневной лимит {NAME} ({limit} запросов)"
+    );
+    Ok(())
+}
+pub fn commit_call(limit: usize) -> Result<()> {
+    let d = db()?;
+    let today = Local::now().date_naive().to_string();
+    let _ = d.execute(
+        "INSERT INTO calls(day,used) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET used=used+1 WHERE used<?",
+        params![today, limit],
+    )?;
+    Ok(())
+}
+pub fn event(kind: &str, note: &str) -> Result<()> {
+    info!(kind, "{note}");
+    let d = db()?;
+    d.execute(
+        "INSERT INTO events(stamp,kind,note) VALUES(unixepoch(),?,?)",
+        params![kind, cut(note, 300)],
+    )?;
+    d.execute(
+        "DELETE FROM events WHERE seq<=(SELECT max(seq)-500 FROM events)",
+        [],
+    )?;
+    Ok(())
+}
+pub fn paused() -> bool {
+    Path::new("var/paused").exists()
+}
+pub fn toggle_pause(pause: bool) -> Result<()> {
+    if pause {
+        fs::write("var/paused", [])?;
+    } else if paused() {
+        fs::remove_file("var/paused")?;
+    }
+    event(
+        "control",
+        if pause {
+            "Расписание приостановлено"
+        } else {
+            "Расписание включено"
+        },
+    )
+}
+pub fn export(i: &Issue) -> Result<()> {
+    atomic::write_json(Path::new(&format!("var/{}.json", i.date)), i)?;
+    reader::export(i)
+}
+pub fn backup(c: &Config) -> Result<()> {
+    let _lock = lock("backup")?;
+    fs::create_dir_all("var/backups")?;
+    let day = Local::now().date_naive().to_string();
+    let dir = format!("var/backups/{day}");
+    fs::create_dir_all(&dir)?;
+    let tmp = format!("{dir}/pending.sqlite");
+    if Path::new(&tmp).exists() {
+        fs::remove_file(&tmp)?
+    }
+    db()?.execute("VACUUM INTO ?", [&tmp])?;
+    let copy = Connection::open_with_flags(&tmp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let check: String = copy.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    ensure!(check == "ok", "Повреждён снимок SQLite");
+    drop(copy);
+    for file in ["magazine.toml", "var/preferences.json"] {
+        if Path::new(file).exists() {
+            fs::copy(
+                file,
+                Path::new(&dir).join(Path::new(file).file_name().unwrap()),
+            )?;
+        }
+    }
+    fs::rename(tmp, format!("{dir}/porf.sqlite"))?;
+    if c.backup_days > 0 {
+        let mut old: Vec<_> = fs::read_dir("var/backups")?
+            .flatten()
+            .filter(|f| {
+                f.file_type().is_ok_and(|t| t.is_dir())
+                    && NaiveDate::parse_from_str(&f.file_name().to_string_lossy(), "%F").is_ok()
+                    && f.path().join("porf.sqlite").is_file()
+            })
+            .collect();
+        old.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+        for e in old.into_iter().skip(c.backup_days) {
+            for file in ["porf.sqlite", "magazine.toml", "preferences.json"] {
+                let path = e.path().join(file);
+                if path.is_file() {
+                    fs::remove_file(path)?;
+                }
+            }
+            if fs::read_dir(e.path())?.next().is_none() {
+                fs::remove_dir(e.path())?;
+            }
+        }
+    }
+    event("backup", "Резервная копия проверена")
+}
+pub fn lock(name: &str) -> Result<fs::File> {
+    let f = fs::File::create(format!("var/{name}.lock"))?;
+    f.try_lock().context("Уже выполняется")?;
+    Ok(f)
+}
+pub fn slot(now: NaiveDateTime, weekday: u32, hour: u32) -> NaiveDate {
+    let delta = (now.weekday().number_from_monday() + 7 - weekday) % 7;
+    let days = if delta == 0 && now.hour() < hour {
+        7
+    } else {
+        delta
+    };
+    now.date() - Days::new(days.into())
+}
+pub fn next_slot(c: &Config) -> NaiveDate {
+    slot(Local::now().naive_local(), c.weekday, c.hour) + Days::new(7)
+}
+fn last_published() -> Result<Option<String>> {
+    Ok(db()?.query_row("SELECT max(day) FROM issues", [], |r| r.get(0))?)
+}
+fn claim(job: &str, slot: &str) -> Result<bool> {
+    let d = db()?;
+    let old: Option<(String, u32, i64)> = d
+        .query_row(
+            "SELECT state,tries,unixepoch()-changed FROM runs WHERE job=? AND slot=?",
+            params![job, slot],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((state, attempts, age)) = old
+        && (state == "done"
+            || state == "error"
+                && age
+                    < match attempts {
+                        1 => 300,
+                        2 => 1800,
+                        _ => 21600,
+                    })
+    {
+        return Ok(false);
+    }
+    mark_running(&d, job, slot)?;
+    Ok(true)
+}
+fn mark_running(d: &Connection, job: &str, slot: &str) -> Result<()> {
+    d.execute("INSERT INTO runs VALUES(?,?,'running',1,unixepoch(),'') ON CONFLICT(job,slot) DO UPDATE SET state='running',tries=tries+1,changed=unixepoch(),note=''",params![job,slot])?;
+    Ok(())
+}
+/// Работа с именем: видна в «Сейчас», её начало, итог и длительность — в журнале.
+pub async fn traced(name: &str, work: impl Future<Output = Result<()>>) -> Result<()> {
+    let _op = journal::begin("job", name);
+    let started = std::time::Instant::now();
+    info!("job", "{name}: старт");
+    let result = journal::within(name, work).await;
+    let secs = started.elapsed().as_secs_f64();
+    match &result {
+        Ok(()) => info!("job", "{name}: готово за {secs:.1} с"),
+        Err(e) => error!("job", "{name}: ошибка через {secs:.1} с — {e:#}"),
+    }
+    result
+}
+async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
+    let result = traced(kind, async {
+        match kind {
+            "Номер" => desk::issue_for(date).await,
+            "Источники" => desk::scout(c).await,
+            "Эссеисты" => essays::daily(c).await,
+            "Колонка" => voice::column().await,
+            "Обзор недели" => weekly(c).await,
+            "Копия" => backup(c),
+            "Разведка" => scout::run().await,
+            _ => bail!("Неизвестная задача"),
+        }
+    })
+    .await;
+    let (state, note) = match result {
+        Ok(()) => ("done", String::new()),
+        Err(e) => ("error", cut(&e.to_string(), 200)),
+    };
+    db()?.execute(
+        "UPDATE runs SET state=?,note=?,changed=unixepoch() WHERE job=? AND slot=?",
+        params![state, note, kind, date],
+    )?;
+    Ok(())
+}
+/// Что расписание считает нужным на этот момент: (задача, слот).
+pub fn plan(c: &Config) -> Result<Vec<(&'static str, String)>> {
+    let now = Local::now().naive_local();
+    let today = now.date().to_string();
+    let due = slot(now, c.weekday, c.hour).to_string();
+    let published = last_published()?;
+    let mut jobs = vec![];
+    if published.as_ref().is_none_or(|date| *date < due) {
+        jobs.push(("Номер", due));
+    } else {
+        jobs.push(("Источники", today.clone()));
+    }
+    if let Some(date) = published {
+        if !c.authors.is_empty() {
+            jobs.push(("Колонка", date.clone()));
+        }
+        if c.pulse.is_some() {
+            jobs.push(("Обзор недели", date));
+        }
+    }
+    jobs.push(("Эссеисты", today.clone()));
+    if c.backup_days > 0 {
+        jobs.push(("Копия", today));
+    }
+    if c.pulse.as_ref().is_some_and(|p| p.scout.enabled) {
+        jobs.push(("Разведка", now.format("%G-W%V").to_string()));
+    }
+    Ok(jobs)
+}
+pub const MANUAL: [&str; 9] = [
+    "Разведка",
+    "Пульс",
+    "Сводка",
+    "Источники",
+    "Эссеисты",
+    "Номер",
+    "Колонка",
+    "Обзор недели",
+    "Копия",
+];
+/// Ручной запуск в обход паузы и отсрочки после ошибок.
+pub async fn run_now(name: &str) -> Result<()> {
+    let c = config()?;
+    match name {
+        "Пульс" => traced(name, pulse::sweep(&c)).await,
+        "Сводка" => traced(name, pulse::brief(&c)).await,
+        _ => {
+            let slot = plan(&c)?
+                .into_iter()
+                .find(|(kind, _)| *kind == name)
+                .map_or_else(|| Local::now().date_naive().to_string(), |(_, slot)| slot);
+            mark_running(&db()?, name, &slot)?;
+            run(&c, name, &slot).await
+        }
+    }
+}
+pub async fn tick() -> Result<()> {
+    if paused() {
+        return Ok(());
+    }
+    let c = config()?;
+    for (kind, slot) in plan(&c)? {
+        if !paused() && claim(kind, &slot)? {
+            run(&c, kind, &slot).await?;
+        }
+    }
+    Ok(())
+}
+pub async fn schedule() {
+    let Ok(_lock) = lock("scheduler") else {
+        info!("scheduler", "Планировщик уже запущен");
+        return;
+    };
+    tokio::spawn(pulse::monitor());
+    loop {
+        if let Err(e) = tick().await {
+            warn!("scheduler", "Планировщик: {e:#}");
+            let _ = event("error", &e.to_string());
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+pub fn status() -> Result<serde_json::Value> {
+    let d = db()?;
+    let c = config()?;
+    let mut q=d.prepare("SELECT job,slot,state,tries,note FROM runs WHERE rowid IN (SELECT max(rowid) FROM runs GROUP BY job) ORDER BY changed DESC")?;
+    let jobs=q.query_map([],|r|Ok(json!({"job":r.get::<_,String>(0)?,"slot":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"attempts":r.get::<_,u32>(3)?,"note":r.get::<_,String>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let used: u32 = d
+        .query_row(
+            "SELECT used FROM calls WHERE day=?",
+            [Local::now().date_naive().to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let feeds: String = d
+        .query_row(
+            "SELECT note FROM events WHERE kind='feeds' ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let stage: String = d
+        .query_row(
+            "SELECT note FROM events WHERE kind='stage' ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let runs = factory::runtime::list_runs(&d, 10).unwrap_or_default();
+    let cooldowns = factory::router::active_cooldowns();
+    Ok(
+        json!({"pulse_checked":pulse::scan()?.map(|s|s.0),"pending_likes":pulse::likes()?.values().filter(|(_,a)|a.is_none()).count(),"feeds":feeds,"jobs":jobs,"factory_runs":runs,"cooldowns":cooldowns,"paused":paused(),"used":used,"limit":c.daily_calls,"latest":last_published()?,"next":next_slot(&c).to_string(),"stage":stage,"hour":c.hour}),
+    )
+}
+pub async fn once() -> Result<()> {
+    let _lock = lock("scheduler")?;
+    tick().await
+}
+
+pub async fn weekly(c: &Config) -> Result<()> {
+    let (n, i) = archive()?.into_iter().next().context("Нет номера")?;
+    pulse::edition(c, n, &i).await?;
+    export(&i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn catches_up_across_year_and_before_hour() {
+        for (time, expected) in [
+            ("2026-01-01 03:00", "2025-12-28"),
+            ("2026-12-13 07:59", "2026-12-06"),
+            ("2026-12-13 08:00", "2026-12-13"),
+            ("2026-12-15 09:00", "2026-12-13"),
+        ] {
+            assert_eq!(
+                slot(NaiveDateTime::parse_from_str(time, "%F %R").unwrap(), 7, 8).to_string(),
+                expected
+            );
+        }
+    }
+}

@@ -1,0 +1,249 @@
+//! Журнал редакции (/journal): что идёт сейчас, задачи, источники, модели и живой лог.
+use super::*;
+use chrono::DateTime;
+
+fn clock(ms: i64) -> String {
+    let t = DateTime::from_timestamp_millis(ms)
+        .unwrap_or_default()
+        .with_timezone(&Local);
+    let today = t.date_naive() == Local::now().date_naive();
+    t.format(if today { "%T" } else { "%d.%m %T" }).to_string()
+}
+fn span(secs: i64) -> String {
+    match secs {
+        ..90 => format!("{secs} с"),
+        90..5400 => format!("{} мин", secs / 60),
+        _ => format!("{} ч", secs / 3600),
+    }
+}
+fn line(class: &str, name: &str, value: &str) -> String {
+    format!(
+        r#"<div class="{class}"><b>{}</b><span>{}</span></div>"#,
+        esc(name),
+        esc(value)
+    )
+}
+fn now_card() -> Result<String> {
+    let s = ops::status()?;
+    let now = Local::now().timestamp();
+    let mut out: String = journal::active()
+        .iter()
+        .map(|(start, scope, what)| {
+            line(
+                "running",
+                what,
+                &format!("{scope} · идёт {}", span(now - start)),
+            )
+        })
+        .collect();
+    if out.is_empty() {
+        out = line("", "Простой", "ничего не выполняется");
+    }
+    out += &line(
+        "",
+        "Расписание",
+        if s["paused"] == true {
+            "на паузе"
+        } else {
+            "активно"
+        },
+    );
+    out += &line(
+        "",
+        "Запросы к моделям сегодня",
+        &format!("{} из {}", s["used"], s["limit"]),
+    );
+    if let (Some(checked), Some(p)) = (s["pulse_checked"].as_i64(), config()?.pulse) {
+        let left = checked + i64::from(p.interval_minutes) * 60 - now;
+        out += &line(
+            "",
+            "Следующая проверка Пульса",
+            &format!("через {}", span(left.max(0))),
+        );
+    }
+    out += &line(
+        "",
+        "Следующий номер",
+        s["next"].as_str().unwrap_or_default(),
+    );
+    for c in s["cooldowns"].as_array().into_iter().flatten() {
+        out += &line(
+            "error",
+            c[0].as_str().unwrap_or_default(),
+            &format!("пауза по лимиту ещё {}", span(c[1].as_i64().unwrap_or(0))),
+        );
+    }
+    Ok(out)
+}
+fn jobs_card() -> Result<String> {
+    ops::MANUAL
+        .iter()
+        .map(|name| {
+            let (class, note) = match journal::last("job", &format!("{name}:"))? {
+                Some((at, level, msg)) => (
+                    if level == "info" { "done" } else { "error" },
+                    format!("{} · {}", clock(at), msg),
+                ),
+                None => ("", "запусков в журнале нет".into()),
+            };
+            Ok(format!(
+                r#"<div class="{class}"><b>{name}</b><span>{}</span><button class="btn-sm" data-run="{name}">Запустить</button></div>"#,
+                esc(&note)
+            ))
+        })
+        .collect()
+}
+fn sources_card(since: i64) -> Result<String> {
+    let rows: String = journal::sources(since)?
+        .iter()
+        .map(|s| {
+            format!(
+                r#"<tr class="{}"><td><a href="{url}" target="_blank" rel="noreferrer">{url}</a></td><td>{}/{}</td><td>{} мс</td><td>{}</td><td>{}</td><td class="jn-acts">{}</td></tr>"#,
+                if s.last_ok { "" } else { "error" },
+                s.ok,
+                s.total,
+                s.ms,
+                clock(s.last_at),
+                if s.last_ok {
+                    "ок".into()
+                } else {
+                    esc(s.last_msg.trim_start_matches(&s.url).trim_start_matches(" · "))
+                },
+                act("muted", &s.url, "Заглушить"),
+                url = esc(&s.url),
+            )
+        })
+        .collect();
+    Ok(format!(
+        r#"<div class="jn-scroll"><table class="jn-table"><thead><tr><th>Источник</th><th>Успешно</th><th>В среднем</th><th>Последний раз</th><th>Состояние</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>"#
+    ))
+}
+fn act(action: &str, url: &str, label: &str) -> String {
+    format!(
+        r#"<button class="btn-sm" data-ch="{action}" data-url="{}">{label}</button>"#,
+        esc(url)
+    )
+}
+fn registry_card() -> Result<String> {
+    let rows: String = channels::all()?
+        .iter()
+        .map(|c| {
+            let (state, toggle) = match c.state.as_str() {
+                "active" => ("в работе", act("muted", &c.url, "Заглушить")),
+                "candidate" => ("ждёт решения", act("active", &c.url, "Подключить")),
+                _ => ("заглушён", act("active", &c.url, "Включить")),
+            };
+            format!(
+                r#"<tr class="{}"><td><a href="{url}" target="_blank" rel="noreferrer">{}</a></td><td>{state}</td><td>{}</td><td>{}</td><td>{}</td><td class="jn-acts">{toggle}{}</td></tr>"#,
+                if c.state == "muted" { "error" } else { "" },
+                esc(if c.title.is_empty() { &c.url } else { &c.title }),
+                match c.origin.as_str() {
+                    "agent" => "разведчик",
+                    "user" => "вручную",
+                    _ => "magazine.toml",
+                },
+                clock(c.added * 1000),
+                esc(&c.note),
+                act("remove", &c.url, "Убрать"),
+                url = esc(&c.url),
+            )
+        })
+        .collect();
+    Ok(format!(
+        r#"<div class="jn-scroll"><table class="jn-table"><thead><tr><th>Источник</th><th>Состояние</th><th>Кто добавил</th><th>Когда</th><th>Почему</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>"#
+    ))
+}
+fn models_card(since: i64) -> Result<String> {
+    let rows: String = journal::models(since)?
+        .iter()
+        .map(|m| {
+            format!(
+                r#"<tr class="{}"><td>{}</td><td>{}</td><td>{}</td><td>{:.1} с</td><td>{}</td><td>{}</td></tr>"#,
+                if m.failed > 0 { "warn" } else { "" },
+                esc(&m.role),
+                esc(&m.backend),
+                m.calls,
+                f64::from(m.ms) / 1000.0,
+                m.tokens,
+                m.failed
+            )
+        })
+        .collect();
+    Ok(format!(
+        r#"<table class="jn-table"><thead><tr><th>Роль</th><th>Модель</th><th>Вызовов</th><th>В среднем</th><th>Токенов</th><th>Сбоев</th></tr></thead><tbody>{rows}</tbody></table>"#
+    ))
+}
+pub(super) fn panels() -> Result<String> {
+    let day = Local::now().timestamp_millis() - 86_400_000;
+    Ok(format!(
+        r#"<div class="jn-grid">
+<section class="cab-card"><h3>Сейчас</h3><div class="cab-list">{}</div></section>
+<section class="cab-card"><h3>Задачи</h3><div class="cab-list">{}</div></section>
+<section class="cab-card jn-wide"><h3>Модели за сутки</h3>{}</section>
+<section class="cab-card jn-wide"><h3>Реестр источников</h3><p class="mono-sm">Источники сверх magazine.toml: найденные разведчиком и добавленные вручную, а также заглушённые.</p>{}</section>
+<section class="cab-card jn-wide"><h3>Источники за сутки</h3>{}</section>
+</div>"#,
+        now_card()?,
+        jobs_card()?,
+        models_card(day)?,
+        registry_card()?,
+        sources_card(day)?
+    ))
+}
+pub(super) fn rows(f: &journal::Filter) -> Result<String> {
+    Ok(journal::rows(f)?
+        .iter()
+        .map(|r| {
+            let ctx = if r.ctx.is_empty() {
+                String::new()
+            } else {
+                format!("<b>{}</b> ", esc(&r.ctx))
+            };
+            format!(
+                r#"<tr class="{}" data-id="{}"{}><td class="jt">{}</td><td class="jl">{}</td><td class="js">{}</td><td class="jm">{ctx}{}</td></tr>"#,
+                esc(&r.level),
+                r.id,
+                if r.detail { " data-detail" } else { "" },
+                clock(r.at),
+                esc(&r.level),
+                esc(&r.scope),
+                esc(&r.msg)
+            )
+        })
+        .collect())
+}
+pub(super) fn detail(id: i64) -> Result<String> {
+    let (data, body) = journal::detail(id)?;
+    let data = serde_json::from_str::<serde_json::Value>(&data)
+        .and_then(|v| serde_json::to_string_pretty(&v))
+        .unwrap_or_default();
+    Ok(format!(
+        r#"<tr class="jn-detail"><td colspan="4"><pre>{}</pre><pre>{}</pre></td></tr>"#,
+        esc(&data),
+        esc(&body)
+    ))
+}
+pub(super) fn page() -> Result<Html<String>> {
+    let scopes: String = journal::scopes()?
+        .iter()
+        .map(|s| format!("<option>{}</option>", esc(s)))
+        .collect();
+    Ok(shell(
+        "Журнал редакции",
+        format!(
+            r#"<div class="journal">
+<div class="cab-top"><div class="cab-top-left"><h1>Журнал редакции</h1></div><nav class="cab-tabs"><a class="cab-jump" href="/desk">← Кабинет</a></nav></div>
+<form id="jn-add" class="inline-form"><input name="url" required placeholder="Адрес RSS/Atom, запрос Hacker News или owner/repo" aria-label="Новый источник"><button class="btn-sm">Добавить источник</button><output></output></form>
+<div id="jn-panels">{}</div>
+<section class="cab-card"><div class="cab-card-head"><h3>Лог</h3>
+<form id="jn-filter"><select name="level" aria-label="Уровень"><option value="">Все записи</option><option value="warn">Сбои и ошибки</option><option value="error">Только ошибки</option></select>
+<select name="scope" aria-label="Область"><option value="">Все области</option>{scopes}</select>
+<input type="search" name="q" placeholder="Текст или задача" aria-label="Поиск по журналу">
+<label><input type="checkbox" name="live" checked> обновлять</label></form></div>
+<table class="jn-log"><tbody id="jn-rows">{}</tbody></table></section>
+</div>"#,
+            panels()?,
+            rows(&journal::Filter::default())?
+        ),
+    ))
+}

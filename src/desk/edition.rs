@@ -1,0 +1,269 @@
+//! Номер как фабрика: каждый этап сборки — состояние графа с записью прогона,
+//! возобновлением с места сбоя и событиями в журнале.
+//!   gather -> ideas -> plan -> write -> extras -> cover -> publish -> done
+use super::*;
+use factory::guard::{Scalar, ScalarBus};
+use factory::ir::{FactoryGraph, StateKind};
+use factory::runtime::{
+    AgentOutcome, BoxFuture, FactoryExecutor, NodeCtx, read_stage_json, run_graph, write_stage_json,
+};
+use std::{path::PathBuf, sync::Arc};
+
+const STEPS: [(&str, &str, &[&str]); 7] = [
+    ("gather", "Обновить источники и научный каталог", &[]),
+    (
+        "ideas",
+        "Провести планёрку: двадцать вопросов по четырём группам",
+        &["ideas"],
+    ),
+    (
+        "plan",
+        "Разложить сюжеты по рубрикам и зафиксировать план на день",
+        &["stories"],
+    ),
+    (
+        "write",
+        "По каждому сюжету: дочитать источники, собрать досье, написать и вычитать статью",
+        &[],
+    ),
+    (
+        "extras",
+        "Добавить очерки по инициативе редактора и разбор по лайкам",
+        &[],
+    ),
+    (
+        "cover",
+        "Общая вычитка: название, письмо редактора, заголовки и лиды",
+        &[],
+    ),
+    (
+        "publish",
+        "Проверить цитаты и ссылки, записать номер и индекс одной транзакцией",
+        &[],
+    ),
+];
+pub fn graph() -> FactoryGraph {
+    let mut g = FactoryGraph::new("porf-edition", STEPS[0].0);
+    for (i, (name, contract, writes)) in STEPS.iter().enumerate() {
+        g = g.state(
+            *name,
+            StateKind::Code {
+                handler: (*name).into(),
+                contract: (*contract).into(),
+                next: STEPS.get(i + 1).map_or("done", |s| s.0).into(),
+                writes: writes.iter().map(|w| (*w).into()).collect(),
+            },
+        );
+    }
+    g.state("done", StateKind::Final { success: true })
+}
+
+struct Edition {
+    cfg: Config,
+    date: String,
+}
+impl Edition {
+    /// Планёрка и план фиксируются на день сборки, поэтому повторный вызов модель не тревожит.
+    async fn board(&self) -> Result<Option<ideas::Board>> {
+        Ok(if self.cfg.editorial_initiative {
+            Some(ideas::board(&self.cfg, &self.date).await?)
+        } else {
+            None
+        })
+    }
+    async fn plan(&self) -> Result<(Plan, BTreeMap<String, Source>)> {
+        checkpoint(&self.cfg, &self.date, self.board().await?.as_ref()).await
+    }
+    async fn write(&self) -> Result<Vec<Article>> {
+        let (p, available) = self.plan().await?;
+        let cl = client()?;
+        let mut jobs = tokio::task::JoinSet::new();
+        let permits = Arc::new(tokio::sync::Semaphore::new(3));
+        for (index, b) in p.stories.into_iter().enumerate() {
+            info!("desk", "{} · {}", index + 1, b.angle);
+            let mut docs = Vec::new();
+            for id in &b.ids {
+                let mut s = available[id].clone();
+                if !s.url.starts_with("https://doi.org/") && s.text.chars().count() < 4001 {
+                    match page(&cl, s.clone()).await {
+                        Ok(full) => s = full,
+                        Err(e) => warn!("desk", "{e}"),
+                    }
+                }
+                ensure!(
+                    s.text.chars().count() >= 200,
+                    "Недостаточно текста по адресу {}",
+                    s.url
+                );
+                docs.push(s)
+            }
+            let c = self.cfg.clone();
+            let date = self.date.clone();
+            let permits = permits.clone();
+            jobs.spawn(journal::carry(async move {
+                let _token = permits.acquire().await?;
+                if index < c.investigate {
+                    match investigated(&b, &docs, index, &date).await {
+                        Ok(a) => return Ok((index, a)),
+                        Err(e) => warn!(
+                            "desk",
+                            "Расследование «{}» не удалось, пишет обычный автор: {e:#}", b.angle
+                        ),
+                    }
+                }
+                Ok::<_, anyhow::Error>((index, article(&c, &b, docs, index, &date).await?))
+            }));
+        }
+        let mut articles = BTreeMap::new();
+        let mut failure = None;
+        while let Some(done) = jobs.join_next().await {
+            match done? {
+                Ok((i, a)) => {
+                    articles.insert(i, a);
+                }
+                Err(e) => {
+                    warn!("desk", "{e:#}");
+                    failure = Some(e)
+                }
+            }
+        }
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(articles.into_values().collect()),
+        }
+    }
+}
+/// Сюжет номера через граф расследования: корреспондент сам добирает источники,
+/// фактчекер сверяет цитаты, редактор принимает или возвращает.
+async fn investigated(b: &Brief, docs: &[Source], index: usize, date: &str) -> Result<Article> {
+    let urls = docs
+        .iter()
+        .map(|s| s.url.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut a = newsroom::article_for_issue(
+        format!("issue-{date}-story{index}"),
+        &b.angle,
+        &urls,
+        &b.section,
+    )
+    .await?;
+    a.thread = b.thread.clone();
+    Ok(a)
+}
+type Extras = (Vec<Article>, Vec<String>);
+fn made<T: serde::de::DeserializeOwned>(ctx: &NodeCtx, step: &str, file: &str) -> Result<T> {
+    read_stage_json(
+        &ctx.dir(step).with_context(|| format!("Нет шага {step}"))?,
+        file,
+    )
+}
+impl FactoryExecutor for Edition {
+    fn run_code<'a>(&'a self, handler: &'a str, ctx: &'a mut NodeCtx) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let (c, date) = (&self.cfg, &self.date);
+            match handler {
+                "gather" => scout(c).await,
+                "ideas" => {
+                    let asked = self.board().await?.map_or(0, |b| b.record().len());
+                    ctx.bus.set_data("ideas", Scalar::Int(asked as i64));
+                    Ok(())
+                }
+                "plan" => {
+                    let stories = self.plan().await?.0.stories.len();
+                    ctx.bus.set_data("stories", Scalar::Int(stories as i64));
+                    Ok(())
+                }
+                "write" => write_stage_json(&ctx.out_dir(), "articles.json", &self.write().await?),
+                "extras" => {
+                    let mut articles: Vec<Article> = made(ctx, "write", "articles.json")?;
+                    if let Some(b) = self.board().await? {
+                        articles.extend(ideas::write(c, date, &b).await?);
+                    }
+                    let mut requests = vec![];
+                    match from_likes(c, date, &articles).await {
+                        Ok(Some((article, ids))) => {
+                            articles.push(article);
+                            requests = ids;
+                        }
+                        Ok(None) => (),
+                        Err(e) => ops::event("likes", &e.to_string())?,
+                    }
+                    write_stage_json(&ctx.out_dir(), "extras.json", &(articles, requests))
+                }
+                "cover" => {
+                    let (articles, _): Extras = made(ctx, "extras", "extras.json")?;
+                    let p = self.plan().await?.0;
+                    let mut edition = Issue {
+                        title: p.title,
+                        ideas: self
+                            .board()
+                            .await?
+                            .as_ref()
+                            .map(ideas::Board::record)
+                            .unwrap_or_default(),
+                        date: date.clone(),
+                        letter: p.letter,
+                        articles,
+                    };
+                    if !c.sections.is_empty() {
+                        voice::finish(c, &mut edition).await?;
+                    }
+                    write_stage_json(&ctx.out_dir(), "issue.json", &edition)
+                }
+                "publish" => {
+                    let edition: Issue = made(ctx, "cover", "issue.json")?;
+                    let (_, requests): Extras = made(ctx, "extras", "extras.json")?;
+                    publish(&edition, &requests)?;
+                    ops::export(&edition)
+                }
+                _ => bail!("Неизвестный шаг номера {handler}"),
+            }
+        })
+    }
+    fn run_agent<'a>(
+        &'a self,
+        _role: &'a str,
+        _contract: &'a str,
+        _tools: &'a [String],
+        _max_steps: u32,
+        ctx: &'a NodeCtx,
+    ) -> BoxFuture<'a, Result<AgentOutcome>> {
+        Box::pin(async move {
+            bail!("В графе номера нет агентного шага {}", ctx.state)
+        })
+    }
+}
+
+pub(super) async fn run(cfg: Config, date: &str) -> Result<()> {
+    let run_id = format!("issue-{date}");
+    let done = run_graph(
+        Arc::new(graph()),
+        Arc::new(Edition {
+            cfg,
+            date: date.to_owned(),
+        }),
+        run_id.clone(),
+        format!("Номер {date}"),
+        ScalarBus::default(),
+        PathBuf::from("var/factory").join(&run_id),
+        PathBuf::from("var/porf.sqlite"),
+    )
+    .await?;
+    ensure!(
+        done.success,
+        "Номер остановился на шаге {}",
+        done.final_state
+    );
+    info!("desk", "Выпуск готов");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn graph_passes_static_analysis() {
+        let report = crate::factory::check::analyze(&super::graph()).unwrap();
+        assert!(report.finals.contains("done") && report.reachable.contains("publish"));
+    }
+}

@@ -1,0 +1,17 @@
+[Unit]
+Description=PORF personal newsroom
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/porf
+ExecStart=%h/porf/target/release/porf run
+Environment=PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
+Restart=on-failure
+RestartSec=30s
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,6 @@
+PORF • Personal Observatory for Research & Features
+
+src/auth and src/atomic.rs adapt Elmee's plugins/provider/src/auth and
+plugins/atomic from https://github.com/elmyx-labs/elmee (local checkout
+based on 50ca3c1), under Apache License 2.0 (LICENSE).
+Modified for separate PORF credentials, error handling and HTTP transport.
