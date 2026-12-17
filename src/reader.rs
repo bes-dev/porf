@@ -200,9 +200,10 @@ fn sections(names: impl IntoIterator<Item = String>) -> String {
 }
 fn issue_page(n: i64) -> Result<Html<String>> {
     let d = db()?;
-    let Some((num, i)) = archive()?.into_iter().find(|(k, _)| *k == n) else {
+    let Some(i) = get_issue(n)? else {
         return Ok(shell("Редакция","<h1>Готовим номер</h1><p>Запустите <code>porf issue</code> в каталоге журнала и обновите страницу.</p>".into()));
     };
+    let num = n;
     let mut s = format!(
         r#"<div class="line"><a class="back" href="/">← Главная</a><a class="back" href="/issue/{num}/epub">Скачать EPUB ↓</a></div>{}"#,
         number(num, &i)?
@@ -237,7 +238,9 @@ fn issue_page(n: i64) -> Result<Html<String>> {
         }
         s.push_str("</div>");
     }
-    s.push_str(&card(&d, &i.articles[0], 0, true)?);
+    if let Some(lead) = i.articles.first() {
+        s.push_str(&card(&d, lead, 0, true)?);
+    }
     write!(
         s,
         r#"<section class="letter"><div><label>От редактора</label><h3>{}</h3></div><p>{}<a class="signature" href="/porfiry#column-{num}">Записная книжка {PERSONA_OF} ↗</a></p></section><div class="grid">"#,
@@ -559,11 +562,7 @@ struct Action {
     value: i64,
 }
 async fn change(id: String, a: Action) -> Result<String> {
-    let item = archive()?
-        .into_iter()
-        .flat_map(|(_, i)| i.articles)
-        .find(|s| s.id == id)
-        .context("Статья не найдена")?;
+    let (_, _, item) = find_article(&id)?.context("Статья не найдена")?;
     let d = db()?;
     match a.op.as_str() {
         "star" | "done" | "follow" | "progress" => {
@@ -653,63 +652,123 @@ async fn update(Route(id): Route<String>, Form(a): Form<Action>) -> Response {
     }
 }
 
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let mut diff = ab.len() ^ bb.len();
+    for i in 0..ab.len().min(bb.len()) {
+        diff |= usize::from(ab[i] ^ bb[i]);
+    }
+    diff == 0
+}
+
+fn origin_matches_host(req: &axum::extract::Request) -> bool {
+    let Some(host) = req.headers().get("host").and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
+        return reqwest::Url::parse(origin)
+            .ok()
+            .and_then(|u| {
+                let h = u.host_str()?;
+                Some(match u.port() {
+                    Some(p) => format!("{h}:{p}"),
+                    None => h.to_owned(),
+                })
+            })
+            .is_some_and(|oh| oh.eq_ignore_ascii_case(host));
+    }
+    req.headers()
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == "same-origin")
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    token: String,
+}
+
+async fn login_submit(headers: axum::http::HeaderMap, Form(f): Form<LoginForm>) -> Response {
+    let srv = config().map(|c| c.server).unwrap_or_default();
+    let tok = srv.token.trim();
+    if tok.is_empty() || !ct_eq(f.token.trim(), tok) {
+        return (StatusCode::UNAUTHORIZED, "Неверный токен доступа").into_response();
+    }
+    let secure = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("https"));
+    let cookie = format!(
+        "porf_token={tok}; Path=/; HttpOnly; SameSite=Lax{}",
+        if secure { "; Secure" } else { "" }
+    );
+    let mut res = axum::response::Redirect::to("/").into_response();
+    if let Ok(val) = cookie.parse() {
+        res.headers_mut().insert("set-cookie", val);
+    }
+    res
+}
+
+fn login_page() -> Response {
+    let body = format!(
+        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход · {NAME}</title><style>{CSS}</style><body><main style="max-width:420px;margin:12vh auto"><div class="cab-card"><h3>Вход в {NAME}</h3><form method="post" action="/login" class="cab-form"><label>Токен доступа</label><input type="password" name="token" required autofocus autocomplete="current-password"><button class="btn-primary">Войти</button></form></div></main></body></html>"#
+    );
+    (StatusCode::UNAUTHORIZED, Html(i18n::page(body))).into_response()
+}
+
 async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let srv = config().map(|c| c.server).unwrap_or_default();
-    let mut set_cookie = false;
+    let is_login = req.uri().path() == "/login";
     if srv.token.trim().is_empty() {
         let host = req.headers().get("host").and_then(|v| v.to_str().ok());
-        let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
-        let expected_origin = format!("http://{}", srv.bind);
-        if host != Some(srv.bind.as_str())
-            || (req.method() == "POST" && origin != Some(expected_origin.as_str()))
+        if host != Some(srv.bind.as_str()) || (req.method() == "POST" && !origin_matches_host(&req))
         {
             return StatusCode::FORBIDDEN.into_response();
         }
-    } else {
+    } else if !is_login {
         let tok = srv.token.trim();
         let bearer_ok = req
             .headers()
             .get("authorization")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
-            .is_some_and(|v| v == tok);
+            .is_some_and(|v| ct_eq(v, tok));
         let cookie_ok = req
             .headers()
             .get("cookie")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|c| {
-                c.split(';')
-                    .any(|kv| kv.trim() == format!("porf_token={tok}"))
+                c.split(';').any(|kv| {
+                    kv.trim()
+                        .strip_prefix("porf_token=")
+                        .is_some_and(|v| ct_eq(v, tok))
+                })
             });
-        let query_ok = req
-            .uri()
-            .query()
-            .is_some_and(|q| q.split('&').any(|kv| kv == format!("token={tok}")));
-        if !(bearer_ok || cookie_ok || query_ok) {
-            return (
-                StatusCode::UNAUTHORIZED,
-                "Требуется токен доступа (?token=... или Authorization: Bearer ...)",
-            )
-                .into_response();
+        if !(bearer_ok || cookie_ok) {
+            let wants_html = req
+                .headers()
+                .get("accept")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.contains("text/html"));
+            return if wants_html && req.method() == "GET" {
+                login_page()
+            } else {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    "Требуется авторизация (POST /login или Authorization: Bearer ...)",
+                )
+                    .into_response()
+            };
         }
-        if query_ok && !cookie_ok {
-            set_cookie = true;
+        if req.method() == "POST" && !bearer_ok && !origin_matches_host(&req) {
+            return StatusCode::FORBIDDEN.into_response();
         }
     }
-    let action = (req.method() == "POST" && !req.uri().path().starts_with("/action/"))
+    let action = (req.method() == "POST" && !req.uri().path().starts_with("/action/") && !is_login)
         .then(|| req.uri().path().to_owned());
     let mut res = next.run(req).await;
     if let Some(path) = action {
         info!("web", "POST {path} → {}", res.status().as_u16());
-    }
-    if set_cookie {
-        let cookie = format!(
-            "porf_token={}; Path=/; HttpOnly; SameSite=Lax",
-            srv.token.trim()
-        );
-        if let Ok(val) = cookie.parse() {
-            res.headers_mut().insert("set-cookie", val);
-        }
     }
     let csp = "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
     res.headers_mut()
@@ -800,18 +859,51 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             "/journal/{id}",
             get(|Route(id): Route<i64>| async move { fragment(journal_page::detail(id)) }),
         )
+        .route("/login", post(login_submit))
         .route("/control/run/{job}", post(run_job))
         .route("/channels", post(channel_action))
         .route("/desk/config", post(desk_page::save_config))
         .layer(axum::middleware::from_fn(access_guard));
+    if let Ok(d) = db()
+        && let Ok(n) = factory::runtime::mark_interrupted(&d)
+        && n > 0
+    {
+        warn!("web", "Помечено прерванных прогонов фабрики: {n}");
+    }
     let socket = tokio::net::TcpListener::bind(&addr).await?;
     if scheduled {
         config()?;
         tokio::spawn(ops::schedule());
     }
     info!("web", "http://{addr}");
-    axum::serve(socket, app).await?;
+    axum::serve(socket, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    if let Ok(d) = db() {
+        let _ = factory::runtime::mark_interrupted(&d);
+    }
+    info!("web", "Сервер остановлен");
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
 
 fn ideas_panel() -> Result<String> {
@@ -857,19 +949,37 @@ fn ideas_panel() -> Result<String> {
     out.push_str("</section>");
     Ok(out)
 }
-async fn build() -> Response {
-    match tokio::spawn(desk::issue()).await {
-        Ok(Ok(())) => "Готово".into_response(),
-        Ok(Err(e)) => {
-            warn!("web", "{e:#}");
-            (
-                StatusCode::CONFLICT,
-                format!("Не удалось собрать выпуск. {e}"),
-            )
-                .into_response()
-        }
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+fn active_tasks() -> &'static Mutex<HashSet<String>> {
+    static TASKS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    TASKS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn try_claim_task(key: &str) -> bool {
+    let mut g = active_tasks().lock().unwrap_or_else(|e| e.into_inner());
+    g.len() < 8 && g.insert(key.to_owned())
+}
+
+fn release_task(key: &str) {
+    if let Ok(mut g) = active_tasks().lock() {
+        g.remove(key);
     }
+}
+
+async fn build() -> Response {
+    if !try_claim_task("issue-build") {
+        return (StatusCode::CONFLICT, "Сборка выпуска уже идёт").into_response();
+    }
+    tokio::spawn(async move {
+        if let Err(e) = desk::issue().await {
+            warn!("web", "Сборка выпуска завершилась ошибкой: {e:#}");
+        }
+        release_task("issue-build");
+    });
+    (
+        StatusCode::ACCEPTED,
+        "Сборка выпуска запущена — прогресс виден ниже и в Журнале",
+    )
+        .into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -1165,7 +1275,9 @@ async fn control(Route(action): Route<String>) -> Response {
     let result = match action.as_str() {
         "pause" => ops::toggle_pause(true),
         "resume" => ops::toggle_pause(false),
-        "backup" => config().and_then(|c| ops::backup(&c)),
+        "backup" => tokio::task::spawn_blocking(|| config().and_then(|c| ops::backup(&c)))
+            .await
+            .unwrap_or_else(|e| Err(e.into())),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     match result {
@@ -1201,14 +1313,20 @@ struct InvestigateForm {
     urls: String,
 }
 
-fn spawn_investigation(topic: String, urls: String) {
+fn spawn_investigation(topic: String, urls: String) -> bool {
+    let key = format!("inv:{}", digest(&format!("{topic}{urls}")));
+    if !try_claim_task(&key) {
+        return false;
+    }
     tokio::spawn(async move {
         if let Err(e) =
             newsroom::run_investigation(&topic, &urls, &profile::get().special_section).await
         {
             warn!("web", "DarkFactory investigation error: {e:#}");
         }
+        release_task(&key);
     });
+    true
 }
 
 async fn order_investigation(Form(f): Form<InvestigateForm>) -> Response {
@@ -1222,7 +1340,13 @@ async fn order_investigation(Form(f): Form<InvestigateForm>) -> Response {
             .into_response();
     }
     let title_copy = topic.clone();
-    spawn_investigation(topic, urls);
+    if !spawn_investigation(topic, urls) {
+        return (
+            StatusCode::CONFLICT,
+            "Такое расследование уже выполняется или очередь переполнена",
+        )
+            .into_response();
+    }
     format!(
         "Запущен DarkFactory-разбор «{title_copy}». Прогресс отображается ниже в реальном времени."
     )
@@ -1230,14 +1354,15 @@ async fn order_investigation(Form(f): Form<InvestigateForm>) -> Response {
 }
 
 async fn download_epub(Route(n): Route<i64>) -> Response {
-    let Ok(all) = archive() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let Some((num, issue)) = all.into_iter().find(|(k, _)| *k == n) else {
+    let Ok(Some(issue)) = get_issue(n) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let bytes = delivery::build_epub(num, &issue);
-    let disp = format!("attachment; filename=\"porf-{num:03}-{}.epub\"", issue.date);
+    let date = issue.date.clone();
+    let Ok(bytes) = tokio::task::spawn_blocking(move || delivery::build_epub(n, &issue)).await
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let disp = format!("attachment; filename=\"porf-{n:03}-{date}.epub\"");
     (
         [
             (
@@ -1280,7 +1405,9 @@ async fn stream_post(Form(f): Form<StreamPostForm>) -> Response {
             "Опубликовано в потоке и добавлено в заявки ♥".into_response()
         }
         "investigate" => {
-            spawn_investigation(item.title, item.url);
+            if !spawn_investigation(item.title, item.url) {
+                return (StatusCode::CONFLICT, "Расследование уже идёт").into_response();
+            }
             "Опубликовано и отправлено в цех DarkFactory ⚡".into_response()
         }
         _ => "Опубликовано в потоке".into_response(),
@@ -1292,7 +1419,9 @@ async fn stream_investigate(Route(id): Route<String>) -> Response {
         return (StatusCode::NOT_FOUND, "Запись не найдена").into_response();
     };
     let preview = cut(&item.title, 70);
-    spawn_investigation(item.title, item.url);
+    if !spawn_investigation(item.title, item.url) {
+        return (StatusCode::CONFLICT, "Расследование уже идёт").into_response();
+    }
     format!("Отправлено в DarkFactory: «{preview}»").into_response()
 }
 

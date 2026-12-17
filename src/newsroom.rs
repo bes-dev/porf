@@ -784,10 +784,20 @@ impl FactoryExecutor for NewsroomExecutor {
                         .call(role, router::SYSTEM, &prompt, 300, &[], ctx)
                         .await?;
                     let verdict: FactcheckVerdict =
-                        serde_json::from_str(&comp.text).unwrap_or(FactcheckVerdict {
-                            approved: true,
-                            blocking_issues: vec![],
-                            summary: "Нет структурированных замечаний".into(),
+                        serde_json::from_str(&comp.text).unwrap_or_else(|e| {
+                            warn!("newsroom", "Фактчекер вернул невалидный JSON: {e}");
+                            FactcheckVerdict {
+                                approved: false,
+                                blocking_issues: vec![BlockIssue {
+                                    block: None,
+                                    issue: format!(
+                                        "Не удалось разобрать вердикт фактчекера ({e}); повторная проверка обязательна"
+                                    ),
+                                    fix_hint: "Проверь факты, цитаты и формат статьи по досье"
+                                        .into(),
+                                }],
+                                summary: "Ошибка формата ответа фактчекера".into(),
+                            }
                         });
                     write_stage_json(&ctx.out_dir(), "factcheck.json", &verdict)?;
                     Ok(Self::outcome(

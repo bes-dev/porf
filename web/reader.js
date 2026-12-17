@@ -269,7 +269,6 @@ if($('.cabinet')){
     const r=await fetch(form.action,{method:'POST',body:new URLSearchParams(new FormData(form))});
     const txt=await r.text();
     if(out)out.textContent=txt;
-    if(r.ok&&form.id==='build')location.href='/';
    }catch{if(out)out.textContent='Сервер недоступен'}
    finally{if(btn)btn.disabled=false}
   };

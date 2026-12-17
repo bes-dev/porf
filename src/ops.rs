@@ -101,7 +101,66 @@ pub fn backup(c: &Config) -> Result<()> {
             }
         }
     }
+    cleanup();
     event("backup", "Резервная копия проверена")
+}
+
+/// Убирает устаревшие артефакты фабрики, кеши `var/jobs`, лишние копии конфига и висячие ссылки.
+pub fn cleanup() {
+    let now = std::time::SystemTime::now();
+    let older_than = |path: &Path, days: u64| -> bool {
+        fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|d| d > Duration::from_secs(days * 86400))
+    };
+    if let Ok(entries) = fs::read_dir("var/jobs") {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() && older_than(&p, 14) {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir("var/factory") {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() && older_than(&p, 30) {
+                let _ = fs::remove_dir_all(p);
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir("var/backups") {
+        let mut tomls: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("magazine-") && n.ends_with(".toml"))
+            })
+            .collect();
+        tomls.sort();
+        if tomls.len() > 20 {
+            for p in &tomls[..tomls.len() - 20] {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    if let Ok(d) = db() {
+        let cutoff = Local::now().timestamp() - 30 * 86400;
+        let _ = d.execute(
+            "DELETE FROM event_links WHERE item NOT IN (SELECT id FROM wire)",
+            [],
+        );
+        let _ = d.execute("DELETE FROM factory_steps WHERE stamp < ?", [cutoff]);
+        let _ = d.execute(
+            "DELETE FROM factory_runs WHERE status IN ('done','rejected') AND updated_at < ?",
+            [cutoff],
+        );
+    }
 }
 pub fn lock(name: &str) -> Result<fs::File> {
     let f = fs::File::create(format!("var/{name}.lock"))?;

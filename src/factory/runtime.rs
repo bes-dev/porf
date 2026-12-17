@@ -256,10 +256,32 @@ pub fn list_runs(conn: &Connection, limit: usize) -> Result<Vec<RunSummary>> {
 }
 
 fn open_db(db_path: &Path) -> Result<Connection> {
+    static INIT: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
     let conn = Connection::open(db_path)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    ensure_schema(&conn)?;
+    let key = db_path
+        .canonicalize()
+        .unwrap_or_else(|_| db_path.to_path_buf());
+    let mut done = INIT
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !done.contains(&key) {
+        let _ = conn.execute_batch("PRAGMA journal_mode=WAL;");
+        ensure_schema(&conn)?;
+        done.insert(key);
+    }
     Ok(conn)
+}
+
+/// Помечает незавершённые `running`-прогоны как `interrupted` при запуске/остановке сервера.
+pub fn mark_interrupted(conn: &Connection) -> Result<usize> {
+    ensure_schema(conn)?;
+    let n = conn.execute(
+        "UPDATE factory_runs SET status='interrupted', note='Прервано перезапуском сервера', updated_at=? WHERE status='running'",
+        [Local::now().timestamp()],
+    )?;
+    Ok(n)
 }
 
 #[allow(clippy::too_many_arguments)]

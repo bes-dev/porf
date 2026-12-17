@@ -4,11 +4,17 @@ use profile::{
     IN_LANGUAGE, LANG, NAME, PERSONA, PERSONA_OF, POLICY, READER, STYLE, TAGLINE, TAGLINE_LINES,
     TO_LANGUAGE,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{fs, time::Duration};
+use std::{
+    collections::HashSet,
+    fs,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+    time::{Duration, SystemTime},
+};
 #[macro_use]
 mod journal;
 mod atomic;
@@ -137,9 +143,30 @@ fn parse(raw: &str) -> Result<Config> {
     );
     Ok(c)
 }
+fn config_cache() -> &'static Mutex<Option<(PathBuf, SystemTime, Config)>> {
+    static CACHE: OnceLock<Mutex<Option<(PathBuf, SystemTime, Config)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+fn invalidate_config_cache() {
+    if let Ok(mut guard) = config_cache().lock() {
+        *guard = None;
+    }
+}
 fn config() -> Result<Config> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let mtime = fs::metadata("magazine.toml")?.modified()?;
+    if let Ok(guard) = config_cache().lock()
+        && let Some((ref dir, cached_mtime, ref cfg)) = *guard
+        && *dir == cwd
+        && cached_mtime == mtime
+    {
+        return Ok(cfg.clone());
+    }
     let c = parse(&fs::read_to_string("magazine.toml")?)?;
     profile::set(&c.publication);
+    if let Ok(mut guard) = config_cache().lock() {
+        *guard = Some((cwd, mtime, c.clone()));
+    }
     Ok(c)
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -221,9 +248,16 @@ pub fn esc(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 fn db() -> Result<Connection> {
+    static INIT: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    let key = std::env::current_dir().unwrap_or_default();
     let db = Connection::open("var/porf.sqlite")?;
     db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch("PRAGMA journal_mode=WAL;
+    let mut done = INIT
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !done.contains(&key) {
+        db.execute_batch("PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS letters(issue INTEGER PRIMARY KEY,doc TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS runs(job TEXT, slot TEXT, state TEXT, tries INTEGER, changed INTEGER, note TEXT, PRIMARY KEY(job,slot));
  CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,stamp INTEGER,kind TEXT,note TEXT);
@@ -243,9 +277,31 @@ fn db() -> Result<Connection> {
  CREATE TABLE IF NOT EXISTS channels(url TEXT PRIMARY KEY,kind TEXT NOT NULL,title TEXT NOT NULL,state TEXT NOT NULL,origin TEXT NOT NULL,note TEXT NOT NULL,added INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS essays(id TEXT PRIMARY KEY,doc TEXT NOT NULL,translated TEXT NOT NULL DEFAULT '');
  CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(id UNINDEXED,body);")?;
-    factory::runtime::ensure_schema(&db)?;
-    memory::ensure_schema(&db)?;
+        factory::runtime::ensure_schema(&db)?;
+        memory::ensure_schema(&db)?;
+        done.insert(key);
+    }
     Ok(db)
+}
+fn get_issue(num: i64) -> Result<Option<Issue>> {
+    let d = db()?;
+    let raw: Option<String> = d
+        .query_row("SELECT doc FROM issues WHERE num=?", [num], |r| r.get(0))
+        .optional()?;
+    raw.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
+}
+fn find_article(id: &str) -> Result<Option<(i64, Issue, Article)>> {
+    let d = db()?;
+    let mut q =
+        d.prepare("SELECT num,doc FROM issues WHERE instr(doc, ?) > 0 ORDER BY num DESC")?;
+    for row in q.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        let (num, raw) = row?;
+        let issue: Issue = serde_json::from_str(&raw)?;
+        if let Some(a) = issue.articles.iter().find(|a| a.id == id).cloned() {
+            return Ok(Some((num, issue, a)));
+        }
+    }
+    Ok(None)
 }
 fn archive() -> Result<Vec<(i64, Issue)>> {
     let d = db()?;

@@ -229,17 +229,38 @@ pub(super) struct StyleFilesForm {
     examples: String,
 }
 
+fn confined_path(rel: &str) -> Result<std::path::PathBuf> {
+    let root = std::env::current_dir()?.canonicalize()?;
+    let target = std::path::Path::new(rel);
+    ensure!(!target.is_absolute(), "Разрешены только относительные пути");
+    for comp in target.components() {
+        ensure!(
+            !matches!(comp, std::path::Component::ParentDir),
+            "Запрещён выход за каталог издания"
+        );
+    }
+    let full = root.join(target);
+    if let Some(parent) = full.parent()
+        && parent.exists()
+    {
+        ensure!(
+            parent.canonicalize()?.starts_with(&root),
+            "Путь выходит за каталог издания"
+        );
+    }
+    Ok(full)
+}
+
 pub(super) async fn save_style_files(Form(f): Form<StyleFilesForm>) -> Response {
     if f.porfiry.trim().is_empty() || f.examples.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "Файлы стиля не могут быть пустыми").into_response();
     }
     let p = profile::get();
     for (file, text) in [(&p.voice_file, &f.porfiry), (&p.examples_file, &f.examples)] {
-        if let Err(e) = atomic::write(
-            std::path::Path::new(file),
-            text.as_bytes(),
-            Default::default(),
-        ) {
+        let Ok(path) = confined_path(file) else {
+            return (StatusCode::BAD_REQUEST, "Недопустимый путь к файлу стиля").into_response();
+        };
+        if let Err(e) = atomic::write(&path, text.as_bytes(), Default::default()) {
             return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
         }
     }
@@ -270,6 +291,8 @@ pub(super) async fn save_config(Form(f): Form<ConfigForm>) -> Response {
     });
     match saved {
         Ok(()) => {
+            crate::invalidate_config_cache();
+            let _ = crate::config();
             info!("config", "magazine.toml сохранён из Кабинета");
             "Сохранено. Действует со следующей задачи; адрес сервера — после перезапуска."
                 .into_response()

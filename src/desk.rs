@@ -9,11 +9,56 @@ use std::path::Path;
 pub(crate) fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || (o[0] == 100 && (o[1] & 0xc0) == 64) // CGNAT 100.64.0.0/10
+                || o[0] == 0
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_forbidden_ip(std::net::IpAddr::V4(v4));
+            }
+            let seg = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00 // Unique local fc00::/7
+                || (seg[0] & 0xffc0) == 0xfe80 // Link-local fe80::/10
+        }
+    }
+}
+fn is_forbidden_host(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty()
+        || h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+    {
+        return true;
+    }
+    let bare = h.trim_start_matches('[').trim_end_matches(']');
+    bare.parse::<std::net::IpAddr>().is_ok_and(is_forbidden_ip)
+}
 pub(crate) fn canonical(s: &str) -> Result<String> {
     let mut u = Url::parse(s)?;
     ensure!(
         u.scheme() == "https" && u.username().is_empty() && u.password().is_none(),
         "Нужен HTTPS"
+    );
+    let host = u.host_str().context("Не указан хост")?;
+    ensure!(
+        !is_forbidden_host(host),
+        "Адрес во внутренней сети запрещён"
     );
     u.set_fragment(None);
     let pairs: Vec<_> = u
@@ -27,6 +72,28 @@ pub(crate) fn canonical(s: &str) -> Result<String> {
     }
     Ok(u.into())
 }
+async fn verify_public_dns(url: &Url) -> Result<()> {
+    let host = url.host_str().context("Не указан хост")?;
+    ensure!(
+        !is_forbidden_host(host),
+        "Адрес во внутренней сети запрещён"
+    );
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .with_context(|| format!("Не удалось разрешить DNS для {host}"))?;
+    let mut any = false;
+    for addr in addrs {
+        any = true;
+        ensure!(
+            !is_forbidden_ip(addr.ip()),
+            "Адрес {host} ведёт во внутреннюю сеть ({})",
+            addr.ip()
+        );
+    }
+    ensure!(any, "DNS не вернул адресов для {host}");
+    Ok(())
+}
 pub(crate) async fn load(client: &Client, url: &str) -> Result<Vec<u8>> {
     let started = std::time::Instant::now();
     let result = download(client, url).await;
@@ -39,11 +106,23 @@ pub(crate) async fn load(client: &Client, url: &str) -> Result<Vec<u8>> {
     result
 }
 async fn download(client: &Client, url: &str) -> Result<Vec<u8>> {
-    let mut response = client
-        .get(canonical(url)?)
-        .send()
-        .await?
-        .error_for_status()?;
+    let mut current = canonical(url)?;
+    let mut response = None;
+    for _ in 0..=5 {
+        let parsed = Url::parse(&current)?;
+        verify_public_dns(&parsed).await?;
+        let resp = client.get(current.as_str()).send().await?;
+        if resp.status().is_redirection()
+            && let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok())
+        {
+            let next = parsed.join(loc)?;
+            current = canonical(next.as_str())?;
+            continue;
+        }
+        response = Some(resp.error_for_status()?);
+        break;
+    }
+    let mut response = response.context("Слишком много перенаправлений")?;
     let mut body = Vec::new();
     while let Some(b) = response.chunk().await? {
         ensure!(body.len() + b.len() < 12_000_000, "Страница слишком велика");
@@ -99,6 +178,7 @@ async fn page(client: &Client, mut s: Source) -> Result<Source> {
 pub(crate) fn client() -> Result<Client> {
     Ok(Client::builder()
         .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent("PORF/0.1 personal reader")
         .timeout(Duration::from_secs(20))
         .build()?)
@@ -663,6 +743,11 @@ mod tests {
             "https://example.org/a?lang=ru"
         );
         assert!(canonical("file:///etc/hosts").is_err());
+        assert!(canonical("https://127.0.0.1/admin").is_err());
+        assert!(canonical("https://169.254.169.254/latest/meta-data/").is_err());
+        assert!(canonical("https://10.0.0.1/").is_err());
+        assert!(canonical("https://[::1]/").is_err());
+        assert!(canonical("https://localhost/").is_err());
         Ok(())
     }
     #[test]
