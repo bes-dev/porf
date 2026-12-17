@@ -23,12 +23,14 @@ mod delivery;
 mod desk;
 mod entities;
 mod essays;
+mod eval;
 mod factory;
 mod i18n;
 mod linter;
 mod mcp;
 mod memory;
 mod newsroom;
+mod og;
 mod ops;
 mod presets;
 mod profile;
@@ -94,6 +96,10 @@ struct Config {
     server: ServerConfig,
     #[serde(default)]
     telegram: Option<delivery::TelegramConfig>,
+    #[serde(default)]
+    email: Option<delivery::EmailConfig>,
+    #[serde(default)]
+    backup_s3: Option<ops::S3BackupConfig>,
     #[serde(default)]
     alerts: AlertsConfig,
     #[serde(default)]
@@ -290,6 +296,11 @@ struct Story {
     blocks: Vec<Block>,
 }
 #[derive(Serialize, Deserialize, Clone)]
+struct Correction {
+    at: String,
+    note: String,
+}
+#[derive(Serialize, Deserialize, Clone)]
 struct Article {
     id: String,
     section: String,
@@ -297,6 +308,10 @@ struct Article {
     story: Story,
     evidence: Vec<Evidence>,
     sources: Vec<Source>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    updated_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    corrections: Vec<Correction>,
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Issue {
@@ -354,6 +369,8 @@ fn db() -> Result<Connection> {
  CREATE INDEX IF NOT EXISTS idx_story_entities_slug ON story_entities(slug);
  CREATE TABLE IF NOT EXISTS channels(url TEXT PRIMARY KEY,kind TEXT NOT NULL,title TEXT NOT NULL,state TEXT NOT NULL,origin TEXT NOT NULL,note TEXT NOT NULL,added INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS essays(id TEXT PRIMARY KEY,doc TEXT NOT NULL,translated TEXT NOT NULL DEFAULT '');
+ CREATE TABLE IF NOT EXISTS page_stats(day TEXT NOT NULL,path TEXT NOT NULL,title TEXT NOT NULL DEFAULT '',views INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(day,path));
+ CREATE TABLE IF NOT EXISTS subscribers(email TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'active',token TEXT NOT NULL,created_at INTEGER NOT NULL);
  CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(id UNINDEXED,body);")?;
         let _ = db.execute(
             "ALTER TABLE signals ADD COLUMN severity TEXT NOT NULL DEFAULT 'info'",
@@ -368,6 +385,25 @@ fn db() -> Result<Connection> {
         done.insert(key);
     }
     Ok(db)
+}
+fn record_pageview(path: &str, title: &str) {
+    let day = Local::now().date_naive().to_string();
+    let title_short = cut(title, 120);
+    if let Ok(d) = db() {
+        let _ = d.execute(
+            "INSERT INTO page_stats(day,path,title,views) VALUES(?1,?2,?3,1)
+             ON CONFLICT(day,path) DO UPDATE SET views=views+1, title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE page_stats.title END",
+            params![day, path, title_short],
+        );
+    }
+}
+fn graph_for_id(graph_id: &str) -> Option<factory::ir::FactoryGraph> {
+    match graph_id {
+        "porf-newsroom" => Some(newsroom::investigation_graph()),
+        "porf-edition" => Some(desk::edition::graph()),
+        "porf-scout" => Some(scout::graph()),
+        _ => None,
+    }
 }
 fn get_issue(num: i64) -> Result<Option<Issue>> {
     let d = db()?;
@@ -547,7 +583,11 @@ async fn main() -> Result<()> {
         }
         "essays" => essays::refresh(&config()?).await?,
         "translate" => essays::translate(args.get(1).context("Укажите ID текста")?).await?,
-        "backup" => ops::backup(&config()?)?,
+        "backup" => {
+            let c = config()?;
+            ops::backup(&c)?;
+            ops::upload_latest_backup_s3(&c).await?;
+        }
         "scout" => desk::scout(&config()?).await?,
         "tick" => ops::once().await?,
         "pause" => ops::toggle_pause(true)?,
@@ -557,6 +597,26 @@ async fn main() -> Result<()> {
             let done = newsroom::resume(run).await?;
             println!("{} · {}", done.run_id, done.final_state);
         }
+        "replay" => {
+            let run = args.get(1).context("Укажите идентификатор прогона")?;
+            let state = args.get(2).context("Укажите имя этапа для перезапуска")?;
+            let d = db()?;
+            let detail = factory::runtime::get_run(&d, run)?
+                .with_context(|| format!("Прогон '{run}' не найден"))?;
+            let g = graph_for_id(&detail.summary.graph_id)
+                .with_context(|| format!("Неизвестный граф '{}'", detail.summary.graph_id))?;
+            factory::runtime::rewind_run(&d, &g, run, state)?;
+            drop(d);
+            match detail.summary.graph_id.as_str() {
+                "porf-newsroom" => {
+                    let done = newsroom::resume(run).await?;
+                    println!("{} · {}", done.run_id, done.final_state);
+                }
+                "porf-edition" => desk::issue().await?,
+                "porf-scout" => scout::run().await?,
+                other => bail!("Неизвестный граф {other}"),
+            }
+        }
         "brief" => pulse::brief(&config()?).await?,
         "weekly" => ops::weekly(&config()?).await?,
         "pulse" => pulse::sweep(&config()?).await?,
@@ -565,6 +625,10 @@ async fn main() -> Result<()> {
         "issue" => desk::issue().await?,
         "serve" => reader::serve(false).await?,
         "run" => reader::serve(true).await?,
+        "eval" => {
+            let json_mode = args.iter().skip(1).any(|a| a == "--json");
+            eval::cli(json_mode)?;
+        }
         "audit" => {
             for (n, i) in archive()? {
                 desk::audit(&i)?;
@@ -582,7 +646,7 @@ async fn main() -> Result<()> {
             reader::export(&i)?
         }
         _ => bail!(
-            "porf [init [PRESET]|check|audit|pause|resume|tick|retry RUN|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|mcp-pulse|search QUERY|research TOPIC]"
+            "porf [init [PRESET]|check|eval [--json]|audit|pause|resume|tick|retry RUN|replay RUN STATE|backup|column|pulse|brief|weekly|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|mcp-pulse|search QUERY|research TOPIC]"
         ),
     }
     Ok(())

@@ -6,7 +6,7 @@
 
 use crate::factory::acp::McpServerSpec;
 use crate::factory::guard::{Scalar, ScalarBus};
-use crate::factory::ir::{FactoryGraph, StateKind, SwitchBranch};
+use crate::factory::ir::{FactoryGraph, NodePolicy, StateKind, SwitchBranch};
 use crate::factory::router::{self, CallOptions};
 use crate::factory::runtime::{
     AgentOutcome, BoxFuture, FactoryExecutor, NodeCtx, RunResult, read_stage_json, run_graph,
@@ -42,6 +42,7 @@ pub struct Assignment<'a> {
 /// Строит верифицируемый граф редакции для расследования и написания статьи.
 pub fn investigation_graph() -> FactoryGraph {
     FactoryGraph::new("porf-newsroom", "ingest")
+        .version(2)
         .input("topic", true, "Тема расследования или вопрос")
         .input("section", false, "Рубрика публикации")
         .input("thread", false, "Сквозной сюжет в архиве")
@@ -228,6 +229,41 @@ pub fn investigation_graph() -> FactoryGraph {
         )
         .state("done", StateKind::Final { success: true })
         .state("rejected", StateKind::Final { success: false })
+        .policy(
+            "ingest",
+            NodePolicy {
+                required_files: vec!["archive.json".into()],
+                ..Default::default()
+            },
+        )
+        .policy(
+            "verify_vault",
+            NodePolicy {
+                required_files: vec!["verified.json".into()],
+                ..Default::default()
+            },
+        )
+        .policy(
+            "beat_sheet",
+            NodePolicy {
+                required_files: vec!["beat_sheet.json".into()],
+                ..Default::default()
+            },
+        )
+        .policy(
+            "draft",
+            NodePolicy {
+                required_json_keys: vec!["story.json:blocks".into()],
+                ..Default::default()
+            },
+        )
+        .policy(
+            "polish",
+            NodePolicy {
+                required_json_keys: vec!["polish.json:title".into(), "polish.json:lead".into()],
+                ..Default::default()
+            },
+        )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,6 +353,35 @@ impl NewsroomExecutor {
                 tool_work_dir,
                 timeout: Duration::from_secs(timeout_secs),
                 strip_markdown_json: true,
+                cancel: Some(ctx.cancel.clone()),
+            },
+            prompt,
+            |k, v| ctx.emit(k, v),
+        )
+        .await
+    }
+
+    async fn call_json<T: serde::de::DeserializeOwned>(
+        &self,
+        role: &str,
+        system: &str,
+        prompt: &str,
+        timeout_secs: u64,
+        ctx: &NodeCtx,
+    ) -> Result<(T, router::Completion)> {
+        let cwd = PathBuf::from("var/jobs");
+        let _ = std::fs::create_dir_all(&cwd);
+        router::complete_json(
+            &self.cfg,
+            CallOptions {
+                role,
+                system,
+                cwd: &cwd,
+                mcp_servers: &[],
+                tool_work_dir: None,
+                timeout: Duration::from_secs(timeout_secs),
+                strip_markdown_json: true,
+                cancel: Some(ctx.cancel.clone()),
             },
             prompt,
             |k, v| ctx.emit(k, v),
@@ -564,6 +629,8 @@ impl FactoryExecutor for NewsroomExecutor {
                             .cloned()
                             .collect(),
                         evidence: dossier.to_evidence(),
+                        updated_at: String::new(),
+                        corrections: Vec::new(),
                     };
                     write_stage_json(&ctx.work_root, "article.json", &article)?;
                     // Статью для номера забирает сборка номера, отдельно она не выходит.
@@ -752,10 +819,9 @@ impl FactoryExecutor for NewsroomExecutor {
                          Досье (номера evidence с 1): {}",
                         json!(dossier.to_evidence())
                     );
-                    let comp = self
-                        .call(role, router::SYSTEM, &prompt, 300, &[], ctx)
+                    let (v, comp): (serde_json::Value, _) = self
+                        .call_json(role, router::SYSTEM, &prompt, 300, ctx)
                         .await?;
-                    let v: serde_json::Value = serde_json::from_str(&comp.text)?;
                     write_stage_json(&ctx.out_dir(), "beat_sheet.json", &v)?;
                     Ok(Self::outcome(
                         format!("Beat Sheet готов ({})", comp.backend),
@@ -798,10 +864,9 @@ impl FactoryExecutor for NewsroomExecutor {
                         dossier.findings.len(),
                         json!(dossier.to_evidence())
                     );
-                    let comp = self
-                        .call(role, router::SYSTEM, &prompt, 420, &[], ctx)
-                        .await?;
-                    let story: Story = serde_json::from_str(&comp.text)
+                    let (story, comp): (Story, _) = self
+                        .call_json(role, router::SYSTEM, &prompt, 420, ctx)
+                        .await
                         .context("Писатель вернул невалидный JSON Story")?;
                     write_stage_json(&ctx.out_dir(), "story.json", &story)?;
                     Ok(Self::outcome(
@@ -875,10 +940,9 @@ impl FactoryExecutor for NewsroomExecutor {
                         json!(dossier.to_evidence()),
                         json!(story)
                     );
-                    let comp = self
-                        .call(role, router::SYSTEM, &prompt, 360, &[], ctx)
+                    let (fixed, comp): (Story, _) = self
+                        .call_json(role, router::SYSTEM, &prompt, 360, ctx)
                         .await?;
-                    let fixed: Story = serde_json::from_str(&comp.text)?;
                     write_stage_json(&ctx.out_dir(), "story.json", &fixed)?;
                     Ok(Self::outcome(
                         format!("Хирургическая правка ({})", comp.backend),
@@ -895,10 +959,9 @@ impl FactoryExecutor for NewsroomExecutor {
                          Статья: {}",
                         json!(story)
                     );
-                    let comp = self
-                        .call(role, router::SYSTEM, &prompt, 180, &[], ctx)
+                    let (pol, comp): (PolishResult, _) = self
+                        .call_json(role, router::SYSTEM, &prompt, 180, ctx)
                         .await?;
-                    let pol: PolishResult = serde_json::from_str(&comp.text)?;
                     write_stage_json(&ctx.out_dir(), "polish.json", &pol)?;
                     Ok(Self::outcome(
                         format!("Обложка материала: {}", pol.title),

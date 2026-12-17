@@ -27,6 +27,30 @@ pub struct SwitchBranch {
     pub target: String,
 }
 
+fn default_graph_version() -> u32 {
+    1
+}
+
+/// Declarative reliability & artifact-contract policy attached to a graph node.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NodePolicy {
+    /// Additional retry attempts on transient errors (0 = no retries).
+    #[serde(default)]
+    pub retries: u32,
+    /// Base exponential backoff delay in milliseconds before first retry (default 500ms if 0).
+    #[serde(default)]
+    pub backoff_ms: u64,
+    /// Hard wall-clock timeout for a single attempt in seconds (0 = unlimited / executor default).
+    #[serde(default)]
+    pub timeout_secs: u64,
+    /// Files that MUST exist and be non-empty inside this node's stage directory on completion.
+    #[serde(default)]
+    pub required_files: Vec<String>,
+    /// Required JSON keys checked after completion, formatted as `"file.json:key"`.
+    #[serde(default)]
+    pub required_json_keys: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StateKind {
@@ -64,9 +88,17 @@ pub enum StateKind {
         exit_guard: Option<String>,
         next: String,
     },
+    /// Bounded parallel branch fan-out with graceful degradation (`min_success` out of branches).
+    Parallel {
+        branches: Vec<String>,
+        /// Minimum branches required to finish with `success: true` (0 = all branches required).
+        #[serde(default)]
+        min_success: usize,
+        next: String,
+    },
     /// Human-in-the-loop approval gate: pauses run in `waiting_human` until approved via UI/CLI.
     WaitHuman { prompt: String, next: String },
-    /// Terminal state of either the whole graph or an inner `Loop`.
+    /// Terminal state of either the whole graph or an inner `Loop`/`Parallel` branch.
     Final { success: bool },
 }
 
@@ -75,11 +107,15 @@ pub struct StateDef {
     pub name: String,
     #[serde(flatten)]
     pub kind: StateKind,
+    #[serde(default)]
+    pub policy: NodePolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FactoryGraph {
     pub id: String,
+    #[serde(default = "default_graph_version")]
+    pub version: u32,
     pub initial: String,
     #[serde(default)]
     pub inputs: Vec<InputDecl>,
@@ -90,10 +126,16 @@ impl FactoryGraph {
     pub fn new(id: impl Into<String>, initial: impl Into<String>) -> Self {
         Self {
             id: id.into(),
+            version: 1,
             initial: initial.into(),
             inputs: Vec::new(),
             states: BTreeMap::new(),
         }
+    }
+
+    pub fn version(mut self, version: u32) -> Self {
+        self.version = version;
+        self
     }
 
     pub fn input(
@@ -112,7 +154,22 @@ impl FactoryGraph {
 
     pub fn state(mut self, name: impl Into<String>, kind: StateKind) -> Self {
         let name = name.into();
-        self.states.insert(name.clone(), StateDef { name, kind });
+        self.states.insert(
+            name.clone(),
+            StateDef {
+                name,
+                kind,
+                policy: NodePolicy::default(),
+            },
+        );
+        self
+    }
+
+    /// Attaches a declarative `NodePolicy` (retries, timeout, artifact contract) to an existing state.
+    pub fn policy(mut self, name: &str, policy: NodePolicy) -> Self {
+        if let Some(def) = self.states.get_mut(name) {
+            def.policy = policy;
+        }
         self
     }
 

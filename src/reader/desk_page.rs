@@ -76,6 +76,18 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     } else {
         "Не настроен"
     };
+    let sub_cnt = delivery::subscriber_count();
+    let email_status = match &c.email {
+        Some(e) if e.is_ready() => format!(
+            "Подключён ({}) · подписчиков: {sub_cnt}",
+            if e.provider.is_empty() {
+                "resend"
+            } else {
+                e.provider.as_str()
+            }
+        ),
+        _ => format!("Не настроен (подписчиков: {sub_cnt})"),
+    };
     let alerts_status = match (
         !c.alerts.webhook_url.trim().is_empty(),
         !c.alerts.ntfy_url.trim().is_empty(),
@@ -249,6 +261,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
           <dt>Фабрика</dt><dd>{graph_status}</dd>
           <dt>Доступ</dt><dd>{auth_status}</dd>
           <dt>Telegram</dt><dd>{tg_status}</dd>
+          <dt>Email</dt><dd>{email_status}</dd>
           <dt>Алерты</dt><dd>{alerts_status}</dd>
           <dt>Фиды</dt><dd><a href="/feed.xml">RSS ↗</a> · <a href="/feed.json">JSON Feed ↗</a> · <a href="/opml.xml">OPML ↗</a> · <a href="/sitemap.xml">Sitemap ↗</a></dd>
         </dl>
@@ -387,5 +400,185 @@ pub(super) async fn delete_feedback(Route(id): Route<i64>) -> Response {
     match memory::delete_feedback(id) {
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// Встроенный редактор опубликованной статьи с прозрачной историей исправлений.
+pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
+    let Some((num, _issue, article)) = find_article(id)? else {
+        bail!("Статья '{id}' не найдена");
+    };
+    let blocks_json = serde_json::to_string_pretty(&article.story.blocks)?;
+    let mut corr_html = String::new();
+    for c in &article.corrections {
+        let _ = write!(
+            corr_html,
+            r#"<div><b>{}</b><span>{}</span></div>"#,
+            esc(&c.at),
+            esc(&c.note)
+        );
+    }
+    let corr_block = if corr_html.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<section class="cab-card"><h3>История исправлений</h3><div class="cab-list">{corr_html}</div></section>"#
+        )
+    };
+    let body = format!(
+        r#"<div class="cabinet">
+  <header class="mc-head">
+    <div class="mc-head-left">
+      <h1>Редактор статьи</h1>
+      <span class="mc-badge is-muted">Выпуск № {num:03}</span>
+    </div>
+    <div class="mc-head-actions">
+      <a class="cab-jump" href="/read/{id_esc}">← К статье</a>
+      <a class="cab-jump" href="/desk">Центр управления</a>
+    </div>
+  </header>
+  <output id="mc-toast" class="mc-toast" role="status"></output>
+  <section class="cab-card">
+    <form id="edit-article-form" action="/desk/edit/{id_esc}" class="cab-form">
+      <label>Заголовок</label>
+      <input name="title" required maxlength="240" value="{title_esc}">
+      <label>Лид</label>
+      <textarea name="lead" rows="2" required maxlength="600">{lead_esc}</textarea>
+      <label>Рубрика</label>
+      <input name="section" required maxlength="100" value="{sec_esc}">
+      <label>Блоки статьи (JSON: kind, heading, text, lang, rows, refs)</label>
+      <textarea name="blocks_json" class="code-ta" rows="20" spellcheck="false" required>{blocks_esc}</textarea>
+      <label>Пометка об исправлении (необязательно — будет видна читателям как прозрачный changelog)</label>
+      <input name="correction" maxlength="400" placeholder="Например: Уточнена формулировка в абзаце 3 по данным первоисточника">
+      <div class="cab-actions" style="margin-top:8px">
+        <button class="btn-primary">Сохранить правки</button>
+        <button type="button" class="btn-ghost" data-unpublish="{id_esc}">Снять с публикации</button>
+      </div>
+      <output></output>
+    </form>
+  </section>
+  {corr_block}
+</div>"#,
+        id_esc = esc(id),
+        title_esc = esc(&article.story.title),
+        lead_esc = esc(&article.story.lead),
+        sec_esc = esc(&article.section),
+        blocks_esc = esc(&blocks_json),
+    );
+    Ok(shell(&format!("Правка · {}", article.story.title), body))
+}
+
+#[derive(Deserialize)]
+pub(super) struct EditArticleForm {
+    title: String,
+    lead: String,
+    section: String,
+    blocks_json: String,
+    #[serde(default)]
+    correction: String,
+}
+
+pub(super) async fn save_article_edit(
+    Route(id): Route<String>,
+    Form(f): Form<EditArticleForm>,
+) -> Response {
+    let title = f.title.trim();
+    let lead = f.lead.trim();
+    let section = f.section.trim();
+    if title.is_empty() || lead.is_empty() || section.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Заголовок, лид и рубрика не могут быть пустыми",
+        )
+            .into_response();
+    }
+    let blocks: Vec<Block> = match serde_json::from_str(&f.blocks_json) {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("Невалидный JSON блоков: {e}"),
+            )
+                .into_response();
+        }
+    };
+    if blocks.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Статья должна содержать хотя бы один блок",
+        )
+            .into_response();
+    }
+    let Ok(Some((num, mut issue, _))) = find_article(&id) else {
+        return (StatusCode::NOT_FOUND, "Статья не найдена").into_response();
+    };
+    let Ok(old_raw) = serde_json::to_string(&issue) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
+    if let Some(a) = issue.articles.iter_mut().find(|a| a.id == id) {
+        a.story.title = title.to_owned();
+        a.story.lead = lead.to_owned();
+        a.section = section.to_owned();
+        a.story.blocks = blocks;
+        a.updated_at = now_str.clone();
+        let note = f.correction.trim();
+        if !note.is_empty() {
+            a.corrections.push(Correction {
+                at: now_str,
+                note: note.to_owned(),
+            });
+        }
+    }
+    match replace_issue(num, &old_raw, &issue) {
+        Ok(()) => {
+            info!("desk", "Отредактирована статья {id} в выпуске №{num}");
+            "Правки сохранены и проиндексированы".into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            format!("Не удалось сохранить: {e:#}"),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn unpublish_article(Route(id): Route<String>) -> Response {
+    let Ok(Some((num, mut issue, art))) = find_article(&id) else {
+        return (StatusCode::NOT_FOUND, "Статья не найдена").into_response();
+    };
+    let Ok(old_raw) = serde_json::to_string(&issue) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    issue.articles.retain(|a| a.id != id);
+    let Ok(mut d) = db() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let res: Result<()> = (|| {
+        let tx = d.transaction()?;
+        tx.execute("DELETE FROM search WHERE id=?", [&id])?;
+        if issue.articles.is_empty() {
+            tx.execute("DELETE FROM issues WHERE num=?", [num])?;
+        } else {
+            ensure!(
+                tx.execute(
+                    "UPDATE issues SET doc=? WHERE num=? AND doc=?",
+                    params![serde_json::to_string(&issue)?, num, old_raw]
+                )? == 1,
+                "Выпуск изменился во время обновления"
+            );
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            info!(
+                "desk",
+                "Снята с публикации статья «{}» ({id}) из выпуска №{num}", art.story.title
+            );
+            "Статья снята с публикации".into_response()
+        }
+        Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
     }
 }

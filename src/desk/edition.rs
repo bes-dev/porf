@@ -3,7 +3,7 @@
 //!   gather -> ideas -> plan -> write -> extras -> cover -> publish -> done
 use super::*;
 use factory::guard::{Scalar, ScalarBus};
-use factory::ir::{FactoryGraph, StateKind};
+use factory::ir::{FactoryGraph, NodePolicy, StateKind};
 use factory::runtime::{
     AgentOutcome, BoxFuture, FactoryExecutor, NodeCtx, read_stage_json, run_graph, write_stage_json,
 };
@@ -43,7 +43,7 @@ const STEPS: [(&str, &str, &[&str]); 7] = [
     ),
 ];
 pub fn graph() -> FactoryGraph {
-    let mut g = FactoryGraph::new("porf-edition", STEPS[0].0);
+    let mut g = FactoryGraph::new("porf-edition", STEPS[0].0).version(2);
     for (i, (name, contract, writes)) in STEPS.iter().enumerate() {
         g = g.state(
             *name,
@@ -56,6 +56,20 @@ pub fn graph() -> FactoryGraph {
         );
     }
     g.state("done", StateKind::Final { success: true })
+        .policy(
+            "write",
+            NodePolicy {
+                required_files: vec!["articles.json".into()],
+                ..Default::default()
+            },
+        )
+        .policy(
+            "cover",
+            NodePolicy {
+                required_files: vec!["issue.json".into()],
+                ..Default::default()
+            },
+        )
 }
 
 struct Edition {
@@ -76,6 +90,7 @@ impl Edition {
     }
     async fn write(&self) -> Result<Vec<Article>> {
         let (p, available) = self.plan().await?;
+        let planned = p.stories.len();
         let cl = client()?;
         let mut jobs = tokio::task::JoinSet::new();
         let permits = Arc::new(tokio::sync::Semaphore::new(3));
@@ -141,7 +156,8 @@ impl Edition {
             }));
         }
         let mut articles = BTreeMap::new();
-        let mut failure = None;
+        let mut failures: Vec<String> = Vec::new();
+        let mut first_err = None;
         while let Some(done) = jobs.join_next().await {
             match done? {
                 Ok((i, Some(a))) => {
@@ -150,11 +166,36 @@ impl Edition {
                 Ok((_, None)) => {}
                 Err(e) => {
                     warn!("desk", "{e:#}");
-                    failure = Some(e)
+                    failures.push(e.to_string());
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
                 }
             }
         }
-        match failure {
+        let min_required = (planned.max(1)).div_ceil(2);
+        if planned > 1 && articles.len() >= min_required {
+            if !failures.is_empty() {
+                let summary = format!(
+                    "Выпуск {}: готово {}/{} материалов; сбоев: {} ({})",
+                    self.date,
+                    articles.len(),
+                    planned,
+                    failures.len(),
+                    cut(&failures.join("; "), 180)
+                );
+                warn!("desk", "{summary}");
+                ops::alert(
+                    &self.cfg,
+                    &format!("edition-degraded:{}", self.date),
+                    "Частичная сборка выпуска",
+                    &summary,
+                )
+                .await;
+            }
+            return Ok(articles.into_values().collect());
+        }
+        match first_err {
             Some(e) => Err(e),
             None => {
                 ensure!(!articles.is_empty(), "Ни один сюжет не прошёл проверку");
@@ -227,6 +268,14 @@ impl FactoryExecutor for Edition {
                     let edition: Issue = made(ctx, "cover", "issue.json")?;
                     let (_, requests): Extras = made(ctx, "extras", "extras.json")?;
                     publish(&edition, &requests)?;
+                    let num = db()?
+                        .query_row("SELECT max(num) FROM issues", [], |r| r.get::<_, i64>(0))
+                        .unwrap_or(1);
+                    if let Ok(sent) = delivery::send_email_issue(c, num, &edition).await
+                        && sent > 0
+                    {
+                        info!("email", "Выпуск №{num:03} отправлен {sent} подписчикам");
+                    }
                     ops::export(&edition)
                 }
                 _ => bail!("Неизвестный шаг номера {handler}"),

@@ -16,6 +16,11 @@ pub struct AnalysisReport {
 
 pub fn analyze(graph: &FactoryGraph) -> Result<AnalysisReport> {
     ensure!(
+        graph.version >= 1,
+        "Версия графа '{}' должна быть >= 1",
+        graph.id
+    );
+    ensure!(
         graph.states.contains_key(&graph.initial),
         "Начальное состояние '{}' не найдено в графе '{}'",
         graph.initial,
@@ -38,6 +43,14 @@ pub fn analyze(graph: &FactoryGraph) -> Result<AnalysisReport> {
         let def = graph.states.get(&name).ok_or_else(|| {
             anyhow::anyhow!("Несуществующее состояние '{name}' в графе '{}'", graph.id)
         })?;
+
+        for spec in &def.policy.required_json_keys {
+            ensure!(
+                spec.split_once(':')
+                    .is_some_and(|(f, k)| !f.is_empty() && !k.is_empty()),
+                "Некорректный контракт required_json_keys '{spec}' в состоянии '{name}' (ожидается 'file.json:key')"
+            );
+        }
 
         match &def.kind {
             StateKind::Code { next, writes, .. } => {
@@ -111,6 +124,33 @@ pub fn analyze(graph: &FactoryGraph) -> Result<AnalysisReport> {
                 queue.push_back(body_entry.clone());
                 queue.push_back(next.clone());
             }
+            StateKind::Parallel {
+                branches,
+                min_success,
+                next,
+            } => {
+                ensure!(
+                    !branches.is_empty(),
+                    "Parallel '{name}' обязан иметь хотя бы одну ветку"
+                );
+                ensure!(
+                    *min_success <= branches.len(),
+                    "Parallel '{name}': min_success ({min_success}) > числа веток ({})",
+                    branches.len()
+                );
+                for br in branches {
+                    ensure!(
+                        graph.states.contains_key(br),
+                        "Parallel '{name}' ссылается на неизвестную ветку '{br}'"
+                    );
+                    queue.push_back(br.clone());
+                }
+                ensure!(
+                    graph.states.contains_key(next),
+                    "Parallel '{name}' ведёт в неизвестное '{next}'"
+                );
+                queue.push_back(next.clone());
+            }
             StateKind::WaitHuman { next, .. } => {
                 ensure!(
                     graph.states.contains_key(next),
@@ -147,6 +187,54 @@ pub fn analyze(graph: &FactoryGraph) -> Result<AnalysisReport> {
     }
 
     Ok(AnalysisReport { reachable, finals })
+}
+
+/// Returns all states reachable from `start` (inclusive) — used by time-travel replay
+/// to prune downstream artifacts while preserving upstream verified stages.
+pub fn downstream_states(graph: &FactoryGraph, start: &str) -> BTreeSet<String> {
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    if graph.states.contains_key(start) {
+        queue.push_back(start.to_owned());
+    }
+    while let Some(name) = queue.pop_front() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        let Some(def) = graph.states.get(&name) else {
+            continue;
+        };
+        match &def.kind {
+            StateKind::Code { next, .. }
+            | StateKind::Agent { next, .. }
+            | StateKind::WaitHuman { next, .. } => queue.push_back(next.clone()),
+            StateKind::Check {
+                on_true, on_false, ..
+            } => {
+                queue.push_back(on_true.clone());
+                queue.push_back(on_false.clone());
+            }
+            StateKind::Switch { branches } => {
+                for br in branches {
+                    queue.push_back(br.target.clone());
+                }
+            }
+            StateKind::Loop {
+                body_entry, next, ..
+            } => {
+                queue.push_back(body_entry.clone());
+                queue.push_back(next.clone());
+            }
+            StateKind::Parallel { branches, next, .. } => {
+                for br in branches {
+                    queue.push_back(br.clone());
+                }
+                queue.push_back(next.clone());
+            }
+            StateKind::Final { .. } => {}
+        }
+    }
+    visited
 }
 
 #[cfg(test)]

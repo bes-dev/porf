@@ -263,7 +263,7 @@ impl FactoryExecutor for Scout {
                 json!(known),
                 p.scout.max_new * 3
             );
-            let comp = router::complete(
+            let (found, comp): (Vec<Candidate>, _) = router::complete_json(
                 &self.cfg,
                 CallOptions {
                     role,
@@ -273,13 +273,13 @@ impl FactoryExecutor for Scout {
                     tool_work_dir: None,
                     timeout: Duration::from_secs(480),
                     strip_markdown_json: true,
+                    cancel: Some(ctx.cancel.clone()),
                 },
                 &prompt,
                 |kind, text| ctx.emit(kind, text),
             )
-            .await?;
-            let found: Vec<Candidate> =
-                serde_json::from_str(&comp.text).context("Разведчик вернул не JSON-массив")?;
+            .await
+            .context("Разведчик вернул не JSON-массив")?;
             write_stage_json(&ctx.out_dir(), "candidates.json", &found)?;
             Ok(AgentOutcome {
                 summary: format!("Предложено источников: {}", found.len()),

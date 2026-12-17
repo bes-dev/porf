@@ -1,0 +1,22 @@
+{$PORF_DOMAIN:localhost} {
+	encode zstd gzip
+
+	# Live SSE stream must flush immediately without buffering.
+	handle /stream/* {
+		reverse_proxy porf:47853 {
+			flush_interval -1
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle {
+		reverse_proxy porf:47853 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+}

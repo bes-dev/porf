@@ -1,0 +1,40 @@
+services:
+  porf:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: porf
+    restart: unless-stopped
+    volumes:
+      - porf_data:/data
+    environment:
+      - TZ=UTC
+      # Pass your provider / delivery / S3 secrets here or via .env:
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - PORF_TELEGRAM_TOKEN=${PORF_TELEGRAM_TOKEN:-}
+      - PORF_EMAIL_API_KEY=${PORF_EMAIL_API_KEY:-}
+      - PORF_S3_ACCESS_KEY=${PORF_S3_ACCESS_KEY:-}
+      - PORF_S3_SECRET_KEY=${PORF_S3_SECRET_KEY:-}
+    expose:
+      - "47853"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: porf-caddy
+    restart: unless-stopped
+    depends_on:
+      - porf
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - PORF_DOMAIN=${PORF_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  porf_data:
+  caddy_data:
+  caddy_config:

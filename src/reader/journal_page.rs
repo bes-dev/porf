@@ -239,6 +239,52 @@ fn eval_card() -> Result<String> {
     }
     Ok(out)
 }
+fn readership_card() -> Result<String> {
+    let d = db()?;
+    let since = (Local::now().date_naive() - chrono::Days::new(7)).to_string();
+    let total: i64 = d
+        .query_row(
+            "SELECT coalesce(sum(views),0) FROM page_stats WHERE day >= ?",
+            [&since],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let mut stmt = d.prepare(
+        "SELECT path, max(title), sum(views) AS v FROM page_stats WHERE day >= ? GROUP BY path ORDER BY v DESC LIMIT 10",
+    )?;
+    let rows: String = stmt
+        .query_map([&since], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .flatten()
+        .map(|(path, title, views)| {
+            let label = if title.is_empty() {
+                path.clone()
+            } else {
+                title
+            };
+            format!(
+                r#"<tr><td><a href="{}">{}</a></td><td style="text-align:right"><b>{views}</b></td></tr>"#,
+                esc(&path),
+                esc(&cut(&label, 80))
+            )
+        })
+        .collect();
+    if rows.is_empty() {
+        return Ok(
+            r#"<p class="muted-sm">Пока нет просмотров за последние 7 дней. Учёт ведётся без кук и персональных данных.</p>"#
+                .into(),
+        );
+    }
+    Ok(format!(
+        r#"<p class="mono-sm" style="margin-bottom:8px">Всего просмотров за 7 дней: {total} · без кук и трекеров</p><table class="jn-table"><thead><tr><th>Страница / статья</th><th style="text-align:right">Просмотров</th></tr></thead><tbody>{rows}</tbody></table>"#
+    ))
+}
+
 /// Единая панель наблюдаемости источников, моделей и качества для вкладки `/desk#sources`.
 pub(super) fn obs_panel() -> Result<String> {
     let day = Local::now().timestamp_millis() - 86_400_000;
@@ -246,6 +292,7 @@ pub(super) fn obs_panel() -> Result<String> {
         r#"<div class="jn-grid">
 <section class="cab-card"><h3>Качество и телеметрия фабрики (30 дней)</h3><div class="cab-list">{}</div></section>
 <section class="cab-card"><h3>Модели и расход за сутки</h3>{}</section>
+<section class="cab-card jn-wide"><div class="cab-card-head"><h3>Читаемость за 7 дней</h3><small>Приватная агрегация без кук, IP и внешних счётчиков</small></div>{}</section>
 <section class="cab-card jn-wide">
   <div class="cab-card-head"><h3>Реестр источников</h3><small>Найденные разведчиком, добавленные вручную и заглушённые</small></div>
   <form id="desk-add-src" class="inline-form" style="margin-bottom:10px"><input name="url" required placeholder="Адрес RSS/Atom, запрос Hacker News или owner/repo" aria-label="Новый источник"><button class="btn-sm btn-primary">Подключить</button><output id="desk-src-out"></output></form>
@@ -256,6 +303,7 @@ pub(super) fn obs_panel() -> Result<String> {
 </div>"#,
         eval_card()?,
         models_card(day)?,
+        readership_card()?,
         registry_card()?,
         sources_card(day)?
     ))

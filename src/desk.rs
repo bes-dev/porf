@@ -1,4 +1,4 @@
-mod edition;
+pub mod edition;
 pub mod ideas;
 use super::*;
 use reqwest::{Client, Url};
@@ -386,6 +386,7 @@ pub async fn model_role(c: &Config, role: &str, prompt: &str) -> Result<String> 
             tool_work_dir: None,
             timeout: Duration::from_secs(480),
             strip_markdown_json: true,
+            cancel: None,
         },
         prompt,
         |_, _| {},

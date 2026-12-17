@@ -364,6 +364,29 @@ if($('.cabinet')){
    }catch(err){toast(err.message);btn.disabled=false}
    return;
   }
+  const rep=e.target.closest('[data-run-replay]');
+  if(rep){
+   if(!confirm('Перезапустить прогон с этапа «'+rep.dataset.runReplay+'»? Артефакты предыдущих этапов сохранятся.'))return;
+   rep.disabled=true;
+   try{
+    const r=await fetch('/runs/'+encodeURIComponent(rep.dataset.runId)+'/replay/'+encodeURIComponent(rep.dataset.runReplay),{method:'POST'});
+    toast(await r.text());
+    if($('.run-inspector'))setTimeout(()=>refreshInspector(),700);
+   }catch(err){toast(err.message);rep.disabled=false}
+   return;
+  }
+  const unpub=e.target.closest('[data-unpublish]');
+  if(unpub){
+   if(!confirm('Снять статью с публикации?'))return;
+   unpub.disabled=true;
+   try{
+    const r=await fetch('/desk/unpublish/'+encodeURIComponent(unpub.dataset.unpublish),{method:'POST'});
+    const msg=await r.text();
+    if(!r.ok)throw Error(msg);
+    location.href='/desk';
+   }catch(err){toast(err.message);unpub.disabled=false}
+   return;
+  }
   const jobBtn=e.target.closest('[data-run-job]');
   if(jobBtn){
    const name=jobBtn.dataset.runJob;

@@ -165,13 +165,28 @@ fn shell_meta(meta: PageMeta<'_>, body: String) -> Html<String> {
             )
         })
         .unwrap_or_default();
+    let og_img = if let Some(id) = meta.url_path.strip_prefix("/read/") {
+        format!("{base}/og/{id}.png")
+    } else {
+        format!("{base}/og/site.png")
+    };
+    let sub_form = if config()
+        .ok()
+        .and_then(|c| c.email)
+        .is_some_and(|e| e.is_ready())
+    {
+        r#"<form action="/subscribe" method="post" class="inline-form" style="margin-right:12px"><input type="email" name="email" required placeholder="Почта для выпусков" aria-label="Подписка по почте" style="padding:5px 9px;font-size:12.5px"><button class="btn-sm">Подписаться</button><output></output></form>"#
+    } else {
+        ""
+    };
     let cv = css_ver();
     let jv = js_ver();
     Html(i18n::page(format!(
-        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta name="twitter:card" content="summary">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav"><a href="/pulse">Пульс</a><a href="/notebook">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/opml.xml">OPML</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
+        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta property="og:image" content="{og_img_esc}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{og_img_esc}">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav">{sub_form}<a href="/pulse">Пульс</a><a href="/notebook">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/opml.xml">OPML</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
         title_esc = esc(meta.title),
         desc_esc = esc(&desc),
         og_type = esc(meta.og_type),
+        og_img_esc = esc(&og_img),
         i18n_js = i18n::script(),
     )))
 }
@@ -666,6 +681,7 @@ fn reading(id: &str) -> Result<Html<String>> {
         let Some((j, a)) = i.articles.iter().enumerate().find(|(_, a)| a.id == id) else {
             continue;
         };
+        record_pageview(&format!("/read/{id}"), &a.story.title);
         let m = marks(&d, id)?;
         let mut s = format!(
             r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a><article data-id="{id}" data-progress="{}">{}<div class="actions">"##,
@@ -684,9 +700,21 @@ fn reading(id: &str) -> Result<Html<String>> {
                 if on { active } else { title }
             )?;
         }
+        let corr_box = if a.corrections.is_empty() {
+            String::new()
+        } else {
+            let items: String = a
+                .corrections
+                .iter()
+                .map(|c| format!("<li><b>{}</b> — {}</li>", esc(&c.at), esc(&c.note)))
+                .collect();
+            format!(
+                r#"<div class="box"><label>Исправления и уточнения редакции</label><ul style="margin:6px 0 0 18px;padding:0;font-size:14.5px">{items}</ul></div>"#
+            )
+        };
         write!(
             s,
-            r##"<button data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="#notes">Заметки ↓</a></div>{}{}</article><section id="notes"><h3>На полях</h3>"##,
+            r##"<button data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="#notes">Заметки ↓</a><a href="/desk/edit/{id}">Править</a></div>{}{}{corr_box}</article><section id="notes"><h3>На полях</h3>"##,
             art(j, id),
             prose(a)
         )?;
@@ -940,20 +968,92 @@ fn is_public_read_path(path: &str) -> bool {
         || path.starts_with("/entity/")
         || path.starts_with("/feed/")
         || path.starts_with("/assets/")
+        || path.starts_with("/og/")
+        || path.starts_with("/unsubscribe/")
+}
+
+fn rate_limit_ok(bucket: &str, max_per_min: usize) -> bool {
+    static BUCKETS: OnceLock<Mutex<std::collections::HashMap<String, Vec<std::time::Instant>>>> =
+        OnceLock::new();
+    let now = std::time::Instant::now();
+    let window = Duration::from_secs(60);
+    let mut map = BUCKETS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if map.len() > 2048 {
+        map.retain(|_, v| {
+            v.retain(|t| now.duration_since(*t) < window);
+            !v.is_empty()
+        });
+    }
+    let list = map.entry(bucket.to_owned()).or_default();
+    list.retain(|t| now.duration_since(*t) < window);
+    if list.len() >= max_per_min {
+        return false;
+    }
+    list.push(now);
+    true
+}
+
+fn client_key(req: &axum::extract::Request) -> String {
+    req.headers()
+        .get("x-forwarded-for")
+        .or_else(|| req.headers().get("x-real-ip"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("local")
+        .to_owned()
 }
 
 async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let srv = config().map(|c| c.server).unwrap_or_default();
-    let path = req.uri().path();
+    let path = req.uri().path().to_owned();
+    let method = req.method().clone();
+    let if_none_match = req
+        .headers()
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let is_login = path == "/login";
-    let is_public_get = srv.public && req.method() == "GET" && is_public_read_path(path);
+    let is_subscribe = path == "/subscribe" && method == "POST";
+    let is_public_get = srv.public && method == "GET" && is_public_read_path(&path);
+
+    // Rate limiting on sensitive and public endpoints
+    let ip = client_key(&req);
+    if is_login && method == "POST" && !rate_limit_ok(&format!("login:{ip}"), 6) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "60")],
+            "Слишком много попыток входа. Попробуйте через минуту.",
+        )
+            .into_response();
+    }
+    if is_subscribe && !rate_limit_ok(&format!("sub:{ip}"), 10) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "60")],
+            "Слишком много запросов подписки. Попробуйте позже.",
+        )
+            .into_response();
+    }
+    if is_public_get && !path.starts_with("/assets/") && !rate_limit_ok(&format!("pub:{ip}"), 240) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "60")],
+            "Превышен лимит запросов",
+        )
+            .into_response();
+    }
+
     if srv.token.trim().is_empty() {
         let host = req.headers().get("host").and_then(|v| v.to_str().ok());
-        if host != Some(srv.bind.as_str()) || (req.method() == "POST" && !origin_matches_host(&req))
-        {
+        if host != Some(srv.bind.as_str()) || (method == "POST" && !origin_matches_host(&req)) {
             return StatusCode::FORBIDDEN.into_response();
         }
-    } else if !is_login && !is_public_get {
+    } else if !is_login && !is_public_get && !(srv.public && is_subscribe) {
         let tok = srv.token.trim();
         let bearer_ok = req
             .headers()
@@ -978,7 +1078,7 @@ async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next)
                 .get("accept")
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|v| v.contains("text/html"));
-            return if wants_html && req.method() == "GET" {
+            return if wants_html && method == "GET" {
                 login_page()
             } else {
                 (
@@ -988,22 +1088,65 @@ async fn access_guard(req: axum::extract::Request, next: axum::middleware::Next)
                     .into_response()
             };
         }
-        if req.method() == "POST" && !bearer_ok && !origin_matches_host(&req) {
+        if method == "POST" && !bearer_ok && !origin_matches_host(&req) {
             return StatusCode::FORBIDDEN.into_response();
         }
     }
-    let action = (req.method() == "POST" && !req.uri().path().starts_with("/action/") && !is_login)
-        .then(|| req.uri().path().to_owned());
+    let action =
+        (method == "POST" && !path.starts_with("/action/") && !is_login).then(|| path.clone());
     let mut res = next.run(req).await;
-    if let Some(path) = action {
-        info!("web", "POST {path} → {}", res.status().as_u16());
+    if let Some(p) = action {
+        info!("web", "POST {p} → {}", res.status().as_u16());
     }
+
+    // Public GET HTML/Feed ETag + 304 Not Modified & Cache-Control
+    if is_public_get
+        && res.status() == StatusCode::OK
+        && !res.headers().contains_key(axum::http::header::ETAG)
+        && !path.starts_with("/assets/")
+        && !path.starts_with("/og/")
+    {
+        let (mut parts, body) = res.into_parts();
+        if let Ok(bytes) = axum::body::to_bytes(body, 2 * 1024 * 1024).await {
+            let tag = format!(
+                "\"{}\"",
+                digest(&String::from_utf8_lossy(&bytes))[..12].to_owned()
+            );
+            parts
+                .headers
+                .insert(axum::http::header::ETAG, tag.parse().unwrap());
+            parts.headers.insert(
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=60, stale-while-revalidate=300"
+                    .parse()
+                    .unwrap(),
+            );
+            if if_none_match.as_deref().map(str::trim) == Some(tag.as_str()) {
+                parts.status = StatusCode::NOT_MODIFIED;
+                res = Response::from_parts(parts, axum::body::Body::empty());
+            } else {
+                res = Response::from_parts(parts, axum::body::Body::from(bytes));
+            }
+        } else {
+            res = StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+
     let csp = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
-    res.headers_mut()
-        .insert("content-security-policy", csp.parse().unwrap());
-    if !res.headers().contains_key("cache-control") {
-        res.headers_mut()
-            .insert("cache-control", "no-store".parse().unwrap());
+    let h = res.headers_mut();
+    h.insert("content-security-policy", csp.parse().unwrap());
+    h.insert("x-content-type-options", "nosniff".parse().unwrap());
+    h.insert("x-frame-options", "DENY".parse().unwrap());
+    h.insert(
+        "referrer-policy",
+        "strict-origin-when-cross-origin".parse().unwrap(),
+    );
+    h.insert(
+        "permissions-policy",
+        "camera=(), microphone=(), geolocation=()".parse().unwrap(),
+    );
+    if !h.contains_key("cache-control") {
+        h.insert("cache-control", "no-store".parse().unwrap());
     }
     res
 }
@@ -1022,6 +1165,14 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         )
         .route("/desk/style-files", post(desk_page::save_style_files))
         .route(
+            "/desk/edit/{id}",
+            get(
+                |Route(id): Route<String>| async move { render(desk_page::edit_article_page(&id)) },
+            )
+            .post(desk_page::save_article_edit),
+        )
+        .route("/desk/unpublish/{id}", post(desk_page::unpublish_article))
+        .route(
             "/desk/feedback/delete/{id}",
             post(desk_page::delete_feedback),
         )
@@ -1038,6 +1189,7 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/runs/{id}/cancel", post(runs_page::cancel))
         .route("/runs/{id}/retry", post(runs_page::retry))
         .route("/runs/{id}/approve", post(runs_page::approve))
+        .route("/runs/{id}/replay/{state}", post(runs_page::replay))
         .route("/channels/test", post(channel_test))
         .route("/investigate", post(order_investigation))
         .route("/stream/post", post(stream_post))
@@ -1070,6 +1222,10 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         )
         .route("/assets/style.css", get(asset_css))
         .route("/assets/reader.js", get(asset_js))
+        .route("/og/site.png", get(og_site_png))
+        .route("/og/{id}", get(og_article_png))
+        .route("/subscribe", post(subscribe_email))
+        .route("/unsubscribe/{token}", get(unsubscribe_email))
         .route("/favicon.svg", get(favicon_svg))
         .route("/manifest.webmanifest", get(manifest_json))
         .route("/robots.txt", get(robots_txt))
@@ -1082,15 +1238,33 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/saved/notes.md", get(export_notes_md))
         .route("/control/{action}", post(control))
         .route("/build", post(build))
-        .route("/", get(|| async { render(front::home()) }))
+        .route(
+            "/",
+            get(|| async {
+                match tokio::task::spawn_blocking(front::home).await {
+                    Ok(r) => render(r),
+                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+                }
+            }),
+        )
         .route(
             "/issue/{n}",
-            get(|Route(n): Route<i64>| async move { render(issue_page(n)) }),
+            get(|Route(n): Route<i64>| async move {
+                match tokio::task::spawn_blocking(move || issue_page(n)).await {
+                    Ok(r) => render(r),
+                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+                }
+            }),
         )
         .route("/issue/{n}/epub", get(download_epub))
         .route(
             "/read/{id}",
-            get(|Route(id): Route<String>| async move { render(reading(&id)) }),
+            get(|Route(id): Route<String>| async move {
+                match tokio::task::spawn_blocking(move || reading(&id)).await {
+                    Ok(r) => render(r),
+                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+                }
+            }),
         )
         .route(
             "/section",
@@ -1552,6 +1726,132 @@ async fn asset_js(headers: axum::http::HeaderMap) -> Response {
         JS,
     )
 }
+async fn og_site_png(headers: axum::http::HeaderMap) -> Response {
+    let p = profile::get();
+    let brand = p.name.clone();
+    let title = p.tagline.join(" ");
+    let key = format!("site:{brand}:{title}");
+    let etag = format!("\"{}\"", &digest(&key)[..12]);
+    if headers
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == etag)
+    {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (axum::http::header::ETAG, etag),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "public, max-age=86400".to_owned(),
+                ),
+            ],
+        )
+            .into_response();
+    }
+    let Ok(bytes) = tokio::task::spawn_blocking(move || {
+        og::render_card_png(&brand, "ONLINE EDITION", &title, "", &key)
+    })
+    .await
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "image/png".to_owned()),
+            (axum::http::header::ETAG, etag),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=86400".to_owned(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+async fn og_article_png(Route(raw): Route<String>, headers: axum::http::HeaderMap) -> Response {
+    let id = raw.strip_suffix(".png").unwrap_or(&raw).to_owned();
+    let Ok(Some((num, _issue, art))) = find_article(&id) else {
+        return og_site_png(headers).await;
+    };
+    let brand = profile::get().name.clone();
+    let kicker = format!("№ {num:03} · {}", art.section);
+    let key = format!(
+        "{}:{}:{}:{}",
+        art.id, art.story.title, art.story.lead, art.updated_at
+    );
+    let etag = format!("\"{}\"", &digest(&key)[..12]);
+    if headers
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == etag)
+    {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (axum::http::header::ETAG, etag),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "public, max-age=86400".to_owned(),
+                ),
+            ],
+        )
+            .into_response();
+    }
+    let title = art.story.title;
+    let lead = art.story.lead;
+    let Ok(bytes) = tokio::task::spawn_blocking(move || {
+        og::render_card_png(&brand, &kicker, &title, &lead, &key)
+    })
+    .await
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "image/png".to_owned()),
+            (axum::http::header::ETAG, etag),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=86400".to_owned(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct SubscribeForm {
+    email: String,
+}
+
+async fn subscribe_email(Form(f): Form<SubscribeForm>) -> Response {
+    match delivery::subscribe(&f.email) {
+        Ok(addr) => {
+            info!("email", "Новая подписка: {addr}");
+            format!("Подписка оформлена для {addr}").into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+async fn unsubscribe_email(Route(token): Route<String>) -> Response {
+    let msg = match delivery::unsubscribe(&token) {
+        Ok(true) => "Вы успешно отписались от почтовых выпусков.",
+        Ok(false) => "Подписка уже отменена или ссылка недействительна.",
+        Err(_) => "Не удалось обработать запрос отписки.",
+    };
+    shell(
+        "Отписка",
+        format!(
+            r#"<div class="cabinet"><section class="cab-card"><h3>Рассылка {NAME}</h3><p style="margin:10px 0">{msg}</p><a class="btn-link" href="/">← На главную</a></section></div>"#
+        ),
+    )
+    .into_response()
+}
+
 async fn favicon_svg() -> Response {
     let letter = profile::get()
         .name

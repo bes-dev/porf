@@ -368,18 +368,43 @@ pub(super) fn body_fragment(run_id: &str) -> Result<String> {
 
     let mut step_rows = String::new();
     let mut prev_ts = s.started_at;
+    let can_replay_graph = graph_for_id(&s.graph_id).is_some() && s.status != "running";
+    let mut replay_seen = std::collections::HashSet::new();
     for StepLog {
         state,
         instance,
         status,
         note,
         stamp,
+        duration_ms,
+        attempt,
+        artifact_hash,
         ..
     } in &detail.steps
     {
         let dt = (stamp - prev_ts).max(0);
         prev_ts = *stamp;
+        let dur_txt = if *duration_ms >= 1000 {
+            format!("{:.1} с", *duration_ms as f64 / 1000.0)
+        } else if *duration_ms > 0 {
+            format!("{duration_ms} мс")
+        } else {
+            format!("+{dt} с")
+        };
         let (st_txt, _) = status_meta(status);
+        let attempt_badge = if *attempt > 1 {
+            format!(r#" <span class="mono-sm">поп. #{attempt}</span>"#)
+        } else {
+            String::new()
+        };
+        let hash_badge = if !artifact_hash.is_empty() {
+            format!(
+                r#" <code class="mono-sm" title="SHA-256 артефактов">#{}</code>"#,
+                esc(artifact_hash)
+            )
+        } else {
+            String::new()
+        };
         let inst_clean = if instance == "[]" || instance.is_empty() {
             "—".to_owned()
         } else {
@@ -393,9 +418,31 @@ pub(super) fn body_fragment(run_id: &str) -> Result<String> {
             )
         };
         let note_clean = if note == state { "" } else { note.as_str() };
+        let replayable = can_replay_graph
+            && replay_seen.insert(state.clone())
+            && !matches!(
+                state.as_str(),
+                "done"
+                    | "rejected"
+                    | "qa_iter_done"
+                    | "final_route"
+                    | "qa_route"
+                    | "viable_check"
+                    | "approval_check"
+                    | "found"
+            );
+        let replay_btn = if replayable {
+            format!(
+                r#"<button type="button" class="btn-sm" data-run-replay="{}" data-run-id="{}">↻ С этапа</button>"#,
+                esc(state),
+                esc(&s.run_id)
+            )
+        } else {
+            String::new()
+        };
         let _ = write!(
             step_rows,
-            r#"<tr class="{}"><td>{}</td><td><b>{}</b> <code class="mono-sm">{}</code></td><td>{inst_clean}</td><td>+{dt} с</td><td>{st_txt}</td><td>{}</td></tr>"#,
+            r#"<tr class="{}"><td>{}</td><td><b>{}</b> <code class="mono-sm">{}</code></td><td>{inst_clean}</td><td>{dur_txt}</td><td>{st_txt}{attempt_badge}</td><td>{}{hash_badge}</td><td class="jn-acts">{replay_btn}</td></tr>"#,
             esc(status),
             fmt_ts(*stamp),
             stage_label(state),
@@ -486,7 +533,7 @@ pub(super) fn body_fragment(run_id: &str) -> Result<String> {
   {children_html}
   <section class="cab-card">
     <div class="cab-card-head"><h3>Хронология шагов</h3><small>всего записей: {}</small></div>
-    <div class="jn-scroll"><table class="jn-table"><thead><tr><th>Время</th><th>Этап</th><th>Круг</th><th>Δ</th><th>Статус</th><th>Результат</th></tr></thead><tbody>{step_rows}</tbody></table></div>
+    <div class="jn-scroll"><table class="jn-table"><thead><tr><th>Время</th><th>Этап</th><th>Круг</th><th>Время</th><th>Статус</th><th>Результат</th><th></th></tr></thead><tbody>{step_rows}</tbody></table></div>
   </section>
   <details class="cab-card cab-details">
     <summary><b>Технические артефакты и шина скаляров (для отладки)</b></summary>
@@ -587,6 +634,44 @@ pub(super) async fn retry(Route(id): Route<String>) -> Response {
     (
         StatusCode::ACCEPTED,
         format!("Запущено продолжение прогона {id}"),
+    )
+        .into_response()
+}
+
+pub(super) async fn replay(Route((id, state)): Route<(String, String)>) -> Response {
+    let Ok(d) = db() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(Some(detail)) = runtime::get_run(&d, &id) else {
+        return (StatusCode::NOT_FOUND, "Прогон не найден").into_response();
+    };
+    let Some(g) = graph_for_id(&detail.summary.graph_id) else {
+        return (StatusCode::BAD_REQUEST, "Неизвестный граф").into_response();
+    };
+    if let Err(e) = runtime::rewind_run(&d, &g, &id, &state) {
+        return (StatusCode::CONFLICT, e.to_string()).into_response();
+    }
+    if !try_claim_task(&format!("replay:{id}")) {
+        return (StatusCode::CONFLICT, "Этот прогон уже перезапускается").into_response();
+    }
+    let graph_id = detail.summary.graph_id.clone();
+    let run_id = id.clone();
+    let st = state.clone();
+    tokio::spawn(async move {
+        let res = match graph_id.as_str() {
+            "porf-newsroom" => newsroom::resume(&run_id).await.map(|_| ()),
+            "porf-edition" => desk::issue().await,
+            "porf-scout" => scout::run().await,
+            _ => Err(anyhow::anyhow!("Неизвестный граф {graph_id}")),
+        };
+        if let Err(e) = res {
+            warn!("factory", "Перезапуск {run_id} с этапа {st}: {e:#}");
+        }
+        release_task(&format!("replay:{run_id}"));
+    });
+    (
+        StatusCode::ACCEPTED,
+        format!("Запущен перезапуск {id} с этапа «{}»", stage_label(&state)),
     )
         .into_response()
 }

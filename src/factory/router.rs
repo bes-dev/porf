@@ -2,8 +2,9 @@
 //! (LM Studio, MLX, Ollama, vLLM, облачные API).
 
 use super::acp::{AcpClient, McpServerSpec, TurnUsage};
+use super::runtime::CancelSignal;
 use crate::{Config, ops};
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -51,6 +52,18 @@ pub struct BackendSpec {
     /// Опциональная цена за 1M выходных токенов в USD (для аналитики расходов).
     #[serde(default)]
     pub output_cost_per_mtok: f64,
+    /// Число повторных попыток при временных сбоях сети/провайдера (429/5xx/timeout).
+    #[serde(default)]
+    pub retries: u32,
+    /// Базовая задержка backoff перед повтором (мс, по умолчанию 800 мс).
+    #[serde(default)]
+    pub backoff_ms: u64,
+    /// Передавать `response_format: { type: "json_object" }` для OpenAI-совместимых моделей.
+    #[serde(default)]
+    pub json_mode: bool,
+    /// Резервный бэкенд (fallback), на который роутер переключается при исчерпании попыток основного.
+    #[serde(default)]
+    pub fallback: Option<Box<BackendSpec>>,
 }
 
 impl BackendSpec {
@@ -133,6 +146,8 @@ pub struct CallOptions<'a> {
     pub tool_work_dir: Option<&'a Path>,
     pub timeout: Duration,
     pub strip_markdown_json: bool,
+    /// Сигнал немедленной отмены (прерывает HTTP-запрос и убивает дочерний процесс ACP).
+    pub cancel: Option<CancelSignal>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,7 +183,121 @@ pub fn strip_json_fence(raw: &str) -> String {
     body.to_owned()
 }
 
-/// Выполняет запрос к модели для заданной роли с учётом дневной квоты и журнала.
+fn is_retryable_error(err: &anyhow::Error) -> bool {
+    let s = format!("{err:#}").to_ascii_lowercase();
+    s.contains("429")
+        || s.contains("500")
+        || s.contains("502")
+        || s.contains("503")
+        || s.contains("504")
+        || s.contains("timeout")
+        || s.contains("timed out")
+        || s.contains("connection reset")
+        || s.contains("broken pipe")
+        || s.contains("temporarily unavailable")
+        || s.contains("rate limit")
+}
+
+async fn complete_with_spec(
+    c: &Config,
+    spec: &BackendSpec,
+    opts: &CallOptions<'_>,
+    prompt: &str,
+    on_event: &mut impl FnMut(&str, &str),
+) -> Result<Completion> {
+    let key = spec.key();
+    if !spec.is_local() {
+        ops::check_quota(c.daily_calls)?;
+    }
+    let max_attempts = spec.retries.saturating_add(1);
+    let base_backoff = if spec.backoff_ms > 0 {
+        spec.backoff_ms
+    } else {
+        800
+    };
+    let mut last_err: Option<anyhow::Error> = None;
+
+    for attempt_no in 1..=max_attempts {
+        if opts.cancel.as_ref().is_some_and(CancelSignal::is_cancelled) {
+            bail!("Запрос к модели отменён вручную");
+        }
+        let _op = crate::journal::begin("llm", &format!("{} → {key}", opts.role));
+        let started = Instant::now();
+        let attempt = if let Some(ref cancel) = opts.cancel {
+            tokio::select! {
+                r = dispatch(spec, opts, prompt, on_event) => r,
+                _ = cancel.cancelled() => Err(anyhow::anyhow!("Запрос к модели отменён вручную")),
+            }
+        } else {
+            dispatch(spec, opts, prompt, on_event).await
+        };
+        let ms = started.elapsed().as_millis() as u64;
+        let (level, note, reply, in_tok, out_tok, tokens, cost_usd) = match &attempt {
+            Ok(comp) => {
+                let cost = spec.cost_usd(comp.usage.input_tokens, comp.usage.output_tokens);
+                (
+                    "info",
+                    format!("{} ток.", comp.usage.total_tokens()),
+                    comp.text.as_str(),
+                    comp.usage.input_tokens,
+                    comp.usage.output_tokens,
+                    comp.usage.total_tokens(),
+                    cost,
+                )
+            }
+            Err(e) => ("error", format!("ошибка — {e:#}"), "", 0, 0, 0, 0.0),
+        };
+        crate::journal::write(
+            level,
+            "llm",
+            &format!(
+                "{} → {key} · {:.1} с · {note}",
+                opts.role,
+                ms as f64 / 1000.0
+            ),
+            json!({"role":opts.role,"backend":key,"ms":ms,"attempt":attempt_no,"input_tokens":in_tok,"output_tokens":out_tok,"tokens":tokens,"cost_usd":cost_usd,"prompt_chars":prompt.chars().count(),"reply_chars":reply.chars().count()}),
+            &format!("=== ЗАПРОС ===\n{prompt}\n\n=== ОТВЕТ ===\n{reply}"),
+        );
+
+        match attempt {
+            Ok(mut comp) => {
+                if !spec.is_local() {
+                    let _ = ops::commit_call(c.daily_calls);
+                }
+                if opts.strip_markdown_json {
+                    comp.text = strip_json_fence(&comp.text);
+                }
+                return Ok(comp);
+            }
+            Err(e) => {
+                let cancelled = opts.cancel.as_ref().is_some_and(CancelSignal::is_cancelled);
+                if cancelled || attempt_no >= max_attempts || !is_retryable_error(&e) {
+                    last_err = Some(e);
+                    break;
+                }
+                on_event(
+                    "retry",
+                    &format!("{key} попытка {attempt_no}/{max_attempts}"),
+                );
+                let wait = Duration::from_millis(
+                    base_backoff.saturating_mul(1u64 << (attempt_no - 1).min(5)),
+                );
+                if let Some(ref cancel) = opts.cancel {
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        _ = cancel.cancelled() => bail!("Запрос к модели отменён вручную"),
+                    }
+                } else {
+                    tokio::time::sleep(wait).await;
+                }
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Неизвестная ошибка маршрутизатора моделей")))
+}
+
+/// Выполняет запрос к модели для заданной роли с учётом квоты, повторов, fallback-цепочки и отмены.
 pub async fn complete(
     c: &Config,
     opts: CallOptions<'_>,
@@ -178,53 +307,101 @@ pub async fn complete(
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
     let _permit = LIMIT.acquire().await?;
 
-    let spec = c.roles.for_role(opts.role, &c.model);
-    let key = spec.key();
+    let primary = c.roles.for_role(opts.role, &c.model);
     let prompt = &crate::profile::localized(prompt);
 
-    if !spec.is_local() {
-        ops::check_quota(c.daily_calls)?;
+    let mut chain: Vec<&BackendSpec> = vec![&primary];
+    let mut cur = primary.fallback.as_deref();
+    while let Some(fb) = cur
+        && chain.len() < 4
+    {
+        chain.push(fb);
+        cur = fb.fallback.as_deref();
     }
 
-    let _op = crate::journal::begin("llm", &format!("{} → {key}", opts.role));
-    let started = Instant::now();
-    let attempt = dispatch(&spec, &opts, prompt, &mut on_event).await;
-    let ms = started.elapsed().as_millis() as u64;
-    let (level, note, reply, in_tok, out_tok, tokens, cost_usd) = match &attempt {
-        Ok(comp) => {
-            let cost = spec.cost_usd(comp.usage.input_tokens, comp.usage.output_tokens);
-            (
-                "info",
-                format!("{} ток.", comp.usage.total_tokens()),
-                comp.text.as_str(),
-                comp.usage.input_tokens,
-                comp.usage.output_tokens,
-                comp.usage.total_tokens(),
-                cost,
-            )
+    let mut last_err: Option<anyhow::Error> = None;
+    for (idx, spec) in chain.iter().enumerate() {
+        if idx > 0 {
+            on_event(
+                "fallback",
+                &format!("Переключение на резерв {}", spec.key()),
+            );
+            crate::journal::write(
+                "warn",
+                "llm",
+                &format!("{} → fallback на {}", opts.role, spec.key()),
+                json!({"role": opts.role, "fallback": spec.key()}),
+                "",
+            );
         }
-        Err(e) => ("error", format!("ошибка — {e:#}"), "", 0, 0, 0, 0.0),
-    };
-    crate::journal::write(
-        level,
-        "llm",
-        &format!(
-            "{} → {key} · {:.1} с · {note}",
-            opts.role,
-            ms as f64 / 1000.0
-        ),
-        json!({"role":opts.role,"backend":key,"ms":ms,"input_tokens":in_tok,"output_tokens":out_tok,"tokens":tokens,"cost_usd":cost_usd,"prompt_chars":prompt.chars().count(),"reply_chars":reply.chars().count()}),
-        &format!("=== ЗАПРОС ===\n{prompt}\n\n=== ОТВЕТ ===\n{reply}"),
-    );
+        match complete_with_spec(c, spec, &opts, prompt, &mut on_event).await {
+            Ok(comp) => return Ok(comp),
+            Err(e) => {
+                if opts.cancel.as_ref().is_some_and(CancelSignal::is_cancelled) {
+                    return Err(e);
+                }
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Нет доступного бэкенда модели")))
+}
 
-    let mut comp = attempt?;
-    if !spec.is_local() {
-        let _ = ops::commit_call(c.daily_calls);
+/// Выполняет запрос и парсит JSON в `T`; при синтаксически битом JSON автоматически
+/// делает один короткий repair-дозапрос для восстановления валидной структуры.
+pub async fn complete_json<T: serde::de::DeserializeOwned>(
+    c: &Config,
+    opts: CallOptions<'_>,
+    prompt: &str,
+    mut on_event: impl FnMut(&str, &str),
+) -> Result<(T, Completion)> {
+    let cancel = opts.cancel.clone();
+    let role = opts.role;
+    let cwd = opts.cwd;
+    let timeout = opts.timeout;
+    let mut comp = complete(c, opts, prompt, &mut on_event).await?;
+    match serde_json::from_str::<T>(&comp.text) {
+        Ok(val) => Ok((val, comp)),
+        Err(first_err) => {
+            ensure!(
+                !cancel.as_ref().is_some_and(CancelSignal::is_cancelled),
+                "Запрос отменён вручную"
+            );
+            on_event("repair", "Автопочинка битого JSON");
+            let snippet = crate::cut(&comp.text, 12000);
+            let repair_prompt = format!(
+                "Предыдущий ответ не распарсился как валидный JSON (ошибка: {first_err}).\n\
+                 Исправь синтаксис и верни ТОЛЬКО валидный JSON без Markdown и комментариев, сохранив смысл и все поля:\n\n{snippet}"
+            );
+            let repair_opts = CallOptions {
+                role,
+                system: "Верни строго валидный JSON без Markdown, пояснений и лишнего текста.",
+                cwd,
+                mcp_servers: &[],
+                tool_work_dir: None,
+                timeout: timeout.min(Duration::from_secs(90)),
+                strip_markdown_json: true,
+                cancel,
+            };
+            let repaired = complete(c, repair_opts, &repair_prompt, on_event).await?;
+            comp.usage.input_tokens = comp
+                .usage
+                .input_tokens
+                .saturating_add(repaired.usage.input_tokens);
+            comp.usage.output_tokens = comp
+                .usage
+                .output_tokens
+                .saturating_add(repaired.usage.output_tokens);
+            comp.usage.requests = comp.usage.requests.saturating_add(repaired.usage.requests);
+            comp.text = repaired.text;
+            let val: T = serde_json::from_str(&comp.text).map_err(|e2| {
+                anyhow::anyhow!(
+                    "JSON невалиден даже после автопочинки: {e2} (исходно: {first_err})"
+                )
+            })?;
+            Ok((val, comp))
+        }
     }
-    if opts.strip_markdown_json {
-        comp.text = strip_json_fence(&comp.text);
-    }
-    Ok(comp)
 }
 
 async fn dispatch(
@@ -349,6 +526,8 @@ async fn call_openai_compat(
         });
         if let Some(ref t) = tools {
             payload["tools"] = Value::Array(t.clone());
+        } else if spec.json_mode {
+            payload["response_format"] = json!({"type": "json_object"});
         }
         let mut req = client.post(&url).timeout(opts.timeout).json(&payload);
         if let Some(ref key) = api_key {

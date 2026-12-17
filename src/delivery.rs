@@ -13,6 +13,224 @@ use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EmailConfig {
+    /// Провайдер: `"resend"` (по умолчанию), `"postmark"` или `"webhook"`.
+    #[serde(default)]
+    pub provider: String,
+    /// Переопределение URL API (обязательно для `"webhook"`).
+    #[serde(default)]
+    pub api_url: String,
+    /// Имя переменной окружения с API-ключом провайдера.
+    #[serde(default)]
+    pub api_key_env: String,
+    /// Адрес отправителя, например `"PORF <digest@example.com>"`.
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub reply_to: String,
+}
+
+impl EmailConfig {
+    pub fn api_key(&self) -> Option<String> {
+        if self.api_key_env.is_empty() {
+            return None;
+        }
+        std::env::var(&self.api_key_env)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    }
+
+    pub fn is_ready(&self) -> bool {
+        !self.from.trim().is_empty()
+            && (self.provider == "webhook" && !self.api_url.trim().is_empty()
+                || self.api_key().is_some())
+    }
+}
+
+pub fn subscribe(raw_email: &str) -> Result<String> {
+    let email = raw_email.trim().to_ascii_lowercase();
+    ensure!(
+        email.len() >= 5
+            && email.len() <= 200
+            && email.contains('@')
+            && !email.contains(char::is_whitespace),
+        "Укажите корректный email"
+    );
+    let (_, domain) = email.split_once('@').unwrap_or(("", ""));
+    ensure!(
+        domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.'),
+        "Укажите корректный домен почты"
+    );
+    let token = digest(&format!(
+        "unsub:{email}:{}",
+        Local::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    let d = crate::db()?;
+    d.execute(
+        "INSERT INTO subscribers(email,status,token,created_at) VALUES(?1,'active',?2,?3)
+         ON CONFLICT(email) DO UPDATE SET status='active'",
+        rusqlite::params![email, token, Local::now().timestamp()],
+    )?;
+    Ok(email)
+}
+
+pub fn unsubscribe(token: &str) -> Result<bool> {
+    let d = crate::db()?;
+    let n = d.execute(
+        "UPDATE subscribers SET status='unsubscribed' WHERE token=? AND status='active'",
+        [token.trim()],
+    )?;
+    Ok(n > 0)
+}
+
+pub fn subscriber_count() -> usize {
+    crate::db()
+        .ok()
+        .and_then(|d| {
+            d.query_row(
+                "SELECT count(*) FROM subscribers WHERE status='active'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+        })
+        .unwrap_or(0)
+        .max(0) as usize
+}
+
+pub fn active_subscribers() -> Result<Vec<(String, String)>> {
+    let d = crate::db()?;
+    let mut stmt = d.prepare("SELECT email, token FROM subscribers WHERE status='active'")?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Отправляет выпуск всем активным подписчикам (Resend / Postmark / Webhook).
+pub async fn send_email_issue(c: &Config, num: i64, issue: &Issue) -> Result<usize> {
+    let Some(ref em) = c.email else {
+        return Ok(0);
+    };
+    if !em.is_ready() {
+        return Ok(0);
+    }
+    let subs = active_subscribers()?;
+    if subs.is_empty() {
+        return Ok(0);
+    }
+    let base = {
+        let u = c.server.public_url.trim().trim_end_matches('/');
+        if u.is_empty() {
+            format!("http://{}", c.server.bind)
+        } else {
+            u.to_owned()
+        }
+    };
+    let subject = format!("{NAME} №{num:03} · {}", issue.title);
+    let mut list_html = String::new();
+    let mut list_txt = String::new();
+    for a in &issue.articles {
+        let url = format!("{base}/read/{}", a.id);
+        let _ = write!(
+            list_html,
+            r#"<li style="margin:12px 0"><div style="font-size:11px;text-transform:uppercase;color:#4c2fc9">{}</div><a href="{url}" style="font-size:18px;font-weight:700;color:#141418;text-decoration:none">{}</a><p style="margin:4px 0 0;color:#555;font-size:14px">{}</p></li>"#,
+            esc(&a.section),
+            esc(&a.story.title),
+            esc(&a.story.lead)
+        );
+        let _ = writeln!(
+            list_txt,
+            "- [{}] {}\n  {}\n  {url}\n",
+            a.section, a.story.title, a.story.lead
+        );
+    }
+    let cl = desk::client()?;
+    let mut sent = 0usize;
+    let provider = if em.provider.is_empty() {
+        "resend"
+    } else {
+        em.provider.as_str()
+    };
+    for (email, token) in subs {
+        let unsub_url = format!("{base}/unsubscribe/{token}");
+        let html = format!(
+            r#"<!doctype html><html lang="{LANG}"><body style="font-family:Georgia,serif;background:#fbfaf7;color:#141418;padding:24px"><div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e3e0d6;padding:28px"><h1 style="margin:0 0 8px;font-size:26px">{NAME} · №{num:03}</h1><p style="color:#666;margin:0 0 18px">{}</p><p style="font-size:16px;line-height:1.5">{}</p><ul style="list-style:none;padding:0;margin:20px 0">{list_html}</ul><hr style="border:0;border-top:1px solid #e3e0d6;margin:24px 0"><p style="font-size:12px;color:#777">Читать на сайте: <a href="{base}/issue/{num}">{base}/issue/{num}</a> · <a href="{unsub_url}">Отписаться</a></p></div></body></html>"#,
+            esc(&issue.title),
+            esc(&issue.letter),
+        );
+        let text = format!(
+            "{NAME} №{num:03} — {}\n\n{}\n\n{list_txt}\nЧитать выпуск: {base}/issue/{num}\nОтписаться: {unsub_url}\n",
+            issue.title, issue.letter
+        );
+        let req = match provider {
+            "postmark" => {
+                let url = if em.api_url.is_empty() {
+                    "https://api.postmarkapp.com/email"
+                } else {
+                    em.api_url.as_str()
+                };
+                let mut r = cl.post(url).json(&json!({
+                    "From": em.from,
+                    "To": email,
+                    "Subject": subject,
+                    "HtmlBody": html,
+                    "TextBody": text,
+                    "ReplyTo": em.reply_to
+                }));
+                if let Some(k) = em.api_key() {
+                    r = r.header("X-Postmark-Server-Token", k);
+                }
+                r
+            }
+            "webhook" => {
+                let mut r = cl.post(em.api_url.trim()).json(&json!({
+                    "from": em.from,
+                    "to": email,
+                    "subject": subject,
+                    "html": html,
+                    "text": text,
+                    "unsubscribe_url": unsub_url
+                }));
+                if let Some(k) = em.api_key() {
+                    r = r.bearer_auth(k);
+                }
+                r
+            }
+            _ => {
+                let url = if em.api_url.is_empty() {
+                    "https://api.resend.com/emails"
+                } else {
+                    em.api_url.as_str()
+                };
+                let mut body = json!({
+                    "from": em.from,
+                    "to": [email],
+                    "subject": subject,
+                    "html": html,
+                    "text": text
+                });
+                if !em.reply_to.is_empty() {
+                    body["reply_to"] = json!(em.reply_to);
+                }
+                let mut r = cl.post(url).json(&body);
+                if let Some(k) = em.api_key() {
+                    r = r.bearer_auth(k);
+                }
+                r
+            }
+        };
+        if let Ok(resp) = req.send().await
+            && resp.status().is_success()
+        {
+            sent += 1;
+        }
+    }
+    Ok(sent)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TelegramConfig {
     /// Env var name holding the Bot API token (e.g. `"PORF_TELEGRAM_TOKEN"`) or raw token.
     #[serde(default)]
@@ -467,6 +685,8 @@ mod tests {
                 },
                 evidence: vec![],
                 sources: vec![],
+                updated_at: String::new(),
+                corrections: vec![],
             }],
             ideas: vec![],
         };
