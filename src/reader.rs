@@ -1016,6 +1016,10 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             "/desk",
             get(move || async move { render(desk_page::page(scheduled)) }),
         )
+        .route(
+            "/desk/obs-panel",
+            get(|| async { fragment(journal_page::obs_panel()) }),
+        )
         .route("/desk/style-files", post(desk_page::save_style_files))
         .route(
             "/desk/feedback/delete/{id}",
@@ -1026,6 +1030,10 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route(
             "/runs/{id}",
             get(|Route(id): Route<String>| async move { render(runs_page::page(&id)) }),
+        )
+        .route(
+            "/runs/{id}/fragment",
+            get(|Route(id): Route<String>| async move { fragment(runs_page::body_fragment(&id)) }),
         )
         .route("/runs/{id}/cancel", post(runs_page::cancel))
         .route("/runs/{id}/retry", post(runs_page::retry))

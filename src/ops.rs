@@ -405,8 +405,21 @@ pub async fn schedule() {
 pub fn status() -> Result<serde_json::Value> {
     let d = db()?;
     let c = config()?;
-    let mut q=d.prepare("SELECT job,slot,state,tries,note FROM runs WHERE rowid IN (SELECT max(rowid) FROM runs GROUP BY job) ORDER BY changed DESC")?;
-    let jobs=q.query_map([],|r|Ok(json!({"job":r.get::<_,String>(0)?,"slot":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"attempts":r.get::<_,u32>(3)?,"note":r.get::<_,String>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut q = d.prepare(
+        "SELECT job,slot,state,tries,note,changed FROM runs WHERE rowid IN (SELECT max(rowid) FROM runs GROUP BY job) ORDER BY changed DESC",
+    )?;
+    let jobs = q
+        .query_map([], |r| {
+            Ok(json!({
+                "job": r.get::<_, String>(0)?,
+                "slot": r.get::<_, String>(1)?,
+                "state": r.get::<_, String>(2)?,
+                "attempts": r.get::<_, u32>(3)?,
+                "note": r.get::<_, String>(4)?,
+                "changed": r.get::<_, i64>(5)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let used: u32 = d
         .query_row(
             "SELECT used FROM calls WHERE day=?",
@@ -431,10 +444,68 @@ pub fn status() -> Result<serde_json::Value> {
         )
         .optional()?
         .unwrap_or_default();
-    let runs = factory::runtime::list_runs(&d, 10).unwrap_or_default();
-    Ok(
-        json!({"pulse_checked":pulse::scan()?.map(|s|s.0),"pending_likes":pulse::likes()?.values().filter(|(_,a)|a.is_none()).count(),"feeds":feeds,"jobs":jobs,"factory_runs":runs,"paused":paused(),"used":used,"limit":c.daily_calls,"latest":last_published()?,"next":next_slot(&c).to_string(),"stage":stage,"hour":c.hour}),
-    )
+    let runs = factory::runtime::list_runs(&d, 20).unwrap_or_default();
+    let scan = pulse::scan()?;
+    let pulse_scan = scan.as_ref().map(|(stamp, ok, total, failed)| {
+        json!({"stamp": stamp, "ok": ok, "total": total, "failed": failed})
+    });
+    let active: Vec<_> = journal::active()
+        .into_iter()
+        .map(|(started, scope, what)| json!({"started": started, "scope": scope, "what": what}))
+        .collect();
+    let now_s = Local::now().timestamp();
+    let day_ms = Local::now().timestamp_millis() - 86_400_000;
+    let cost_24h: f64 = journal::models(day_ms)
+        .unwrap_or_default()
+        .iter()
+        .map(|m| m.cost_usd)
+        .sum();
+    let eval = factory::runtime::eval_stats(&d, now_s - 30 * 86400).unwrap_or_default();
+    let open_signals = signals::recent(30).map(|v| v.len()).unwrap_or(0);
+    let candidate_channels = channels::all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|ch| ch.state == "candidate")
+        .count();
+    let failing_sources = {
+        let mut known: HashSet<String> =
+            c.feeds.iter().chain(&c.discovery_feeds).cloned().collect();
+        known.extend(c.authors.values().cloned());
+        if c.pulse.is_some()
+            && let Ok(lines) = pulse::lineup(&c)
+        {
+            known.extend(lines.into_iter().map(|l| l.url));
+        }
+        journal::sources(day_ms)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| known.contains(&s.url) && !s.last_ok)
+            .count()
+    };
+    Ok(json!({
+        "now": now_s,
+        "pulse_checked": scan.map(|s| s.0),
+        "pulse_scan": pulse_scan,
+        "pulse_interval": c.pulse.as_ref().map(|p| p.interval_minutes).unwrap_or(0),
+        "pending_likes": pulse::likes()?.values().filter(|(_, a)| a.is_none()).count(),
+        "open_signals": open_signals,
+        "failing_sources": failing_sources,
+        "candidate_channels": candidate_channels,
+        "cost_24h": cost_24h,
+        "eval": eval,
+        "active": active,
+        "feeds": feeds,
+        "jobs": jobs,
+        "manual_jobs": MANUAL,
+        "factory_runs": runs,
+        "paused": paused(),
+        "used": used,
+        "limit": c.daily_calls,
+        "latest": last_published()?,
+        "next": next_slot(&c).to_string(),
+        "stage": stage,
+        "hour": c.hour
+    }))
 }
 pub async fn once() -> Result<()> {
     let _lock = lock("scheduler")?;

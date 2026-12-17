@@ -1,29 +1,30 @@
-//! Кабинет редакции (/desk): цех и статус, стиль и вкус, единый редактор magazine.toml.
+//! Центр управления редакцией (/desk):
+//! - Единый Command Bar с общим статусом, главными действиями и 4 индикаторами здоровья;
+//! - Автоматический блок «Требует внимания» (HITL-утверждения, сбои, проблемные источники);
+//! - 4 ясные вкладки: Процессы · Источники и модели · Стиль и редакция · Конфигурация.
 
 use super::*;
 
 pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     let c = config()?;
     let d = db()?;
-    let sources_cnt: i64 = d.query_row("SELECT COUNT(*) FROM sources", [], |r| r.get(0))?;
+    let issues_cnt: i64 = d.query_row("SELECT COUNT(*) FROM issues", [], |r| r.get(0))?;
     let wire_cnt: i64 = pulse::store()?
         .query_row("SELECT COUNT(*) FROM wire", [], |r| r.get(0))
         .unwrap_or(0);
-    let likes_cnt = pulse::likes().map(|m| m.len()).unwrap_or(0);
-    let issues_cnt: i64 = d.query_row("SELECT COUNT(*) FROM issues", [], |r| r.get(0))?;
     let paused = ops::paused();
-    let state_txt = if paused {
+    let mode_txt = if paused {
         "На паузе"
     } else if scheduled {
-        "Автопилот активен"
+        "Автопилот"
     } else {
         "Ручной режим"
     };
     let toggle_action = if paused { "resume" } else { "pause" };
     let toggle_label = if paused {
-        "Возобновить расписание"
+        "▶ Возобновить"
     } else {
-        "Поставить на паузу"
+        "⏸ Пауза"
     };
 
     let (porfiry_md, xakep_md) = voice::style_files();
@@ -55,15 +56,6 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         }
     }
 
-    let graph_info = match factory::check::analyze(&newsroom::investigation_graph()) {
-        Ok(rep) => format!(
-            "OK · граф porf-newsroom верифицирован ({} состояний, финалов: {})",
-            rep.reachable.len(),
-            rep.finals.len()
-        ),
-        Err(e) => format!("Ошибка графа: {e}"),
-    };
-
     let days = [
         "По понедельникам",
         "По вторникам",
@@ -82,7 +74,16 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     {
         "Подключён"
     } else {
-        "Не настроен (укажите [telegram] в magazine.toml)"
+        "Не настроен"
+    };
+    let alerts_status = match (
+        !c.alerts.webhook_url.trim().is_empty(),
+        !c.alerts.ntfy_url.trim().is_empty(),
+    ) {
+        (true, true) => "Webhook + ntfy",
+        (true, false) => "Webhook",
+        (false, true) => "ntfy",
+        (false, false) => "Только журнал / Telegram",
     };
     let auth_status = if c.server.token.trim().is_empty() {
         format!("Только localhost ({})", c.server.bind)
@@ -100,7 +101,16 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         };
         format!("{} · {} ({})", w.effective_driver(), cmd, w.model)
     };
+    let graph_status = match factory::check::analyze(&newsroom::investigation_graph()) {
+        Ok(rep) => format!(
+            "OK · {} состояний, финалов: {}",
+            rep.reachable.len(),
+            rep.finals.len()
+        ),
+        Err(e) => format!("Ошибка: {e}"),
+    };
 
+    let obs_html = journal_page::obs_panel()?;
     let ideas_html = ideas_panel()?;
     let hour_str = format!("{:02}", c.hour);
     let daily_calls = c.daily_calls;
@@ -109,72 +119,133 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     let config_esc = esc(&fs::read_to_string("magazine.toml").unwrap_or_default());
 
     let body = format!(
-        r#"<div class="cabinet">
-  <div class="cab-top">
-    <div class="cab-top-left">
-      <h1>Кабинет редакции</h1>
-      <span class="cab-state-pill">{state_txt}</span>
+        r#"<div class="cabinet mc-root" data-scheduled="{scheduled}" data-paused="{paused}">
+  <header class="mc-head">
+    <div class="mc-head-left">
+      <h1>Центр управления</h1>
+      <span id="mc-status-badge" class="mc-badge {}"><span class="mc-dot"></span><span id="mc-status-txt">{mode_txt}</span></span>
     </div>
-    <nav class="cab-tabs" role="tablist">
-      <button class="cab-tab" data-cab="overview" aria-pressed="true">Цех и статус</button>
-      <button class="cab-tab" data-cab="editorial" aria-pressed="false">Стиль и вкус</button>
-      <button class="cab-tab" data-cab="config" aria-pressed="false">Конфигурация</button>
-      <a class="cab-jump" href="/journal">Журнал ↗</a>
-    </nav>
-  </div>
+    <div class="mc-head-actions">
+      <button type="button" class="btn-primary" id="mc-open-inv">+ Новое расследование</button>
+      <button type="button" class="btn-ghost" id="mc-build-btn">Собрать выпуск</button>
+      <button type="button" class="btn-ghost" data-control="{toggle_action}">{toggle_label}</button>
+      <a class="cab-jump" href="/journal" title="Сырые логи и запросы моделей">Сырые логи ↗</a>
+    </div>
+  </header>
+
+  <output id="signal" class="mc-toast" role="status"></output>
+
+  <section id="mc-inv-drawer" class="cab-card mc-drawer" hidden>
+    <div class="cab-card-head">
+      <h3>Запустить спецразбор (DarkFactory)</h3>
+      <button type="button" class="btn-sm" id="mc-close-inv">Закрыть ×</button>
+    </div>
+    <p class="muted-sm">Агент сам изучит первоисточники, соберёт досье с проверяемыми цитатами, напишет текст, прогонит ОТК и опубликует материал (или остановится на проверке, если включён <code>require_approval</code>).</p>
+    <form id="investigate" action="/investigate" class="cab-form">
+      <label>Тема или исследовательский вопрос</label>
+      <input required name="topic" placeholder="Например: Главный сдвиг недели и что за ним стоит" maxlength="300">
+      <label>Стартовые HTTPS-ссылки (необязательно, по одной в строке)</label>
+      <textarea name="urls" rows="2" placeholder="https://..." maxlength="2000"></textarea>
+      <div class="cab-actions">
+        <button class="btn-primary">Запустить расследование</button>
+        <output></output>
+      </div>
+    </form>
+  </section>
+
+  <section class="mc-gauges" aria-label="Состояние системы">
+    <div class="mc-gauge" id="g-active">
+      <label>Сейчас в работе</label>
+      <strong id="g-active-val">Простой</strong>
+      <small id="g-active-sub">Все задачи завершены</small>
+    </div>
+    <div class="mc-gauge" id="g-quota">
+      <label>Квота моделей (день)</label>
+      <strong id="g-quota-val">— / {daily_calls}</strong>
+      <div class="mc-bar"><div id="g-quota-bar" style="width:0%"></div></div>
+      <small id="g-quota-sub">Расход за 24ч: —</small>
+    </div>
+    <div class="mc-gauge" id="g-pulse">
+      <label>Пульс и источники</label>
+      <strong id="g-pulse-val">{wire_cnt} в ленте</strong>
+      <small id="g-pulse-sub">Проверка источников…</small>
+    </div>
+    <div class="mc-gauge" id="g-quality">
+      <label>Выпуски и качество ОТК</label>
+      <strong id="g-quality-val">{issues_cnt} вып.</strong>
+      <small id="g-quality-sub">{weekday}, {hour_str}:00</small>
+    </div>
+  </section>
+
+  <section id="mc-attention" class="mc-attention" hidden aria-label="Требует внимания"></section>
+
+  <nav class="cab-tabs mc-tabs" role="tablist">
+    <button class="cab-tab" data-cab="overview" aria-pressed="true">Процессы</button>
+    <button class="cab-tab" data-cab="sources" aria-pressed="false">Источники и модели <span id="tab-src-badge" class="mc-tab-badge" hidden></span></button>
+    <button class="cab-tab" data-cab="editorial" aria-pressed="false">Стиль и редакция</button>
+    <button class="cab-tab" data-cab="config" aria-pressed="false">Конфигурация</button>
+  </nav>
 
   <div class="cab-main">
     <section class="cab-pane" data-pane="overview">
-      <div class="cab-toolbar">
-        <div class="kpi-strip">
-          <span><b>{issues_cnt}</b> выпусков</span>
-          <span><b>{wire_cnt}</b> в ленте</span>
-          <span><b>{sources_cnt}</b> источников</span>
-          <span><b>{likes_cnt}</b> заявок ♥</span>
-        </div>
-        <div class="cab-actions">
-          <form id="build" action="/build" class="inline-form"><button class="btn-primary">Собрать выпуск</button><output></output></form>
-          <button type="button" class="btn-ghost" data-control="{toggle_action}">{toggle_label}</button>
-          <button type="button" class="btn-ghost" data-control="backup">Бэкап</button>
-        </div>
-      </div>
-      <output id="signal" class="cab-signal"></output>
-
-      <div class="cab-two-col">
-        <div class="cab-card">
-          <div class="cab-card-head"><h3>Заказать спецразбор (DarkFactory)</h3><small>ACP + MCP → Beat Sheet → черновик → ОТК</small></div>
-          <form id="investigate" action="/investigate" class="cab-form">
-            <label>Тема или вопрос</label>
-            <input required name="topic" placeholder="Например: Главный сдвиг недели и что за ним стоит" maxlength="300">
-            <label>Стартовые HTTPS-ссылки (опционально)</label>
-            <textarea name="urls" rows="2" placeholder="https://..." maxlength="2000"></textarea>
-            <button class="btn-primary">Запустить расследование</button>
-            <output></output>
-          </form>
-          <div id="factory-runs" class="cab-list"></div>
-          <pre id="live-log" class="live-log"></pre>
-        </div>
-
-        <div class="cab-stack">
+      <div class="mc-split">
+        <div class="mc-col-main">
           <div class="cab-card">
-            <div class="cab-card-head"><h3>Службы и квота</h3><span id="calls" class="mono-sm"></span></div>
-            <div id="runs" class="cab-list"></div>
-            <small id="phase" class="mono-sm"></small>
+            <div class="cab-card-head">
+              <h3>Конвейеры и расследования</h3>
+              <div class="mc-filter-bar" id="mc-run-filters">
+                <button type="button" class="mc-pill" data-rf="all" aria-pressed="true">Все</button>
+                <button type="button" class="mc-pill" data-rf="active" aria-pressed="false">Активные</button>
+                <button type="button" class="mc-pill" data-rf="attention" aria-pressed="false">Нужно внимание</button>
+                <button type="button" class="mc-pill" data-rf="done" aria-pressed="false">Готовые</button>
+              </div>
+            </div>
+            <div id="mc-pipelines" class="mc-pipelines">
+              <p class="muted-sm">Загружаю состояние процессов…</p>
+            </div>
           </div>
-          <div class="cab-card">
-            <div class="cab-card-head"><h3>Система и доставка</h3></div>
-            <dl class="sys-dl">
-              <dt>Выпуск</dt><dd>{weekday}, {hour_str}:00 · лимит {daily_calls}/день</dd>
-              <dt>Модель</dt><dd>{active_model}</dd>
-              <dt>Фабрика</dt><dd>{graph_info}</dd>
-              <dt>Доступ</dt><dd>{auth_status}</dd>
-              <dt>Telegram</dt><dd>{tg_status}</dd>
-              <dt>Фиды</dt><dd><a href="/feed.xml">RSS ↗</a> · <a href="/feed.json">JSON Feed ↗</a> · <a href="/opml.xml">OPML ↗</a> · <a href="/sitemap.xml">Sitemap ↗</a></dd>
-            </dl>
-          </div>
+
+          <details id="mc-stream-details" class="cab-card mc-stream-box">
+            <summary>
+              <span><b>Живой поток событий</b> <span id="mc-stream-count" class="mono-sm"></span></span>
+              <span class="mc-stream-hint">Нажмите, чтобы раскрыть детали в реальном времени</span>
+            </summary>
+            <div class="mc-filter-bar" style="margin:10px 0 8px">
+              <button type="button" class="mc-pill" data-sf="all" aria-pressed="true">Всё</button>
+              <button type="button" class="mc-pill" data-sf="error" aria-pressed="false">Только сбои</button>
+              <a class="btn-sm" href="/journal" style="margin-left:auto">Открыть полный журнал ↗</a>
+            </div>
+            <div id="mc-event-feed" class="mc-event-feed"></div>
+          </details>
         </div>
+
+        <aside class="mc-col-side">
+          <div class="cab-card">
+            <div class="cab-card-head">
+              <h3>Службы и расписание</h3>
+              <button type="button" class="btn-sm" data-control="backup">💾 Бэкап</button>
+            </div>
+            <p class="muted-sm" style="margin-bottom:10px">Любую службу можно запустить вручную в один клик.</p>
+            <div id="mc-services" class="mc-services"></div>
+          </div>
+        </aside>
       </div>
-      {ideas_html}
+    </section>
+
+    <section class="cab-pane" data-pane="sources" hidden>
+      <div id="mc-obs-panel">{obs_html}</div>
+      <section class="cab-card" style="margin-top:16px">
+        <div class="cab-card-head"><h3>Система и доставка</h3></div>
+        <dl class="sys-dl">
+          <dt>Расписание</dt><dd>{weekday}, {hour_str}:00 · лимит {daily_calls} запросов/день</dd>
+          <dt>Модель</dt><dd>{active_model}</dd>
+          <dt>Фабрика</dt><dd>{graph_status}</dd>
+          <dt>Доступ</dt><dd>{auth_status}</dd>
+          <dt>Telegram</dt><dd>{tg_status}</dd>
+          <dt>Алерты</dt><dd>{alerts_status}</dd>
+          <dt>Фиды</dt><dd><a href="/feed.xml">RSS ↗</a> · <a href="/feed.json">JSON Feed ↗</a> · <a href="/opml.xml">OPML ↗</a> · <a href="/sitemap.xml">Sitemap ↗</a></dd>
+        </dl>
+      </section>
     </section>
 
     <section class="cab-pane" data-pane="editorial" hidden>
@@ -202,14 +273,15 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
             </div>
             <div id="feedback-list">{fb_html}</div>
           </div>
+          {ideas_html}
         </div>
       </div>
     </section>
 
     <section class="cab-pane" data-pane="config" hidden>
       <div class="cab-card">
-        <div class="cab-card-head"><h3>magazine.toml</h3><small>Единый источник настроек: профиль издания, рубрики, расписание, Пульс, разведка, роли моделей, сервер</small></div>
-        <p class="mono-sm">Файл проверяется перед сохранением, прежняя версия сохраняется в var/backups.</p>
+        <div class="cab-card-head"><h3>magazine.toml</h3><small>Единый источник настроек: профиль издания, рубрики, расписание, Пульс, роли моделей, алерты, сервер</small></div>
+        <p class="mono-sm">Файл проверяется перед сохранением, прежняя версия автоматически сохраняется в var/backups.</p>
         <form action="/desk/config" class="cab-form">
           <textarea name="toml" class="code-ta" rows="32" spellcheck="false">{config_esc}</textarea>
           <button class="btn-primary">Проверить и сохранить</button>
@@ -218,10 +290,11 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
       </div>
     </section>
   </div>
-</div>"#
+</div>"#,
+        if paused { "is-warn" } else { "is-ok" }
     );
 
-    Ok(shell("Кабинет редакции", body))
+    Ok(shell("Центр управления", body))
 }
 
 #[derive(Deserialize, Default)]
@@ -295,7 +368,7 @@ pub(super) async fn save_config(Form(f): Form<ConfigForm>) -> Response {
         Ok(()) => {
             crate::invalidate_config_cache();
             let _ = crate::config();
-            info!("config", "magazine.toml сохранён из Кабинета");
+            info!("config", "magazine.toml сохранён из Центра управления");
             "Сохранено. Действует со следующей задачи; адрес сервера — после перезапуска."
                 .into_response()
         }

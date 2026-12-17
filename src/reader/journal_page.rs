@@ -95,12 +95,17 @@ fn sources_card(since: i64) -> Result<String> {
     if c.pulse.is_some() {
         known.extend(pulse::lineup(&c)?.into_iter().map(|l| l.url));
     }
-    let rows: String = journal::sources(since)?
-        .iter()
+    let list: Vec<_> = journal::sources(since)?
+        .into_iter()
         .filter(|s| known.contains(&s.url))
+        .collect();
+    let err_cnt = list.iter().filter(|s| !s.last_ok).count();
+    let rows: String = list
+        .iter()
         .map(|s| {
+            let state = if s.last_ok { "ok" } else { "error" };
             format!(
-                r#"<tr class="{}"><td><a href="{url}" target="_blank" rel="noreferrer">{url}</a></td><td>{}/{}</td><td>{} мс</td><td>{}</td><td>{}</td><td class="jn-acts">{}{}</td></tr>"#,
+                r#"<tr class="{}" data-src-state="{state}"><td><a href="{url}" target="_blank" rel="noreferrer">{url}</a></td><td>{}/{}</td><td>{} мс</td><td>{}</td><td>{}</td><td class="jn-acts">{}{}</td></tr>"#,
                 if s.last_ok { "" } else { "error" },
                 s.ok,
                 s.total,
@@ -118,7 +123,8 @@ fn sources_card(since: i64) -> Result<String> {
         })
         .collect();
     Ok(format!(
-        r#"<div class="jn-scroll"><table class="jn-table"><thead><tr><th>Источник</th><th>Успешно</th><th>В среднем</th><th>Последний раз</th><th>Состояние</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>"#
+        r#"<div class="mc-filter-bar"><button type="button" class="mc-pill" data-src-filter="all" aria-pressed="true">Все ({})</button><button type="button" class="mc-pill" data-src-filter="error" aria-pressed="false">С ошибками ({err_cnt})</button></div><div class="jn-scroll"><table class="jn-table"><thead><tr><th>Источник</th><th>Успешно</th><th>В среднем</th><th>Последний раз</th><th>Состояние</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>"#,
+        list.len()
     ))
 }
 fn act(action: &str, url: &str, label: &str) -> String {
@@ -226,6 +232,27 @@ fn eval_card() -> Result<String> {
         &format!("{} / {}", st.total_requests, st.total_tokens),
     );
     Ok(out)
+}
+/// Единая панель наблюдаемости источников, моделей и качества для вкладки `/desk#sources`.
+pub(super) fn obs_panel() -> Result<String> {
+    let day = Local::now().timestamp_millis() - 86_400_000;
+    Ok(format!(
+        r#"<div class="jn-grid">
+<section class="cab-card"><h3>Качество и телеметрия фабрики (30 дней)</h3><div class="cab-list">{}</div></section>
+<section class="cab-card"><h3>Модели и расход за сутки</h3>{}</section>
+<section class="cab-card jn-wide">
+  <div class="cab-card-head"><h3>Реестр источников</h3><small>Найденные разведчиком, добавленные вручную и заглушённые</small></div>
+  <form id="desk-add-src" class="inline-form" style="margin-bottom:10px"><input name="url" required placeholder="Адрес RSS/Atom, запрос Hacker News или owner/repo" aria-label="Новый источник"><button class="btn-sm btn-primary">Подключить</button><output id="desk-src-out"></output></form>
+  {}
+  <details class="cab-details"><summary>Импорт / экспорт OPML</summary><p class="mono-sm"><a href="/opml.xml">Скачать текущий OPML ↗</a></p><form id="desk-opml" action="/opml/import" class="cab-form"><textarea name="opml" rows="3" placeholder="Вставьте содержимое файла .opml…" required></textarea><button class="btn-sm">Импортировать OPML</button><output></output></form></details>
+</section>
+<section class="cab-card jn-wide"><div class="cab-card-head"><h3>Здоровье источников за сутки</h3><small>Нажмите «Тест» для мгновенной проверки доступности</small></div>{}</section>
+</div>"#,
+        eval_card()?,
+        models_card(day)?,
+        registry_card()?,
+        sources_card(day)?
+    ))
 }
 pub(super) fn panels() -> Result<String> {
     let day = Local::now().timestamp_millis() - 86_400_000;

@@ -179,6 +179,10 @@ pub struct RunSummary {
     pub tokens: u64,
     pub started_at: i64,
     pub updated_at: i64,
+    #[serde(default)]
+    pub published_id: String,
+    #[serde(default)]
+    pub completed: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -381,6 +385,18 @@ pub fn rollup_children(conn: &Connection, parent_run_id: &str) -> Result<()> {
 }
 
 fn map_summary(r: &rusqlite::Row) -> rusqlite::Result<RunSummary> {
+    let pub_id: String = r
+        .get::<_, Option<String>>(13)
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let prod_raw: String = r
+        .get::<_, Option<String>>(14)
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let completed: Vec<String> =
+        serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&prod_raw)
+            .map(|m| m.into_keys().collect())
+            .unwrap_or_default();
     Ok(RunSummary {
         run_id: r.get(0)?,
         graph_id: r.get(1)?,
@@ -395,13 +411,16 @@ fn map_summary(r: &rusqlite::Row) -> rusqlite::Result<RunSummary> {
         tokens: r.get::<_, i64>(10)?.max(0) as u64,
         started_at: r.get(11)?,
         updated_at: r.get(12)?,
+        published_id: pub_id,
+        completed,
     })
 }
 
 pub fn list_runs(conn: &Connection, limit: usize) -> Result<Vec<RunSummary>> {
     ensure_schema(conn)?;
     let mut stmt = conn.prepare(
-        "SELECT run_id,graph_id,parent_run_id,title,state,status,note,requests,input_tokens,output_tokens,tokens,started_at,updated_at
+        "SELECT run_id,graph_id,parent_run_id,title,state,status,note,requests,input_tokens,output_tokens,tokens,started_at,updated_at,
+                coalesce(json_extract(bus,'$.data.published_id'),''), produced
          FROM factory_runs ORDER BY updated_at DESC LIMIT ?",
     )?;
     let rows = stmt
@@ -414,10 +433,11 @@ pub fn get_run(conn: &Connection, run_id: &str) -> Result<Option<RunDetail>> {
     ensure_schema(conn)?;
     let row: Option<(RunSummary, String, String)> = conn
         .query_row(
-            "SELECT run_id,graph_id,parent_run_id,title,state,status,note,requests,input_tokens,output_tokens,tokens,started_at,updated_at,bus,produced
+            "SELECT run_id,graph_id,parent_run_id,title,state,status,note,requests,input_tokens,output_tokens,tokens,started_at,updated_at,
+                    coalesce(json_extract(bus,'$.data.published_id'),''), produced, bus
              FROM factory_runs WHERE run_id=?",
             [run_id],
-            |r| Ok((map_summary(r)?, r.get(13)?, r.get(14)?)),
+            |r| Ok((map_summary(r)?, r.get(15)?, r.get(14)?)),
         )
         .optional()?;
     let Some((summary, bus_raw, prod_raw)) = row else {
@@ -439,7 +459,8 @@ pub fn get_run(conn: &Connection, run_id: &str) -> Result<Option<RunDetail>> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut ch_stmt = conn.prepare(
-        "SELECT run_id,graph_id,parent_run_id,title,state,status,note,requests,input_tokens,output_tokens,tokens,started_at,updated_at
+        "SELECT run_id,graph_id,parent_run_id,title,state,status,note,requests,input_tokens,output_tokens,tokens,started_at,updated_at,
+                coalesce(json_extract(bus,'$.data.published_id'),''), produced
          FROM factory_runs WHERE parent_run_id=? ORDER BY started_at ASC",
     )?;
     let children = ch_stmt

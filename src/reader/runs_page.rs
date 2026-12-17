@@ -1,11 +1,13 @@
-//! Визуальный инспектор прогонов Тёмной Фабрики (/runs/{id}):
-//! SVG-схема графа, дочерние прогоны, пошаговый журнал `factory_steps`,
-//! инспектор `ScalarBus` и артефактов, кнопки отмены и перезапуска.
+//! Живой инспектор прогонов Тёмной Фабрики (/runs/{id}):
+//! - Контекстный баннер действия (HITL-утверждение с превью, повтор при сбое, ссылка на статью);
+//! - Визуальный прогресс-степпер стадий на русском языке;
+//! - Читаемые сводки артефактов (Досье, Черновик, ОТК) + сворачиваемый сырой JSON;
+//! - Живое автообновление через SSE (`/runs/{id}/fragment`).
 
 use super::*;
 use crate::factory::runtime::{self, RunDetail, StepLog};
 use chrono::DateTime;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 fn fmt_ts(secs: i64) -> String {
     DateTime::from_timestamp(secs, 0)
@@ -15,21 +17,81 @@ fn fmt_ts(secs: i64) -> String {
         .to_string()
 }
 
-fn graph_nodes(graph_id: &str) -> Vec<&'static str> {
+fn fmt_dur(secs: i64) -> String {
+    let s = secs.max(0);
+    if s < 60 {
+        format!("{s} с")
+    } else if s < 3600 {
+        format!("{} м {} с", s / 60, s % 60)
+    } else {
+        format!("{} ч {} м", s / 3600, (s % 3600) / 60)
+    }
+}
+
+fn status_meta(st: &str) -> (&'static str, &'static str) {
+    match st {
+        "running" => ("В работе", "is-run"),
+        "done" => ("Готово", "is-ok"),
+        "waiting_human" => ("Ждёт проверки", "is-warn"),
+        "approved" => ("Утверждено", "is-run"),
+        "rejected" => ("Отклонено ОТК", "is-err"),
+        "error" => ("Ошибка", "is-err"),
+        "interrupted" => ("Прервано", "is-warn"),
+        "cancelled" => ("Отменено", "is-muted"),
+        _ => ("Неизвестно", "is-muted"),
+    }
+}
+
+fn stage_label(state: &str) -> &'static str {
+    match state {
+        "ingest" => "Стартовые источники",
+        "field_report" => "Полевая разведка",
+        "verify_vault" => "Проверка цитат",
+        "viable_check" => "Отбор (Kill Switch)",
+        "beat_sheet" => "Драматургия",
+        "draft" => "Черновик",
+        "qa_loop" => "Цикл ОТК",
+        "lint_check" => "Линтер стиля",
+        "factcheck" => "Фактчекер",
+        "qa_gate" => "Вердикт ОТК",
+        "qa_route" => "Маршрут ОТК",
+        "surgical_fix" => "Точечная правка",
+        "final_route" => "Итог проверки",
+        "polish" => "Заголовок и лид",
+        "approval_check" => "Проверка HITL",
+        "human_review" => "Ручное утверждение",
+        "publish" => "Публикация",
+        "gather" => "Сбор лент",
+        "ideas" => "Планёрка (20 идей)",
+        "plan" => "План номера",
+        "write" => "Написание статей",
+        "extras" => "Очерки и лайки",
+        "cover" => "Обложка и вычитка",
+        "audit" => "Аудит источников",
+        "search" => "Поиск новых лент",
+        "probe" => "Проверка кандидатов",
+        "found" => "Отбор находок",
+        "connect" => "Подключение",
+        "done" => "Завершено",
+        "rejected" => "Отклонено",
+        "idle" => "Без изменений",
+        _ => "Этап",
+    }
+}
+
+fn graph_stages(graph_id: &str) -> Vec<&'static str> {
     match graph_id {
         "porf-edition" => vec![
             "gather", "ideas", "plan", "write", "extras", "cover", "publish", "done",
         ],
-        "porf-scout" => vec!["audit", "search", "probe", "found", "connect", "done"],
+        "porf-scout" => vec!["audit", "search", "probe", "connect", "done"],
         _ => vec![
             "ingest",
             "field_report",
             "verify_vault",
-            "viable_check",
             "beat_sheet",
             "draft",
             "qa_loop",
-            "final_route",
             "polish",
             "human_review",
             "publish",
@@ -38,8 +100,8 @@ fn graph_nodes(graph_id: &str) -> Vec<&'static str> {
     }
 }
 
-fn render_dag_svg(detail: &RunDetail) -> String {
-    let nodes = graph_nodes(&detail.summary.graph_id);
+fn render_stepper(detail: &RunDetail) -> String {
+    let stages = graph_stages(&detail.summary.graph_id);
     let done_states: HashSet<&str> = detail
         .steps
         .iter()
@@ -49,46 +111,135 @@ fn render_dag_svg(detail: &RunDetail) -> String {
     let cur = detail.summary.state.as_str();
     let st = detail.summary.status.as_str();
 
-    let w = 114usize;
-    let gap = 18usize;
-    let total_w = nodes.len() * (w + gap) + 16;
-    let mut svg = format!(
-        r#"<div class="dag-wrap"><svg viewBox="0 0 {total_w} 68" class="dag-svg" role="img" aria-label="Граф {}">"#,
-        esc(&detail.summary.graph_id)
-    );
-    for (idx, name) in nodes.iter().enumerate() {
-        let x = 8 + idx * (w + gap);
-        let fill = if *name == cur {
+    let mut html = String::from(r#"<div class="run-stepper">"#);
+    for (idx, name) in stages.iter().enumerate() {
+        let is_cur = *name == cur
+            || (*name == "qa_loop"
+                && matches!(
+                    cur,
+                    "lint_check" | "factcheck" | "qa_gate" | "qa_route" | "surgical_fix"
+                ));
+        let is_done =
+            !is_cur && (done_states.contains(name) || detail.produced.contains_key(*name));
+        let cls = if is_cur {
             match st {
-                "done" => "#15803d",
-                "error" | "rejected" | "cancelled" | "interrupted" => "#b91c1c",
-                _ => "#5031bf",
+                "done" => "st-done",
+                "waiting_human" => "st-warn",
+                "error" | "rejected" | "cancelled" | "interrupted" => "st-err",
+                _ => "st-active",
             }
-        } else if done_states.contains(name) || detail.produced.contains_key(*name) {
-            "#15803d"
+        } else if is_done {
+            "st-done"
         } else {
-            "#71717a"
+            "st-wait"
         };
-        if idx + 1 < nodes.len() {
-            let x1 = x + w;
-            let x2 = x1 + gap;
-            let _ = write!(
-                svg,
-                r#"<line x1="{x1}" y1="34" x2="{x2}" y2="34" stroke="currentColor" stroke-opacity=".35" stroke-width="2"/>"#
-            );
-        }
-        let cx = x + w / 2;
+        let icon = match cls {
+            "st-done" => "✓",
+            "st-active" => "●",
+            "st-warn" => "⏸",
+            "st-err" => "✕",
+            _ => "",
+        };
+        let num = idx + 1;
         let _ = write!(
-            svg,
-            r#"<rect x="{x}" y="14" width="{w}" height="40" rx="8" fill="{fill}" fill-opacity=".14" stroke="{fill}" stroke-width="1.8"/><text x="{cx}" y="38" text-anchor="middle" font-size="11" font-family="monospace" fill="{fill}">{}</text>"#,
-            esc(name)
+            html,
+            r#"<div class="rs-node {cls}"><span class="rs-num">{icon}</span><b>{}</b><small>{num}. {name}</small></div>"#,
+            stage_label(name)
         );
     }
-    svg.push_str("</svg></div>");
-    svg
+    html.push_str("</div>");
+    html
 }
 
-fn artifact_blocks(run_id: &str) -> String {
+fn preview_summary_cards(run_id: &str) -> (Option<(String, String)>, String) {
+    let root = std::path::Path::new("var/factory").join(run_id);
+    if !root.is_dir() {
+        return (None, String::new());
+    }
+    let mut cards = String::new();
+    let mut preview: Option<(String, String)> = None;
+
+    // 1. Source Vault summary
+    if let Ok(raw) = fs::read_to_string(root.join("vault/dossier.json"))
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        let srcs = v["sources"].as_array().map_or(0, Vec::len);
+        let finds = v["findings"].as_array().map_or(0, Vec::len);
+        let viable = v["viable"].as_bool().unwrap_or(true);
+        let _ = write!(
+            cards,
+            r#"<div class="art-sum-card"><label>Досье (Source Vault)</label><b>{srcs} источников · {finds} цитат</b><small>{}</small></div>"#,
+            if viable {
+                "Проверено дословным поиском"
+            } else {
+                v["reject_reason"]
+                    .as_str()
+                    .unwrap_or("Отклонено Kill Switch")
+            }
+        );
+    }
+
+    // 2. Story draft / polish preview
+    let mut title = String::new();
+    let mut lead = String::new();
+    let mut blocks = 0usize;
+    if let Ok(raw) = fs::read_to_string(root.join("draft/story.json"))
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        title = v["title"].as_str().unwrap_or_default().to_owned();
+        lead = v["lead"].as_str().unwrap_or_default().to_owned();
+        blocks = v["blocks"].as_array().map_or(0, Vec::len);
+    }
+    if let Ok(raw) = fs::read_to_string(root.join("polish/polish.json"))
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        if let Some(t) = v["title"].as_str().filter(|s| !s.is_empty()) {
+            title = t.to_owned();
+        }
+        if let Some(l) = v["lead"].as_str().filter(|s| !s.is_empty()) {
+            lead = l.to_owned();
+        }
+    }
+    if !title.is_empty() {
+        preview = Some((title.clone(), lead.clone()));
+        let _ = write!(
+            cards,
+            r#"<div class="art-sum-card"><label>Материал ({blocks} блоков)</label><b>{}</b><small>{}</small></div>"#,
+            esc(&cut(&title, 90)),
+            esc(&cut(&lead, 140))
+        );
+    }
+
+    // 3. Latest QA gate verdict (find highest iteration dir)
+    let mut latest_gate = None;
+    for iter in (0..6).rev() {
+        let p = root.join(format!("qa_gate/{iter}/gate.json"));
+        if let Ok(raw) = fs::read_to_string(&p)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            latest_gate = Some((iter + 1, v));
+            break;
+        }
+    }
+    if let Some((iter, v)) = latest_gate {
+        let blocking = v["blocking"].as_u64().unwrap_or(0);
+        let fc_sum = v["factcheck"]["summary"].as_str().unwrap_or_default();
+        let _ = write!(
+            cards,
+            r#"<div class="art-sum-card"><label>Вердикт ОТК (круг {iter})</label><b>{}</b><small>{}</small></div>"#,
+            if blocking == 0 {
+                "Принято · 0 ошибок".into()
+            } else {
+                format!("Блокирующих замечаний: {blocking}")
+            },
+            esc(&cut(fc_sum, 140))
+        );
+    }
+
+    (preview, cards)
+}
+
+fn raw_artifact_blocks(run_id: &str) -> String {
     let root = std::path::Path::new("var/factory").join(run_id);
     if !root.is_dir() {
         return String::new();
@@ -122,48 +273,86 @@ fn artifact_blocks(run_id: &str) -> String {
     out
 }
 
-pub(super) fn page(run_id: &str) -> Result<Html<String>> {
+pub(super) fn body_fragment(run_id: &str) -> Result<String> {
     let d = db()?;
     let Some(detail) = runtime::get_run(&d, run_id)? else {
         bail!("Прогон '{run_id}' не найден");
     };
     let s = &detail.summary;
-    let dur = (s.updated_at - s.started_at).max(0);
-    let actions = {
-        let mut a = String::new();
-        if s.status == "waiting_human" {
-            let _ = write!(
-                a,
-                r#"<button type="button" class="btn-primary" data-run-act="approve" data-run-id="{}">Утвердить и продолжить</button>"#,
+    let now_ts = Local::now().timestamp();
+    let dur = if s.status == "running" {
+        now_ts - s.started_at
+    } else {
+        s.updated_at - s.started_at
+    };
+    let (status_txt, status_cls) = status_meta(&s.status);
+    let (preview, summary_cards) = preview_summary_cards(&s.run_id);
+
+    // Context-aware top action banner (LangGraph Studio / Temporal style)
+    let banner = match s.status.as_str() {
+        "waiting_human" => {
+            let prev_html = preview
+                .as_ref()
+                .map(|(t, l)| format!(r#"<p class="hitl-prev"><b>{}</b> — {}</p>"#, esc(t), esc(l)))
+                .unwrap_or_default();
+            format!(
+                r#"<section class="mc-banner is-warn"><div><label>Требуется решение редактора (HITL)</label><h3>{}</h3>{prev_html}</div><div class="cab-actions"><button type="button" class="btn-primary" data-run-act="approve" data-run-id="{}">✓ Утвердить и опубликовать</button><button type="button" class="btn-ghost" data-run-act="cancel" data-run-id="{}">Отменить</button></div></section>"#,
+                esc(if s.note.is_empty() {
+                    "Материал готов к публикации и ждёт вашего подтверждения"
+                } else {
+                    &s.note
+                }),
+                esc(&s.run_id),
                 esc(&s.run_id)
-            );
+            )
         }
-        if s.status == "running" {
-            let _ = write!(
-                a,
-                r#"<button type="button" class="btn-ghost" data-run-act="cancel" data-run-id="{}">Остановить</button>"#,
-                esc(&s.run_id)
+        "running" => format!(
+            r#"<section class="mc-banner is-run"><div><label>Выполняется прямо сейчас</label><h3>Этап: {} ({}) · идёт {}</h3><p id="run-live-msg" class="muted-sm">{}</p></div><div class="cab-actions"><button type="button" class="btn-ghost" data-run-act="cancel" data-run-id="{}">⏹ Остановить</button></div></section>"#,
+            stage_label(&s.state),
+            esc(&s.state),
+            fmt_dur(dur),
+            esc(if s.note.is_empty() {
+                "Обновляется автоматически по SSE…"
+            } else {
+                &s.note
+            }),
+            esc(&s.run_id)
+        ),
+        "error" | "interrupted" | "cancelled" | "rejected" => {
+            let can_retry = matches!(
+                s.graph_id.as_str(),
+                "porf-newsroom" | "porf-edition" | "porf-scout"
             );
+            let retry_btn = if can_retry {
+                format!(
+                    r#"<button type="button" class="btn-primary" data-run-act="retry" data-run-id="{}">↻ Продолжить с места сбоя</button>"#,
+                    esc(&s.run_id)
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                r#"<section class="mc-banner is-err"><div><label>{status_txt} на этапе «{}»</label><h3>{}</h3></div><div class="cab-actions">{retry_btn}</div></section>"#,
+                stage_label(&s.state),
+                esc(if s.note.is_empty() {
+                    "Выполнение остановлено"
+                } else {
+                    &s.note
+                })
+            )
         }
-        if matches!(
-            s.status.as_str(),
-            "error" | "interrupted" | "cancelled" | "rejected"
-        ) && matches!(
-            s.graph_id.as_str(),
-            "porf-newsroom" | "porf-edition" | "porf-scout"
-        ) {
-            let _ = write!(
-                a,
-                r#"<button type="button" class="btn-primary" data-run-act="retry" data-run-id="{}">Продолжить с места сбоя</button>"#,
-                esc(&s.run_id)
-            );
-        }
-        a
+        "done" if !s.published_id.is_empty() => format!(
+            r#"<section class="mc-banner is-ok"><div><label>Материал опубликован</label><h3>Прогон завершён за {} ({} запросов, {} токенов)</h3></div><div class="cab-actions"><a class="btn-primary btn-link" href="/read/{}">Читать статью ↗</a></div></section>"#,
+            fmt_dur(dur),
+            s.requests,
+            s.tokens,
+            esc(&s.published_id)
+        ),
+        _ => String::new(),
     };
 
     let mut step_rows = String::new();
     let mut prev_ts = s.started_at;
-    let mut step_counts: HashMap<&str, usize> = HashMap::new();
     for StepLog {
         state,
         instance,
@@ -173,17 +362,17 @@ pub(super) fn page(run_id: &str) -> Result<Html<String>> {
         ..
     } in &detail.steps
     {
-        *step_counts.entry(state.as_str()).or_default() += 1;
         let dt = (stamp - prev_ts).max(0);
         prev_ts = *stamp;
+        let (st_txt, _) = status_meta(status);
         let _ = write!(
             step_rows,
-            r#"<tr class="{}"><td>{}</td><td><code>{}</code></td><td>{}</td><td>+{dt} с</td><td>{}</td><td>{}</td></tr>"#,
+            r#"<tr class="{}"><td>{}</td><td><b>{}</b> <code class="mono-sm">{}</code></td><td>{}</td><td>+{dt} с</td><td>{st_txt}</td><td>{}</td></tr>"#,
             esc(status),
             fmt_ts(*stamp),
+            stage_label(state),
             esc(state),
             esc(instance),
-            esc(status),
             esc(note)
         );
     }
@@ -191,22 +380,30 @@ pub(super) fn page(run_id: &str) -> Result<Html<String>> {
     let mut children_html = String::new();
     if !detail.children.is_empty() {
         children_html.push_str(
-            r#"<section class="cab-card"><h3>Дочерние прогоны статей</h3><table class="jn-table"><thead><tr><th>Прогон</th><th>Сюжет</th><th>Состояние</th><th>Статус</th><th>Запросы / токены</th></tr></thead><tbody>"#,
+            r#"<section class="cab-card"><h3>Статьи внутри выпуска</h3><table class="jn-table"><thead><tr><th>Сюжет</th><th>Этап</th><th>Статус</th><th>Запросы / токены</th><th></th></tr></thead><tbody>"#,
         );
         for ch in &detail.children {
+            let (cst, ccls) = status_meta(&ch.status);
+            let art_link = if !ch.published_id.is_empty() {
+                format!(
+                    r#"<a href="/read/{}">Статья ↗</a> · "#,
+                    esc(&ch.published_id)
+                )
+            } else {
+                String::new()
+            };
             let _ = write!(
                 children_html,
-                r#"<tr class="{}"><td><a href="/runs/{}">{}</a></td><td>{}</td><td><code>{}</code></td><td>{}</td><td>{} / {} ({}+{})</td></tr>"#,
+                r#"<tr class="{}"><td><a href="/runs/{}"><b>{}</b></a></td><td>{}</td><td><span class="mc-badge {ccls}">{cst}</span></td><td>{} / {} ({}+{})</td><td>{art_link}<a href="/runs/{}">Инспектор →</a></td></tr>"#,
                 esc(&ch.status),
-                esc(&ch.run_id),
                 esc(&ch.run_id),
                 esc(&ch.title),
-                esc(&ch.state),
-                esc(&ch.status),
+                stage_label(&ch.state),
                 ch.requests,
                 ch.tokens,
                 ch.input_tokens,
-                ch.output_tokens
+                ch.output_tokens,
+                esc(&ch.run_id)
             );
         }
         children_html.push_str("</tbody></table></section>");
@@ -216,62 +413,74 @@ pub(super) fn page(run_id: &str) -> Result<Html<String>> {
         String::new()
     } else {
         format!(
-            r#" · <a href="/runs/{}">Родительский прогон ↗</a>"#,
+            r#" · <a href="/runs/{}">← К выпуску</a>"#,
             esc(&s.parent_run_id)
         )
     };
-    let dag = render_dag_svg(&detail);
+    let stepper = render_stepper(&detail);
     let bus_json = serde_json::to_string_pretty(&detail.bus).unwrap_or_default();
-    let artifacts = artifact_blocks(&s.run_id);
+    let raw_artifacts = raw_artifact_blocks(&s.run_id);
+    let summary_section = if summary_cards.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<section class="art-sum-grid">{summary_cards}</section>"#)
+    };
 
-    let body = format!(
-        r#"<div class="cabinet">
-  <div class="cab-top">
-    <div class="cab-top-left">
+    Ok(format!(
+        r#"<header class="mc-head">
+    <div class="mc-head-left">
       <h1>{}</h1>
-      <span class="cab-state-pill {}">{}</span>
+      <span class="mc-badge {status_cls}"><span class="mc-dot"></span>{status_txt}</span>
     </div>
-    <div class="cab-actions">
-      {actions}
-      <a class="cab-jump" href="/desk">← Кабинет</a>
-      <a class="cab-jump" href="/journal">Журнал ↗</a>
+    <div class="mc-head-actions">
+      <a class="cab-jump" href="/desk">← Центр управления</a>
+      <a class="cab-jump" href="/journal">Сырые логи ↗</a>
     </div>
-  </div>
-  <output id="run-act-out" class="cab-signal"></output>
+  </header>
+  <output id="run-act-out" class="mc-toast" role="status"></output>
+  {banner}
   <section class="cab-card">
     <div class="cab-card-head">
-      <h3>Граф <code>{}</code> · <code>{}</code>{parent_link}</h3>
-      <span class="mono-sm">старт {} · длительность {dur} с · запросов {} · токенов {} (in {} / out {})</span>
+      <h3>Ход выполнения{parent_link}</h3>
+      <span class="mono-sm">старт {} · {} · запросов {} · токенов {} (in {} / out {})</span>
     </div>
-    {dag}
-    <p class="muted-sm">{}</p>
+    {stepper}
   </section>
+  {summary_section}
   {children_html}
   <section class="cab-card">
-    <div class="cab-card-head"><h3>Шаги выполнения (factory_steps)</h3><small>всего записей: {}</small></div>
-    <div class="jn-scroll"><table class="jn-table"><thead><tr><th>Время</th><th>Состояние</th><th>Экземпляр</th><th>Δ</th><th>Статус</th><th>Заметка</th></tr></thead><tbody>{step_rows}</tbody></table></div>
+    <div class="cab-card-head"><h3>Хронология шагов</h3><small>всего записей: {}</small></div>
+    <div class="jn-scroll"><table class="jn-table"><thead><tr><th>Время</th><th>Этап</th><th>Круг</th><th>Δ</th><th>Статус</th><th>Результат</th></tr></thead><tbody>{step_rows}</tbody></table></div>
   </section>
-  <section class="cab-card">
-    <h3>Артефакты и шина скаляров</h3>
+  <details class="cab-card cab-details">
+    <summary><b>Технические артефакты и шина скаляров (для отладки)</b></summary>
     <details class="cab-details"><summary><b>ScalarBus (config / data / retries)</b></summary><pre class="live-log">{}</pre></details>
-    {artifacts}
-  </section>
-</div>"#,
+    {raw_artifacts}
+  </details>"#,
         esc(&s.title),
-        esc(&s.status),
-        esc(&s.status),
-        esc(&s.graph_id),
-        esc(&s.run_id),
         fmt_ts(s.started_at),
+        fmt_dur(dur),
         s.requests,
         s.tokens,
         s.input_tokens,
         s.output_tokens,
-        esc(&s.note),
         detail.steps.len(),
         esc(&bus_json)
+    ))
+}
+
+pub(super) fn page(run_id: &str) -> Result<Html<String>> {
+    let d = db()?;
+    let Some(detail) = runtime::get_run(&d, run_id)? else {
+        bail!("Прогон '{run_id}' не найден");
+    };
+    let frag = body_fragment(run_id)?;
+    let body = format!(
+        r#"<div class="cabinet run-inspector" data-inspect-run="{}" data-run-status="{}">{frag}</div>"#,
+        esc(run_id),
+        esc(&detail.summary.status)
     );
-    Ok(shell(&format!("Прогон {}", s.run_id), body))
+    Ok(shell(&format!("Прогон · {}", detail.summary.title), body))
 }
 
 pub(super) async fn cancel(Route(id): Route<String>) -> Response {
