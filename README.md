@@ -1,120 +1,78 @@
-# PORF
+# PorfCMS (`porf`)
 
-**Personal Observatory for Research & Features** — self-hosted движок AI-генеративных онлайн-СМИ и взрослая AI-CMS на Rust. В одном компактном исполняемом файле живут редакционный цех на базе [**Millwright**](https://github.com/bes-dev/millwright) (`millwright-core` + `millwright-drivers`, Kam–Ullman статический верификатор, Model Stylesheets, ACP v1 / OpenAI), тонкий шлюз входящих сигналов от внешнего монитора [**Seismograph**](https://github.com/bes-dev/seismograph) (`POST /api/seismograph/signal` + опциональный pull по `pulse.seismograph_url`), планировщик, SQLite (пул WAL-соединений + FTS5), PNG-генератор OpenGraph-карточек и модульное веб-приложение. Node и Python для запуска не нужны.
+**PorfCMS** — чистая, self-hosted **Agent-Native Publishing Platform** на Rust (zero-LLM coupling, 11 крейтов без внешних git-зависимостей, без Node и Python).
 
-[Эксплуатация и серверный деплой (Docker / Caddy / systemd)](deploy/DEPLOY.md) · [Хостинг и бэкапы](docs/hosting.md) · [Пульс, сюжеты и сигналы](docs/pulse.md) · [Движок DarkFactory и ACP](docs/darkfactory.md)
+В архитектуре экосистемы каждый контур живёт своей жизнью и общается через строгие контракты:
+- **[Seismograph](https://github.com/bes-dev/seismograph)** (`seismo`) — автономный 24/7 радар сигналов и аномалий интернета; пишет в свою зону PorfCMS (`role: seismograph` → `POST /api/seismograph/signal` и `POST /api/v1/breaking`).
+- **[Millwright](https://github.com/bes-dev/millwright)** (`mill`) — автономный движок фабрик и оркестратор AI-агентов (запускается по расписанию, сигналам Seismograph или исходящим вебхукам PorfCMS); управляет контентом через 27-инструментный Publishing MCP / REST `/api/v1/*`.
+- **PorfCMS** (`porf`) — нейтральная, сверхбыстрая CMS (SQLite WAL pool + FTS5 + Axum + pure-Rust OG PNG + EPUB3 + Email/Telegram), которой на равных управляют люди (`/desk`) и внешние AI-агенты (`MCP`, `ACP v1`, `REST /api/v1/*`).
 
-[Голос редакции](docs/porfiry.md) · [Эталонные примеры стиля](docs/xakep_examples.md)
+```text
+  [Seismograph 24/7] ──(Bearer role=seismograph)──▶ POST /api/seismograph/signal + /api/v1/breaking
+          │                                                       │
+     (Orders/Alerts)                                        [ PorfCMS ]
+          ▼                                                       │  ▲
+  [Millwright / Agents] ◀──(HMAC-SHA256 Webhooks)─────────────────┘  │
+          └──────────────(27-tool MCP / REST / ACP v1, RBAC)─────────┘
+```
 
-## Как читать
+[Эксплуатация и серверный деплой (Docker / Caddy / systemd)](deploy/DEPLOY.md) · [Хостинг и бэкапы](docs/hosting.md) · [Пульс и сигналы](docs/pulse.md) · [Голос редакции](docs/porfiry.md) · [Эталоны стиля](docs/xakep_examples.md)
 
-[Главная](http://127.0.0.1:47853/) объединяет обложку свежего номера, колонку редактора, новые эссе и живую ленту Пульса с кластеризацией сюжетов, Blindspot-индикаторами и сигналами. Каждый [выпуск](http://127.0.0.1:47853/archive) доступен отдельно с письмом редактора и выгрузкой в EPUB3 (`/issue/{n}/epub`, включая цитаты и SVG-диаграммы).
+## Возможности PorfCMS v0.2.0
 
-Поиск (`/search`) использует FTS5 BM25-ранжирование со сниппетами и охватывает статьи, рубрики, колонки, эссеистов, переводы и ленту Пульса. На странице [Полка](/saved) доступен экспорт заметок и цитат в Markdown (`/saved/notes.md`). Для подписчиков и соцсетей работают:
-- полнотекстовый RSS (`/feed.xml` и `/feed/{section}.xml`), JSON Feed 1.1 (`/feed.json`), OPML (`/opml.xml` + импорт);
-- SEO-разметка (`OpenGraph`, `JSON-LD NewsArticle` с `image`/`dateModified`/`publisher.logo`, ЧПУ-слаги `/a/{slug}` с автоматическими 301-редиректами, `/sitemap.xml`, **Google News Sitemap** `/news-sitemap.xml` за 48ч, `/robots.txt`, `/manifest.webmanifest`);
-- **Agent-Native PorfCMS**: **23-инструментный Publishing MCP** (`porf mcp-publish` + `POST /mcp/publish`), **Publisher ACP v1 агент** (`porf acp`), зеркальный **REST JSON API `/api/v1/*`** с OpenAPI 3.1 (`/api/v1/openapi.json`), идемпотентное создание черновиков (`idempotency_key`), оптимистичные блокировки (`version`), точечная правка блоков (`patch_block`), Quality Gate линтер как сервис (`/api/v1/lint`), AI-читаемый Markdown (`/llms.txt`, `/llms-full.txt`, `/a/{slug}.md`) и исходящие HMAC-подписанные **Webhooks** (`/desk/webhooks`) для двусторонней связи с Millwright;
-- встроенный pure-Rust генератор **1200×630 PNG-карточек** для Telegram/X/LinkedIn (`/og/{id}.png` и `/og/site.png`) с LRU-кэшем, `ETag` и кэшированием;
-- подписки с Double Opt-In, безопасной `POST`-отпиской (RFC 8058 `List-Unsubscribe-Post`) и идемпотентным журналом доставки (`[email]` — Resend / Postmark / Webhook, `/subscribe`, `/subscribe/confirm/{token}`, `/unsubscribe/{token}`).
+### 1. Agent-Native Publishing Layer
+- **27-инструментный Publishing MCP** (`porf mcp-publish` по stdio и `POST /mcp/publish` по JSON-RPC 2.0): контекст редакции (`porf_editorial_context` со стайлгайдом, правилами рубрик, уроками стиля и сюжетными линиями), идемпотентное создание черновиков (`idempotency_key`), оптимистичные блокировки (`expected_version` → `409 Conflict`), хирургическая правка блоков (`replace|insert|append|delete`), Quality Gate анти-слоп линтер как сервис (`porf_lint_draft`), таксономия (теги/серии/авторы), витрина главной и плашка срочных новостей, медиатека, статические страницы, редиректы, ответы на заметки читателей (`porf_list_notes` / `porf_reply_note`), кросспостинг (`porf_crosspost`), аналитика и управление вебхуками.
+- **Publisher ACP v1** (`porf acp`) — стандартный Agent Client Protocol v1 over stdio поверх Publishing MCP.
+- **Зеркальный REST JSON API (`/api/v1/*`) + OpenAPI 3.1** (`/api/v1/openapi.json`): `/api/v1/context`, `/api/v1/search`, `/api/v1/analytics`, `/api/v1/articles`, `/api/v1/articles/{id}`, `/api/v1/articles/{id}/blocks`, `/api/v1/lint`, `/api/v1/breaking`, `/api/v1/webhooks`.
+- **AI-Readable Web Surface**: `/llms.txt`, `/llms-full.txt`, чистый Markdown с YAML frontmatter и первоисточниками по `/a/{slug}.md` (и content negotiation `Accept: text/markdown`).
+- **Исходящие HMAC-SHA256 Webhooks (`/desk/webhooks`)**: подписанные заголовком `X-Porf-Signature: sha256=...` и `X-Porf-Event` события `article.created`, `article.updated`, `article.status_changed`, `article.published`, `article.commented`, `signal.received`, `signal.liked`, `investigation.requested`, `edition.requested`.
 
-## Редакционная линия
+### 2. Multi-Producer RBAC и аудит (`/desk/access`)
+Каждый человек, агент или внешний сервис получает собственный scoped Bearer-токен (в БД хранится только SHA-256) с жёсткой изоляцией прав:
+- `admin` — полный доступ, выпуск/отзыв токенов, `magazine.toml`.
+- `editor` — контент, очередь утверждения, витрина главной, таксономия, медиа, рассылки.
+- `reviewer` — чтение и утверждение материалов (`/desk/approve/{id}`, заметки).
+- `api_agent` — полный доступ к Publishing MCP (`/mcp/publish`) и REST `/api/v1/*`.
+- `draft_agent` — **строгий барьер публикации**: может создавать и редактировать только `draft` и `review`, физически заблокирован (`403 Forbidden` / JSON-RPC `-32003`) от прямой публикации, отложенной публикации, витрины главной и кросспостинга.
+- `seismograph` — выделенная зона приёма сигналов (`POST /api/seismograph/signal`) и обновления плашки срочных новостей (`POST /api/v1/breaking`).
 
-[Записная книжка](http://127.0.0.1:47853/notebook) объединяет еженедельные авторские колонки, вопрос к следующему номеру, рекомендации эссеистов и тематические маршруты. Список `topics` в `magazine.toml` задаёт для каждого направления вопрос, запрос к научному каталогу и ключевые слова. В дополнение к постоянным рубрикам в номер попадает тема с наименьшим числом предыдущих публикаций.
+### 3. Взрослое издание для читателей
+- **Главная витрина (`/`) и конструктор (`/desk/frontpage`)**: настраиваемая сетка (Lead + Top picks + Breaking banner + Пиннинг), страницы тегов (`/tags`, `/tag/{slug}`), серий (`/series/{slug}`), авторов (`/authors`, `/author/{slug}`), статических страниц (`/p/{slug}`) и выпусков (`/archive`, `/issue/{n}`, EPUB3 `/issue/{n}/epub`).
+- **Центр управления (`/desk`)**: очередь утверждения (`review` / `draft` / `scheduled`) с публикацией в 1 клик, кнопка заказа материала/выпуска внешним фабрикам через webhook, журнал аудита действий людей и агентов, живой SSE-поток событий (`/stream/events`), приватная аналитика читаемости без кук и трекеров.
+- **Пульс (`/pulse`)**: витрина сигналов Seismograph и оперативной ленты с фильтрами, закладками и сердечком ♥ (отправляет webhook `signal.liked` внешним агентам).
+- **SEO, фиды и доставка**: FTS5 BM25-поиск (`/search`), RSS (`/feed.xml`, `/feed/{section}`), JSON Feed 1.1 (`/feed.json`), OPML (`/opml.xml`), `sitemap.xml`, **Google News Sitemap** (`/news-sitemap.xml`), JSON-LD `NewsArticle`, авто-301 редиректы при смене слага, pure-Rust **1200×630 OG PNG** (`/og/{id}.png`), Email Double Opt-In + RFC 8058 `List-Unsubscribe-Post` (Resend / Postmark / Webhook, отправка выпуска в 1 клик из `/desk/newsletters`) и Telegram-бот.
 
-В каждом номере постоянные рубрики идут в порядке из `sections`. Жанр, подсказки планёрке, целевой объём (`words`), свежесть (`fresh_days`) и минимум разных первоисточников (`min_sources`) задаются в `[section_rules."Рубрика"]`. Правила анти-слоп линтера настраиваются в `[lint]`.
-
-[Памятка голоса](docs/porfiry.md) и [эталонные few-shot примеры](docs/xakep_examples.md) читаются с диска (или встраиваются как резерв) и редактируются прямо на вкладке «Стиль и редакция» в Кабинете. Любую опубликованную статью можно отредактировать в [Редакторе статей](/desk/edit/{id}) с атомарной переиндексацией поиска, прозрачным журналом исправлений (`corrections`) или снятием с публикации.
-
-### Самостоятельный выбор редакции
-
-При `editorial_initiative = true` редакция проводит планёрку (20 вопросов по четырём группам: 8 постоянных интересов, 5 трендов недели, 4 личной инициативы, 3 неожиданных открытия) даже при пустой очереди лайков. Из личной инициативы и неожиданных открытий в номер идут по одному самостоятельному очерку, для каждого проверяется опора минимум на два разных источника.
-
-Ленты `discovery_feeds` дают материалы из других дисциплин для планёрки и не попадают в оперативную ленту. Выбор фиксируется на день сборки.
-
-## Первый запуск и старт своего СМИ
-
-Создать новое СМИ на произвольную тему можно одной командой (`general`, `ai`, `finance`, `biotech`, `geopolitics`):
+## Быстрый старт
 
 ```sh
 cargo build --release --locked
-./target/release/porf --dir ./my-media init finance
-./target/release/porf --dir ./my-media check
+./target/release/porf --dir ./my-media init ai
 ./target/release/porf --dir ./my-media run
 ```
 
-Глобальный флаг `--dir PATH` (или `-C PATH`) позволяет запускать сколько угодно независимых изданий из одного бинарного файла. Для серверного деплоя с автоматическим HTTPS, zstd/gzip и внешними бэкапами S3/R2 см. [deploy/DEPLOY.md](deploy/DEPLOY.md) (`Dockerfile`, `docker-compose.yml`, `Caddyfile`, `porf.service`).
+Глобальный флаг `--dir PATH` (`-C PATH`) позволяет запускать сколько угодно независимых изданий из одного бинарного файла.
 
-Модели настраиваются в разделе `[roles]` файла `magazine.toml` — поддерживаются два драйвера, повторы с backoff (`retries`, `backoff_ms`), резервные бэкенды (`fallback`), `json_mode` и автопочинка битого JSON:
-- **`acp`** — любой ACP v1 агент по stdio с подключением MCP-сервера Source Vault и захватом `stderr` (например `agy acp`, Claude Code / Codex через ACP-адаптеры). Поиск в вебе остаётся на стороне агента, а первоисточники фиксируются через `porf_fetch_source`.
-- **`openai`** — любой OpenAI-совместимый HTTP API (`/v1/chat/completions`: LM Studio, MLX, Ollama, vLLM, облачные API) с нативным циклом tool calling к Source Vault. Локальные адреса (`127.0.0.1` / `localhost` без `api_key_env`) не расходуют дневной лимит `daily_calls`.
-
-## Центр управления и мониторинг
-
-- **[Центр управления (`/desk`)](http://127.0.0.1:47853/desk)** — единая панель в стиле Mission Control: индикаторы состояния, квоты моделей, здоровья Пульса и качества ОТК; лента конвейеров и расследований с фильтрами и быстрыми действиями; живой поток событий по SSE (`/stream/events`); запуск всех служб в один клик; вкладки «Источники и модели» (включая приватную аналитику читаемости за 7 дней без кук и трекеров), «Стиль и редакция» и «Конфигурация».
-- **[Инспектор прогона (`/runs/{id}`)](http://127.0.0.1:47853/desk)** — визуальный степпер этапов, HITL-утверждение (`WaitHuman`), дерево дочерних статей выпуска, хронология шагов с длительностью, числом попыток и SHA-256 хешами артефактов, а также кнопка **«↻ С этапа»** (time-travel replay с сохранением собранного досье).
-- **[Сырые логи (`/journal`)](http://127.0.0.1:47853/journal)** — поток событий в реальном времени с фильтрами и просмотром полных промптов/ответов моделей.
-
-## Команды
+## Команды CLI
 
 | Команда | Результат |
 | --- | --- |
 | `porf [--dir PATH] init [PRESET]` | Создать стартовое издание (`general`, `ai`, `finance`, `biotech`, `geopolitics`) |
-| `porf check` | Проверить настроенную модель коротким JSON-запросом |
-| `porf eval [--json] [--live "Тема"]` | Прогнать eval-контур (графы, golden-линтер, Source Vault, OG PNG, аудит архива, опциональный live LLM-бенчмарк без публикации) |
-| `porf scout` | Загрузить RSS/Atom (с ETag/304), страницы и аннотации OpenAlex |
-| `porf search "query"` | Пополнить библиотеку научными работами по запросу |
-| `porf issue` | Собрать номер за сегодня или продолжить прерванную сборку |
-| `porf research "Тема"` | Запустить граф расследования и опубликовать разбор в последний выпуск |
-| `porf retry RUN_ID` | Продолжить прерванное или утверждённое расследование с места остановки |
-| `porf replay RUN_ID STATE` | Перезапустить прогон с выбранного этапа (`draft`, `qa_loop`, `polish` и др.), сохранив предыдущие артефакты |
-| `porf fork SRC DST STATE` | Создать time-travel форк прогона `SRC` в `DST` начиная с этапа `STATE` (Millwright) |
-| `porf diff RUN_A RUN_B` | Сравнить два прогона по SHA-256 хешам артефактов, длительности шагов, токенам и скалярам |
-| `porf graph ID [dot\|mermaid]` | Экспортировать DAG-граф (`porf-newsroom`, `porf-edition`) в Mermaid или Graphviz DOT |
-| `porf mcp-publish [DIR]` | Запустить Publishing MCP сервер (Headless Agent-CMS — **23 инструмента**, также на `POST /mcp/publish`) для [Millwright](https://github.com/bes-dev/millwright) и любых AI-агентов |
-| `porf acp [DIR]` | Запустить **Publisher ACP v1** stdio-агент поверх Publishing MCP |
-| `porf proof` / `porf audit` / `porf export` | Перевычитка обложки, аудит цитат и автономный HTML/JSON экспорт |
-| `porf run` / `porf serve` | Сайт с планировщиком (`run`) или без (`serve`) |
-| `porf pause` / `porf resume` / `porf tick` | Управление планировщиком |
-| `porf pulse` | Синхронизировать входящие сигналы из внешнего [Seismograph](https://github.com/bes-dev/seismograph) (`pulse.seismograph_url`) |
-| `porf essays` / `porf translate ID` / `porf column` | Эссеисты, переводы и еженедельная колонка |
-| `porf backup` | Проверенная резервная копия SQLite (локально + выгрузка в S3/R2 при `[backup_s3]`) |
-
-### Издание как профиль
-
-Раздел `[publication]` в `magazine.toml` задаёт имя, расшифровку, персону редактора, читателя, стилевой ориентир, редакционное правило и файлы голоса. Весь `magazine.toml` — единственный источник настроек; его можно редактировать на вкладке «Конфигурация» в [Кабинете](http://127.0.0.1:47853/desk#config) с проверкой схемы и резервной копией в `var/backups`.
-
-Язык текстов задаётся параметром `language`, язык интерфейса — `lang`. Для `lang = "en"` встроен полный английский словарь (`web/i18n/en.toml`), покрывающий страницы, Кабинет, журнал, скрипты, EPUB и сообщения Telegram. Свои подписи поверх словаря задаёт `[publication.labels]`.
-
-### Движок Dark Factory 3.0
-
-Все ключевые процессы идут как статически проверяемые версионируемые графы Dark Factory с сохранением состояния в SQLite, контрактами артефактов (`NodePolicy`), нативным `Parallel` fan-out, мгновенной отменой (`CancelSignal`) и time-travel replay:
-- **Статья (`porf-newsroom@v2`)** — единственный конвейер написания статей (для номера, очерков инициативы, разбора по лайкам и ручных спецразборов): загрузка/добор источников в Source Vault → полевое расследование (`reporter` с MCP) → проверка дословности цитат и Kill Switch → Beat Sheet (`editor`) → черновик (`writer`) → цикл ОТК (Rust-линтер + кросс-модельный `factchecker` + точечная правка) → заголовок и лид (`polish`) → опциональное утверждение редактором (`WaitHuman`) → публикация.
-- **Выпуск (`porf-edition@v2`)** — полный цикл номера (`gather → ideas → plan → write → extras → cover → publish → done`) с graceful degradation при частичных сбоях и автоматической email/Telegram-доставкой.
-
-### Интеграция с Seismograph (сигналы и заявки)
-
-Мониторинг источников, кросс-доменная кластеризация, Z-score/EWMA аномалии, NER и Blindspot-анализ полностью вынесены в отдельный сервис [**Seismograph**](https://github.com/bes-dev/seismograph). PORF принимает сигналы по push-webhook (`POST /api/seismograph/signal`) и/или подтягивает их по pull (`pulse.seismograph_url`), показывает их на `/pulse` с кнопкой мгновенного запуска расследования в Millwright (`⚡`), а отмеченные сердечком ♥ материалы превращает в рубрику «По вашим лайкам». Машинный JSON доступен на `/api/pulse`.
-
-## Доступ, безопасность и эксплуатация
-
-- По умолчанию сервер слушает `127.0.0.1:47853` с жёсткой проверкой `Host` и `Origin`.
-- Для публикации в интернете задайте `server.bind`, `server.token`, `server.public_url` и `server.public = true`:
-  - **Строгая изоляция публичного и приватного режимов:** анонимные читатели видят только опубликованные материалы (личные заметки, полка `/saved`, сторонние эссе `/essays` и админские действия полностью скрыты и никогда не попадают в публичный кэш).
-  - **Сессии и защита от RCE:** веб-вход выдаёт подписанную HMAC-SHA256 cookie `porf_sess` с ограниченным сроком действия (7 дней) и `/logout`; при `public = true` автоматически включается `server.lock_exec_config`, блокирующий изменение OS-команд в `magazine.toml` через веб-интерфейс; резервные копии `magazine.toml` в `var/backups/` очищаются от токенов.
-  - **HTTP-защита и наблюдаемость:** per-IP rate-limiting (по `X-Real-IP` / правому hop `X-Forwarded-For`), security-заголовки (`CSP`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`), `ETag`/`304 Not Modified`, неавторизованный liveness-эндпоинт `/healthz` и Prometheus/OpenMetrics `/metrics`.
-  - **Высокая отзывчивость SQLite + Tokio:** нормализованная таблица `articles` для O(1)-поиска статей, буферизация просмотров в памяти, фоновый неблокирующий поток записи журнала (`porf-journal`), вынос тяжёлых чтений в `spawn_blocking` и корректное завершение активных прогонов по `SIGTERM`.
-- Все внешние HTTP-загрузки проходят SSRF-валидацию с IP-пиннингом (защита от DNS rebinding, запрещены private/loopback/link-local/CGNAT/NAT64 диапазоны), а ACP-сессии фильтруют запросы разрешений и имеют таймауты на рукопожатие.
-- Бюджет моделей контролируется как по реальному числу HTTP-запросов (`daily_calls`), так и по жёсткому денежному потолку (`daily_budget_usd`).
-- Резервные копии проверяются `PRAGMA quick_check` и при настройке `[backup_s3]` автоматически выгружаются в AWS S3 / Cloudflare R2 / MinIO по AWS SigV4.
+| `porf serve` / `porf run` | Запустить веб-сервер (`run` дополнительно включает планировщик CMS: Seismograph sync, отложенные публикации, бэкапы) |
+| `porf mcp-publish [DIR]` | Запустить 27-инструментный Publishing MCP сервер over stdio |
+| `porf acp [DIR]` | Запустить Publisher ACP v1 агент over stdio |
+| `porf eval [--json]` | Проверить инварианты PorfCMS (WAL-пул, golden-линтер, OG PNG, RBAC-барьер `draft_agent`, 27 MCP-инструментов, аудит архива) |
+| `porf audit` | Проверить структурную целостность всех опубликованных выпусков |
+| `porf pulse` | Разово синхронизировать сигналы из внешнего [Seismograph](https://github.com/bes-dev/seismograph) |
+| `porf backup` | Создать проверенную копию SQLite (`PRAGMA quick_check`) + выгрузка в S3/R2 (`[backup_s3]`) |
+| `porf tick` / `porf pause` / `porf resume` | Разовый шаг и пауза планировщика CMS |
+| `porf export` | Автономный экспорт свежего выпуска в HTML и JSON |
 
 ## Разработка и гигиена сборок
 
-Профили в `Cargo.toml` настроены без раздувания каталога `target/` (`debug = "line-tables-only"`, `split-debuginfo = "off"`, `debug = 0` для зависимостей, `strip = "symbols"` + `lto = "thin"` для релиза), а `deploy/macos.sh install` и `Makefile` автоматически подчищают устаревшие хешированные артефакты `porf`, сохраняя кэш внешних крейтов:
-
 ```sh
-make check   # cargo fmt + node --check + clippy -D warnings
-make test    # все юнит- и интеграционные тесты + очистка временных бинарников porf
-make eval    # встроенный eval-контур качества
-make install # релизная сборка (macOS launchd) с очисткой релизных хвостов
+make check   # cargo fmt + node --check + clippy --all-targets -- -D warnings
+make test    # юнит-тесты + интеграционные E2E-тесты (RBAC, MCP, REST, Webhooks, ACP)
+make eval    # PorfCMS Eval Scorecard (6/6 checks)
+make install # релизная сборка и перезапуск macOS launchd-службы + очистка target/
 make prune   # быстрая очистка устаревших артефактов porf без пересборки зависимостей
 ```

@@ -236,6 +236,11 @@ pub fn create_article_idempotent(input: CreateArticleInput) -> Result<ArticleMut
         canonical_path: format!("/a/{slug}"),
         preview_path: format!("/preview/{id}/{}", preview_token(&id)),
     };
+    if status == "published"
+        && let Ok(Some((_, iss, art))) = find_article(&id)
+    {
+        let _ = memory::record_article(&iss.date, &art);
+    }
     fire_webhook_event(
         if status == "published" {
             "article.published"
@@ -439,6 +444,11 @@ pub fn update_article_versioned(
         article_id,
         &format!("v{next_ver}"),
     );
+    if new_status == "published"
+        && let Some(art) = issue.articles.iter().find(|a| a.id == article_id)
+    {
+        let _ = memory::record_article(&issue.date, art);
+    }
     fire_webhook_event(ev, json!(res));
     Ok(res)
 }
@@ -595,7 +605,7 @@ pub fn fire_webhook_event(event_type: &str, payload: serde_json::Value) {
     let ev = event_type.to_owned();
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
-            let Ok(client) = desk::client() else {
+            let Ok(client) = net::client() else {
                 return;
             };
             for wh in matching {
@@ -640,6 +650,7 @@ pub fn editorial_context_json() -> Result<serde_json::Value> {
         .take(25)
         .collect();
     let lessons = memory::dynamic_few_shot();
+    let storylines = memory::search("", 15).unwrap_or_default();
     Ok(json!({
         "publication": {
             "name": p.name,
@@ -651,10 +662,12 @@ pub fn editorial_context_json() -> Result<serde_json::Value> {
             "policy": p.policy,
         },
         "voice": c.voice,
+        "style_guide": voice::style_guide_text(),
         "interests": c.interests,
         "sections": c.sections,
         "section_rules": c.section_rules,
         "editorial_lessons": lessons,
+        "storylines": storylines,
         "frontpage": get_frontpage_config()?,
         "tags": list_tags_with_counts()?,
         "series": list_series()?,
@@ -871,4 +884,92 @@ pub fn render_llms_txt(base_url: &str, full: bool) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// Быстрое обновление плашки «СРОЧНО» (Breaking Banner) — доступно ролям `seismograph`, `editor`, `admin`.
+pub fn set_breaking_banner(text: &str, url: &str, active: bool) -> Result<FrontpageConfig> {
+    let mut fp = get_frontpage_config()?;
+    fp.breaking_text = cut(text.trim(), 240);
+    fp.breaking_url = url.trim().to_owned();
+    fp.breaking_active = active && !fp.breaking_text.is_empty();
+    fp.updated_at = Local::now().timestamp();
+    save_frontpage_config(&fp)?;
+    record_audit(
+        "breaking",
+        "seismograph",
+        "breaking.updated",
+        "frontpage",
+        if fp.breaking_active {
+            &fp.breaking_text
+        } else {
+            "cleared"
+        },
+    );
+    Ok(fp)
+}
+
+/// Возвращает заметки на полях (`notes`), оставленные редактором/читателем к статье (или все последние).
+pub fn list_article_notes(
+    article_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<serde_json::Value>> {
+    let d = db()?;
+    let mut out = Vec::new();
+    if let Some(id) = article_id.filter(|s| !s.trim().is_empty()) {
+        let mut st = d.prepare(
+            "SELECT n,id,quote,note,answer FROM notes WHERE id=?1 ORDER BY n DESC LIMIT ?2",
+        )?;
+        for row in st
+            .query_map(params![id, limit as i64], |r| {
+                Ok(json!({
+                    "note_id": r.get::<_, i64>(0)?,
+                    "article_id": r.get::<_, String>(1)?,
+                    "quote": r.get::<_, String>(2)?,
+                    "note": r.get::<_, String>(3)?,
+                    "answer": r.get::<_, String>(4)?,
+                }))
+            })?
+            .flatten()
+        {
+            out.push(row);
+        }
+    } else {
+        let mut st =
+            d.prepare("SELECT n,id,quote,note,answer FROM notes ORDER BY n DESC LIMIT ?1")?;
+        for row in st
+            .query_map([limit as i64], |r| {
+                Ok(json!({
+                    "note_id": r.get::<_, i64>(0)?,
+                    "article_id": r.get::<_, String>(1)?,
+                    "quote": r.get::<_, String>(2)?,
+                    "note": r.get::<_, String>(3)?,
+                    "answer": r.get::<_, String>(4)?,
+                }))
+            })?
+            .flatten()
+        {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// Записывает ответ агента/редактора на заметку на полях (`notes.answer`).
+pub fn reply_article_note(note_id: i64, answer: &str) -> Result<bool> {
+    let text = cut(answer.trim(), 2000);
+    ensure!(!text.is_empty(), "Ответ на заметку не может быть пустым");
+    let n = db()?.execute(
+        "UPDATE notes SET answer=?1 WHERE n=?2",
+        params![text, note_id],
+    )?;
+    if n > 0 {
+        record_audit(
+            "agent",
+            "api_agent",
+            "note.replied",
+            &note_id.to_string(),
+            &cut(&text, 120),
+        );
+    }
+    Ok(n > 0)
 }

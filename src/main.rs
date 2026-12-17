@@ -1,25 +1,22 @@
-//! Точка входа CLI для **PORF** — Personal Observatory for Research & Features.
+//! Точка входа CLI для **PorfCMS** — Agent-Native Publishing Platform (zero-LLM CMS).
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use std::fs;
 
 #[macro_use]
 mod journal;
-pub use millwright_core::atomic;
+pub mod atomic;
 
-mod channels;
 mod cms;
 mod config;
 mod delivery;
-mod desk;
 mod essays;
 mod eval;
-mod factory;
 mod i18n;
 mod linter;
 mod mcp;
 mod memory;
-mod newsroom;
+mod net;
 mod og;
 mod ops;
 mod prelude;
@@ -28,16 +25,13 @@ mod profile;
 mod pulse;
 mod reader;
 mod store;
-mod tools;
 mod topics;
 mod voice;
 
 pub use config::{AlertsConfig, ServerConfig};
 pub(crate) use config::{Config, config};
-pub(crate) use profile::{NAME, READER, STYLE};
 pub(crate) use store::{
-    Article, Block, Evidence, Issue, Source, Story, archive, cut, db, digest, graph_for_id,
-    publish, replace_issue,
+    Article, Block, Evidence, Issue, Story, archive, cut, db, digest, replace_issue,
 };
 pub use store::{esc, flush_pageviews};
 
@@ -78,41 +72,6 @@ async fn main() -> Result<()> {
     std::panic::set_hook(Box::new(|p| error!("panic", "{p}")));
 
     match args.first().map(String::as_str).unwrap_or("serve") {
-        "check" => println!(
-            "{}",
-            desk::model(&config()?, "Return only {\"ok\":true}").await?
-        ),
-        "search" | "research" => {
-            let topic = args[1..].join(" ");
-            ensure!(!topic.trim().is_empty(), "Укажите тему");
-            if args[0] == "search" {
-                desk::search(&topic).await?;
-            } else {
-                config()?;
-                let res = newsroom::run_investigation(&topic, "", &profile::get().special_section)
-                    .await?;
-                println!(
-                    "{} · {} (запросов: {}, токенов: {})",
-                    res.run_id,
-                    if res.success {
-                        "опубликовано"
-                    } else if res.paused {
-                        "ждёт утверждения"
-                    } else {
-                        "отклонено ОТК"
-                    },
-                    res.requests,
-                    res.tokens
-                );
-            }
-        }
-        "mcp" => {
-            let dir = args.get(1).context("Укажите каталог Source Vault")?;
-            if let Some(home) = args.get(2) {
-                std::env::set_current_dir(home)?;
-            }
-            mcp::serve_stdio(std::path::Path::new(dir)).await?;
-        }
         "mcp-publish" => {
             if let Some(home) = args.get(1) {
                 std::env::set_current_dir(home)?;
@@ -125,104 +84,27 @@ async fn main() -> Result<()> {
             }
             mcp::serve_acp_stdio().await?;
         }
-        "graph" => {
-            let gid = args.get(1).map(String::as_str).unwrap_or("porf-newsroom");
-            let fmt = args.get(2).map(String::as_str).unwrap_or("mermaid");
-            let g = graph_for_id(gid).with_context(|| {
-                format!("Неизвестный граф '{gid}' (доступны: porf-newsroom, porf-edition)")
-            })?;
-            factory::check::analyze(&g)?;
-            if fmt == "dot" {
-                print!("{}", factory::check::export_dot(&g));
-            } else {
-                print!("{}", factory::check::export_mermaid(&g));
-            }
-        }
-        "fork" => {
-            let src = args
-                .get(1)
-                .context("Использование: porf fork <SRC_RUN> <NEW_RUN> <STATE>")?;
-            let dst = args
-                .get(2)
-                .context("Использование: porf fork <SRC_RUN> <NEW_RUN> <STATE>")?;
-            let state = args
-                .get(3)
-                .context("Использование: porf fork <SRC_RUN> <NEW_RUN> <STATE>")?;
-            let d = db()?;
-            let detail = factory::runtime::get_run(&d, src)?
-                .with_context(|| format!("Прогон '{src}' не найден"))?;
-            let g = graph_for_id(&detail.summary.graph_id)
-                .with_context(|| format!("Неизвестный граф '{}'", detail.summary.graph_id))?;
-            factory::runtime::fork_run(&d, &g, src, dst, state, &Default::default())?;
-            println!("Форк создан: {src} -> {dst} (с этапа {state})");
-        }
-        "diff" => {
-            let a = args
-                .get(1)
-                .context("Использование: porf diff <RUN_A> <RUN_B>")?;
-            let b = args
-                .get(2)
-                .context("Использование: porf diff <RUN_A> <RUN_B>")?;
-            let d = db()?;
-            let diff = factory::runtime::diff_runs(&d, a, b)?;
-            println!("{}", serde_json::to_string_pretty(&diff)?);
-        }
-        "essays" => essays::refresh(&config()?).await?,
-        "translate" => essays::translate(args.get(1).context("Укажите ID текста")?).await?,
         "backup" => {
             let c = config()?;
             ops::backup(&c)?;
             ops::upload_latest_backup_s3(&c).await?;
         }
-        "scout" => desk::scout(&config()?).await?,
         "tick" => ops::once().await?,
         "pause" => ops::toggle_pause(true)?,
         "resume" => ops::toggle_pause(false)?,
-        "retry" => {
-            let run = args.get(1).context("Укажите идентификатор прогона")?;
-            let done = newsroom::resume(run).await?;
-            println!("{} · {}", done.run_id, done.final_state);
-        }
-        "replay" => {
-            let run = args.get(1).context("Укажите идентификатор прогона")?;
-            let state = args.get(2).context("Укажите имя этапа для перезапуска")?;
-            let d = db()?;
-            let detail = factory::runtime::get_run(&d, run)?
-                .with_context(|| format!("Прогон '{run}' не найден"))?;
-            let g = graph_for_id(&detail.summary.graph_id)
-                .with_context(|| format!("Неизвестный граф '{}'", detail.summary.graph_id))?;
-            factory::runtime::rewind_run(&d, &g, run, state)?;
-            drop(d);
-            match detail.summary.graph_id.as_str() {
-                "porf-newsroom" => {
-                    let done = newsroom::resume(run).await?;
-                    println!("{} · {}", done.run_id, done.final_state);
-                }
-                "porf-edition" => desk::issue_resume(run).await?,
-                other => bail!("Неизвестный граф {other}"),
-            }
-        }
         "pulse" => {
             let n = pulse::sync_seismograph(&config()?).await?;
             println!("Синхронизировано сигналов из Seismograph: {n}");
         }
-        "column" => voice::column().await?,
-        "proof" => voice::reproof().await?,
-        "issue" => desk::issue().await?,
         "serve" => reader::serve(false).await?,
         "run" => reader::serve(true).await?,
         "eval" => {
             let json_mode = args.iter().skip(1).any(|a| a == "--json");
-            let live_topic = args
-                .iter()
-                .position(|a| a == "--live")
-                .and_then(|i| args.get(i + 1))
-                .map(String::as_str);
-            eval::cli(json_mode, live_topic).await?;
+            eval::cli(json_mode).await?;
         }
         "audit" => {
             for (n, i) in archive()? {
-                desk::audit(&i)?;
+                net::audit_issue(&i)?;
                 println!(
                     "№{n} · {} · материалов {} · цитат {}",
                     i.date,
@@ -237,7 +119,7 @@ async fn main() -> Result<()> {
             reader::export(&i)?
         }
         _ => bail!(
-            "porf [init [PRESET]|check|eval [--json] [--live TOPIC]|graph ID [dot|mermaid]|fork SRC DST STATE|diff A B|audit|pause|resume|tick|retry RUN|replay RUN STATE|backup|column|pulse|essays|translate ID|proof|serve|run|scout|issue|export|mcp DIR|mcp-publish|search QUERY|research TOPIC]"
+            "porf [init [PRESET]|serve|run|mcp-publish|acp|eval [--json]|audit|pulse|backup|tick|pause|resume|export]"
         ),
     }
     Ok(())

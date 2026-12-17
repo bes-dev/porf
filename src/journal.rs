@@ -36,11 +36,6 @@ pub async fn within<F: Future>(name: &str, work: F) -> F::Output {
     CTX.scope(ctx, work).await
 }
 
-/// Переносит текущую цепочку в задачу, которую запускают через spawn.
-pub fn carry<F: Future>(work: F) -> impl Future<Output = F::Output> {
-    CTX.scope(context(), work)
-}
-
 fn store() -> Option<&'static Mutex<Connection>> {
     static DB: OnceLock<Option<Mutex<Connection>>> = OnceLock::new();
     DB.get_or_init(|| {
@@ -293,63 +288,4 @@ pub fn last(scope: &str, prefix: &str) -> Result<Option<(i64, String, String)>> 
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?
     .pop())
-}
-pub struct SourceHealth {
-    pub url: String,
-    pub total: u32,
-    pub ok: u32,
-    pub ms: u32,
-    pub last_at: i64,
-    pub last_ok: bool,
-    pub last_msg: String,
-}
-/// Здоровье источников с момента `since` (мс): сначала те, что падают.
-pub fn sources(since: i64) -> Result<Vec<SourceHealth>> {
-    query(
-        "SELECT json_extract(data,'$.url'),count(*),sum(level='info'),cast(avg(json_extract(data,'$.ms')) AS INTEGER),max(at),level,msg
- FROM journal WHERE scope='fetch' AND at>=? AND json_extract(data,'$.url') IS NOT NULL GROUP BY 1 ORDER BY level='info',count(*)-sum(level='info') DESC,1",
-        [since],
-        |r| {
-            Ok(SourceHealth {
-                url: r.get(0)?,
-                total: r.get(1)?,
-                ok: r.get(2)?,
-                ms: r.get(3)?,
-                last_at: r.get(4)?,
-                last_ok: r.get::<_, String>(5)? == "info",
-                last_msg: r.get(6)?,
-            })
-        },
-    )
-}
-pub struct ModelLoad {
-    pub role: String,
-    pub backend: String,
-    pub calls: u32,
-    pub failed: u32,
-    pub ms: u32,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub tokens: u64,
-    pub cost_usd: f64,
-}
-pub fn models(since: i64) -> Result<Vec<ModelLoad>> {
-    query(
-        "SELECT coalesce(json_extract(data,'$.role'),''),coalesce(json_extract(data,'$.backend'),''),count(*),sum(level!='info'),cast(avg(json_extract(data,'$.ms')) AS INTEGER),coalesce(sum(json_extract(data,'$.input_tokens')),0),coalesce(sum(json_extract(data,'$.output_tokens')),0),coalesce(sum(json_extract(data,'$.tokens')),0),coalesce(sum(json_extract(data,'$.cost_usd')),0.0)
- FROM journal WHERE scope='llm' AND at>=? GROUP BY 1,2 ORDER BY 3 DESC",
-        [since],
-        |r| {
-            Ok(ModelLoad {
-                role: r.get(0)?,
-                backend: r.get(1)?,
-                calls: r.get(2)?,
-                failed: r.get(3)?,
-                ms: r.get(4)?,
-                input_tokens: r.get(5)?,
-                output_tokens: r.get(6)?,
-                tokens: r.get(7)?,
-                cost_usd: r.get(8)?,
-            })
-        },
-    )
 }

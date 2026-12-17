@@ -36,15 +36,6 @@ fn least_covered(counts: &[usize]) -> Option<usize> {
         .min_by_key(|(_, n)| *n)
         .map(|(i, _)| i)
 }
-pub fn prepare(c: &mut Config) -> Result<()> {
-    if let Some(t) = next(c)?.cloned() {
-        c.sections.push(t.name.clone());
-        c.articles += 1;
-        c.interests.push_str(&format!("\nСпециальная рубрика «{}». Вопрос редактора — {} Найди подтверждения и конкурирующее объяснение. Напиши самостоятельную историю с опорой на доступные свидетельства.",t.name,t.question));
-        c.searches.insert(0, t.query);
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {

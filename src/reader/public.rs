@@ -176,12 +176,7 @@ pub(super) fn ideas_panel() -> Result<String> {
         out,
         r#"<section id="ideas"><h3>Как {PERSONA} выбирал темы</h3><p>Планёрка № {n:03} · 20 идей. Доли показывают, сколько вопросов редакция рассмотрела в каждой группе.</p>"#
     )?;
-    let labels = [
-        "Постоянные интересы",
-        "Тренды недели",
-        &desk::ideas::personal(),
-        &desk::ideas::discovery(),
-    ];
+    let labels = ["Постоянные интересы", "Тренды недели", "Личное", "Открытия"];
     for (name, group) in labels.iter().zip(i.ideas) {
         write!(
             out,
@@ -219,7 +214,7 @@ pub(super) struct Filter {
 pub(super) fn essays_page(filter: Filter) -> Result<Html<String>> {
     let c = config()?;
     let mut s = String::from(
-        r#"<div class="essayhead"><h1>Эссеисты</h1><button data-post="/refresh-essays">Обновить ленты</button></div><output role="status"></output><div class="sections"><a href="/essays">Все авторы</a><a href="/essays?ready=true">Уже переведены</a>"#,
+        r#"<div class="essayhead"><h1>Эссеисты</h1></div><div class="sections"><a href="/essays">Все авторы</a><a href="/essays?ready=true">С переводом</a>"#,
     );
     for name in c.authors.keys() {
         let u = reqwest::Url::parse_with_params("https://localhost/", [("author", name)])?;
@@ -288,11 +283,6 @@ pub(super) fn essay_page(id: &str) -> Result<Html<String>> {
     let ready = !p.translation.is_empty();
     if ready {
         s.push_str(r#"<button data-lang="translated" aria-pressed="true">Перевод</button><button data-lang="original" aria-pressed="false">Оригинал</button>"#)
-    } else {
-        write!(
-            s,
-            r#"<button data-post="/translate/{id}">Перевести {TO_LANGUAGE}</button>"#
-        )?
     }
     write!(
         s,
@@ -302,11 +292,9 @@ pub(super) fn essay_page(id: &str) -> Result<Html<String>> {
     if ready {
         write!(
             s,
-            r#"<div id="translated" lang="{LANG}"><small>Машинный перевод {NAME} по тексту публикации</small>{}</div>"#,
+            r#"<div id="translated" lang="{LANG}"><small>Архивный перевод {NAME}</small>{}</div>"#,
             render_post(&p.translation)
         )?
-    } else {
-        s.push_str("<small>Перевод использует лимит подписки и сохранится в библиотеке.</small>")
     }
     write!(
         s,

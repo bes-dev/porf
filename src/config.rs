@@ -1,8 +1,7 @@
 //! Загрузка, валидация и кэширование конфигурации издания (`magazine.toml`).
 
-use crate::{delivery, essays, factory, linter, ops, profile, pulse, topics};
+use crate::{delivery, linter, ops, profile, pulse, topics};
 use anyhow::{Result, ensure};
-use millwright_drivers::ModelStylesheet;
 use serde::Deserialize;
 use std::{
     fs,
@@ -11,11 +10,17 @@ use std::{
     time::SystemTime,
 };
 
-fn default_calls() -> usize {
-    48
-}
 fn default_retention() -> usize {
     7
+}
+fn default_articles() -> usize {
+    4
+}
+fn default_weekday() -> u32 {
+    7
+}
+fn default_hour() -> u32 {
+    8
 }
 pub(crate) fn default_bind() -> String {
     "127.0.0.1:47853".into()
@@ -72,11 +77,6 @@ pub(crate) struct Config {
     #[serde(default)]
     pub section_rules: std::collections::BTreeMap<String, profile::SectionRule>,
     #[serde(default)]
-    pub roles: factory::router::RolesConfig,
-    /// Опциональный Millwright Model Stylesheet (`[stylesheet.rules."role=editor"]`, `"graph=porf-newsroom#factcheck"`).
-    #[serde(default)]
-    pub stylesheet: ModelStylesheet,
-    #[serde(default)]
     pub server: ServerConfig,
     #[serde(default)]
     pub telegram: Option<delivery::TelegramConfig>,
@@ -89,43 +89,28 @@ pub(crate) struct Config {
     #[serde(default)]
     pub lint: linter::LintConfig,
     #[serde(default)]
-    pub author_rules: std::collections::BTreeMap<String, essays::AuthorRule>,
-    #[serde(default)]
-    pub editorial_initiative: bool,
-    /// Требовать ручное утверждение статьи в /runs/{id} перед публикацией (HITL).
-    #[serde(default)]
-    pub require_approval: bool,
-    #[serde(default)]
-    pub discovery_feeds: Vec<String>,
-    #[serde(default)]
     pub pulse: Option<pulse::Settings>,
     #[serde(default)]
     pub section_keywords: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub topics: Vec<topics::Topic>,
-    #[serde(default = "default_calls")]
-    pub daily_calls: usize,
-    /// Опциональный жёсткий дневной потолок расходов на облачные модели в USD (0.0 = без лимита).
-    #[serde(default)]
-    pub daily_budget_usd: f64,
     #[serde(default = "default_retention")]
     pub backup_days: usize,
     #[serde(default)]
     pub authors: std::collections::BTreeMap<String, String>,
     #[serde(default)]
-    pub daily_translations: usize,
-    #[serde(default)]
     pub sections: Vec<String>,
-    pub interests: String,
-    pub voice: String,
-    pub model: String,
-    pub articles: usize,
-    pub feature_words: usize,
     #[serde(default)]
-    pub searches: Vec<String>,
+    pub interests: String,
+    #[serde(default)]
+    pub voice: String,
+    #[serde(default = "default_articles")]
+    pub articles: usize,
+    #[serde(default)]
     pub feeds: Vec<String>,
-    pub pages: Vec<String>,
+    #[serde(default = "default_weekday")]
     pub weekday: u32,
+    #[serde(default = "default_hour")]
     pub hour: u32,
 }
 
@@ -142,7 +127,6 @@ pub(crate) fn parse(raw: &str) -> Result<Config> {
         (1..=8).contains(&c.articles),
         "articles должен быть от 1 до 8"
     );
-    ensure!(!c.model.trim().is_empty(), "model не может быть пустым");
     ensure!(
         c.sections.is_empty()
             || (c.sections.len() == c.articles
@@ -181,29 +165,6 @@ pub(crate) fn parse(raw: &str) -> Result<Config> {
         "server.bind должен быть в формате IP:PORT (сейчас '{}')",
         c.server.bind
     );
-    for (name, spec) in [
-        ("default", &c.roles.default),
-        ("scout", &c.roles.scout),
-        ("reporter", &c.roles.reporter),
-        ("writer", &c.roles.writer),
-        ("factchecker", &c.roles.factchecker),
-        ("editor", &c.roles.editor),
-        ("fast", &c.roles.fast),
-    ] {
-        if let Some(s) = spec {
-            let drv = s.effective_driver();
-            ensure!(
-                matches!(drv, "acp" | "openai"),
-                "roles.{name}: неизвестный драйвер '{drv}' (поддерживаются acp и openai)"
-            );
-            if drv == "openai" {
-                ensure!(
-                    !s.base_url.trim().is_empty(),
-                    "roles.{name}: для драйвера openai требуется base_url"
-                );
-            }
-        }
-    }
     Ok(c)
 }
 

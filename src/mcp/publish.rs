@@ -60,14 +60,6 @@ pub fn publish_tool_definitions() -> Value {
             }
         },
         {
-            "name": "porf_factory_status",
-            "description": "Список последних прогонов фабрик PORF (статусы, этапы, токены, расход USD).",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "limit": { "type": "integer", "default": 15 } }
-            }
-        },
-        {
             "name": "porf_set_article_status",
             "description": "Изменить статус статьи (published/draft/review/scheduled/archived), задать publish_at и получить приватную превью-ссылку.",
             "inputSchema": {
@@ -284,11 +276,109 @@ pub fn publish_tool_definitions() -> Value {
                 "type": "object",
                 "properties": { "days": { "type": "integer", "default": 7 } }
             }
+        },
+        {
+            "name": "porf_upsert_series",
+            "description": "Создать или обновить сюжетную серию / спецпроект (/series/{slug}).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                    "slug": { "type": "string" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "cover_media_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "porf_upsert_author",
+            "description": "Создать или обновить профиль автора / ИИ-корреспондента (/author/{slug}).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "slug": { "type": "string" },
+                    "name": { "type": "string" },
+                    "role": { "type": "string" },
+                    "bio": { "type": "string" },
+                    "avatar_url": { "type": "string" },
+                    "is_ai": { "type": "boolean", "default": true }
+                }
+            }
+        },
+        {
+            "name": "porf_list_notes",
+            "description": "Получить заметки на полях (правки/вопросы редактора), оставленные на статье или по всему изданию.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "article_id": { "type": "string" },
+                    "limit": { "type": "integer", "default": 30 }
+                }
+            }
+        },
+        {
+            "name": "porf_reply_note",
+            "description": "Записать ответ агента на заметку на полях (note_id из porf_list_notes).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["note_id", "answer"],
+                "properties": {
+                    "note_id": { "type": "integer" },
+                    "answer": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "porf_crosspost",
+            "description": "Идемпотентно анонсировать опубликованную статью в Telegram или Webhook (с UTM и /og/{id}.png).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["article_id", "channel"],
+                "properties": {
+                    "article_id": { "type": "string" },
+                    "channel": { "type": "string", "enum": ["telegram", "webhook"] }
+                }
+            }
         }
     ])
 }
 
-fn dispatch_publish_tool(name: &str, args: &Value) -> Result<Value> {
+fn check_mcp_rbac(role: &str, name: &str, args: &Value) -> Result<()> {
+    if crate::cms::role_can_publish(role) {
+        return Ok(());
+    }
+    if role == "draft_agent" {
+        match name {
+            "porf_publish_article"
+            | "porf_set_frontpage"
+            | "porf_add_redirect"
+            | "porf_crosspost"
+            | "porf_upsert_page" => {
+                anyhow::bail!(
+                    "Роль 'draft_agent' не имеет прав на инструмент '{name}' (требуется editor/admin)"
+                );
+            }
+            "porf_create_draft" | "porf_update_article" | "porf_set_article_status" => {
+                if let Some(st) = args["status"].as_str() {
+                    let norm = crate::cms::normalize_status(st);
+                    if !matches!(norm, "draft" | "review") {
+                        anyhow::bail!(
+                            "Роль 'draft_agent' может устанавливать только статус 'draft' или 'review' (получено '{norm}')"
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+    anyhow::bail!("Роль '{role}' не имеет доступа к Publishing MCP");
+}
+
+fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> {
+    check_mcp_rbac(role, name, args)?;
     match name {
         "porf_list_issues" => {
             let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 50) as usize;
@@ -329,8 +419,32 @@ fn dispatch_publish_tool(name: &str, args: &Value) -> Result<Value> {
                 .unwrap_or_else(|| chrono::Local::now().date_naive().to_string());
             let article: crate::Article = serde_json::from_value(args["article"].clone())
                 .map_err(|e| anyhow::anyhow!("Некорректный JSON статьи: {e}"))?;
-            let id = crate::newsroom::publish_article(&date, article)?;
-            Ok(json!({ "published": true, "article_id": id, "date": date }))
+            let res = crate::cms::create_article_idempotent(crate::cms::CreateArticleInput {
+                idempotency_key: args["idempotency_key"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                date,
+                section: article.section,
+                title: article.story.title,
+                lead: article.story.lead,
+                blocks: article.story.blocks,
+                status: if article.status.is_empty() {
+                    "published".into()
+                } else {
+                    article.status
+                },
+                slug: article.slug,
+                publish_at: article.publish_at,
+                hero_media: article.hero_media,
+                seo_title: article.seo_title,
+                seo_description: article.seo_description,
+                thread: article.thread,
+                evidence: article.evidence,
+                sources: article.sources,
+                ..Default::default()
+            })?;
+            Ok(serde_json::to_value(res)?)
         }
         "porf_add_correction" => {
             let id = args["id"]
@@ -377,12 +491,6 @@ fn dispatch_publish_tool(name: &str, args: &Value) -> Result<Value> {
                 .take(limit)
                 .collect();
             Ok(json!({ "signals": signals, "items": items }))
-        }
-        "porf_factory_status" => {
-            let limit = args["limit"].as_u64().unwrap_or(15).clamp(1, 50) as usize;
-            let d = crate::db()?;
-            let runs = crate::factory::runtime::list_runs(&d, limit)?;
-            Ok(json!({ "count": runs.len(), "runs": runs }))
         }
         "porf_set_article_status" => {
             let id = args["id"]
@@ -594,12 +702,49 @@ fn dispatch_publish_tool(name: &str, args: &Value) -> Result<Value> {
             let days = args["days"].as_u64().unwrap_or(7);
             crate::cms::analytics_summary_json(days)
         }
+        "porf_upsert_series" => {
+            let ser = crate::cms::upsert_series(
+                args["slug"].as_str().unwrap_or_default(),
+                args["title"].as_str().unwrap_or_default(),
+                args["description"].as_str().unwrap_or_default(),
+                args["cover_media_id"].as_str().unwrap_or_default(),
+            )?;
+            Ok(serde_json::to_value(ser)?)
+        }
+        "porf_upsert_author" => {
+            let au = crate::cms::upsert_author(
+                args["slug"].as_str().unwrap_or_default(),
+                args["name"].as_str().unwrap_or_default(),
+                args["role"].as_str().unwrap_or_default(),
+                args["bio"].as_str().unwrap_or_default(),
+                args["avatar_url"].as_str().unwrap_or_default(),
+                args["is_ai"].as_bool().unwrap_or(true),
+            )?;
+            Ok(serde_json::to_value(au)?)
+        }
+        "porf_list_notes" => {
+            let limit = args["limit"].as_u64().unwrap_or(30).clamp(1, 100) as usize;
+            let list = crate::cms::list_article_notes(args["article_id"].as_str(), limit)?;
+            Ok(json!({ "count": list.len(), "notes": list }))
+        }
+        "porf_reply_note" => {
+            let note_id = args["note_id"]
+                .as_i64()
+                .ok_or_else(|| anyhow::anyhow!("Укажите note_id"))?;
+            let answer = args["answer"].as_str().unwrap_or_default();
+            let updated = crate::cms::reply_article_note(note_id, answer)?;
+            Ok(json!({ "updated": updated, "note_id": note_id }))
+        }
         _ => anyhow::bail!("Неизвестный инструмент Publishing MCP: {name}"),
     }
 }
 
-/// Единый JSON-RPC 2.0 обработчик Publishing MCP (используется и `porf mcp-publish`, и `POST /mcp/publish`).
+/// Единый JSON-RPC 2.0 обработчик Publishing MCP с учётом RBAC роли вызывающего агента.
 pub async fn handle_publish_rpc(msg: &Value) -> Option<Value> {
+    handle_publish_rpc_as(msg, "admin").await
+}
+
+pub async fn handle_publish_rpc_as(msg: &Value, caller_role: &str) -> Option<Value> {
     let id = msg.get("id")?.clone();
     let method = msg
         .get("method")
@@ -626,9 +771,25 @@ pub async fn handle_publish_rpc(msg: &Value) -> Option<Value> {
                 .unwrap_or_default()
                 .to_owned();
             let args = msg["params"]["arguments"].clone();
-            let res = tokio::task::spawn_blocking(move || dispatch_publish_tool(&name, &args))
-                .await
-                .unwrap_or_else(|e| Err(anyhow::anyhow!("task failed: {e}")));
+            let role = caller_role.to_owned();
+            if let Err(e) = check_mcp_rbac(&role, &name, &args) {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32003, "message": format!("{e:#}") }
+                }));
+            }
+            let res = if name == "porf_crosspost" {
+                let aid = args["article_id"].as_str().unwrap_or_default();
+                let ch = args["channel"].as_str().unwrap_or_default();
+                crate::cms::crosspost_article(aid, ch)
+                    .await
+                    .and_then(|v| Ok(serde_json::to_value(v)?))
+            } else {
+                tokio::task::spawn_blocking(move || dispatch_publish_tool(&name, &args, &role))
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("task failed: {e}")))
+            };
             match res {
                 Ok(val) => json!({
                     "jsonrpc": "2.0",

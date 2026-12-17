@@ -3,7 +3,20 @@
 use super::taxonomy::article_summary_by_id;
 use crate::prelude::*;
 
-pub const VALID_ROLES: &[&str] = &["admin", "editor", "reviewer", "api_agent", "seismograph"];
+pub const VALID_ROLES: &[&str] = &[
+    "admin",
+    "editor",
+    "draft_agent",
+    "reviewer",
+    "api_agent",
+    "seismograph",
+];
+
+/// Определяет, имеет ли роль право переводить статьи в `published`, менять главную и запускать кросспостинг.
+/// Роль `draft_agent` намеренно ограничена статусами `draft`/`review` (строгий HITL на уровне CMS).
+pub fn role_can_publish(role: &str) -> bool {
+    matches!(role, "admin" | "editor" | "api_agent")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiTokenInfo {
@@ -233,7 +246,7 @@ pub async fn crosspost_article(article_id: &str, channel: &str) -> Result<Crossp
         NAME, summary.section, summary.title, summary.lead, utm_url
     );
 
-    let client = desk::client()?;
+    let client = net::client()?;
     let pub_name = profile::get().name;
     let status = match ch.as_str() {
         "telegram" => {

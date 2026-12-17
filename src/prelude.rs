@@ -1,19 +1,15 @@
-//! Внутренний явный prelude крейта PORF: базовые доменные типы, конфиг, БД и стандартные импорты.
+//! Внутренний явный prelude крейта PorfCMS: доменные типы, конфиг, БД и стандартные импорты.
 
 pub(crate) use crate::atomic;
 pub(crate) use crate::config::{Config, ServerConfig, config, default_bind};
-pub(crate) use crate::profile::{
-    IN_LANGUAGE, LANG, NAME, PERSONA, PERSONA_OF, POLICY, READER, TAGLINE, TAGLINE_LINES,
-    TO_LANGUAGE,
-};
+pub(crate) use crate::profile::{LANG, NAME, PERSONA, PERSONA_OF, TAGLINE, TAGLINE_LINES};
 pub(crate) use crate::store::{
     Article, Block, Correction, Evidence, Issue, Source, Story, archive, cut, db, digest, esc,
-    find_article, find_article_by_slug, flush_pageviews, get_issue, graph_for_id, publish,
-    record_pageview, replace_issue,
+    find_article, find_article_by_slug, flush_pageviews, get_issue, record_pageview, replace_issue,
 };
 pub(crate) use crate::{
-    channels, cms, delivery, desk, essays, factory, i18n, journal, memory, newsroom, og, ops,
-    profile, pulse, reader, topics, voice,
+    cms, delivery, essays, i18n, journal, memory, net, og, ops, profile, pulse, reader, topics,
+    voice,
 };
 pub(crate) use anyhow::{Context, Result, bail, ensure};
 pub(crate) use chrono::{Datelike, Local, Timelike};

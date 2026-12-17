@@ -1,4 +1,4 @@
-//! Интерактивные действия читателя/кабинета, SSE-поток событий, управление Пульсом и Millwright API (graph/fork/diff).
+//! Интерактивные действия читателя/кабинета, SSE-поток журнала, управление Пульсом и шлюзы MCP/Seismograph.
 
 use super::*;
 
@@ -10,6 +10,7 @@ pub(super) struct Action {
     pub(super) note: String,
     pub(super) value: i64,
 }
+
 pub(super) async fn change(id: String, a: Action) -> Result<String> {
     let (_, _, item) = find_article(&id)?.context("Статья не найдена")?;
     let d = db()?;
@@ -21,7 +22,12 @@ pub(super) async fn change(id: String, a: Action) -> Result<String> {
             } else {
                 a.value.clamp(0, 1)
             };
-            d.execute(&format!("INSERT INTO marks(id,{field}) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET {field}=?2"),params![id,val])?;
+            d.execute(
+                &format!(
+                    "INSERT INTO marks(id,{field}) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET {field}=?2"
+                ),
+                params![id, val],
+            )?;
         }
         "exemplar" => {
             let excerpt = if !a.quote.trim().is_empty() {
@@ -52,28 +58,32 @@ pub(super) async fn change(id: String, a: Action) -> Result<String> {
                     && !a.note.trim().is_empty(),
                 "Проверьте длину заметки"
             );
-            let answer = if a.op == "ask" {
-                let response=desk::model(&config()?,&format!(r#"Ответь на вопрос по статье {IN_LANGUAGE} только из переданных данных. Отметь недостаток данных. JSON {{"answer":"ответ"}}. {}"#,json!({"story":item.story,"evidence":item.evidence,"quote":a.quote,"question":a.note}))).await?;
-                serde_json::from_str::<serde_json::Value>(&response)?["answer"]
-                    .as_str()
-                    .context("Нет ответа")?
-                    .to_owned()
-            } else {
-                String::new()
-            };
             d.execute(
-                "INSERT INTO notes(id,quote,note,answer) VALUES(?,?,?,?)",
-                params![id, a.quote, a.note, answer],
+                "INSERT INTO notes(id,quote,note,answer) VALUES(?,?,?,'')",
+                params![id, a.quote, a.note],
             )?;
+            let note_id = d.last_insert_rowid();
+            cms::fire_webhook_event(
+                "article.commented",
+                json!({
+                    "article_id": id,
+                    "note_id": note_id,
+                    "kind": a.op,
+                    "quote": a.quote,
+                    "note": a.note,
+                }),
+            );
         }
         _ => bail!("Неизвестная команда"),
     }
     Ok("OK".into())
 }
+
 #[derive(Deserialize)]
 pub(super) struct Search {
     pub(super) q: String,
 }
+
 pub(super) async fn update(Route(id): Route<String>, Form(a): Form<Action>) -> Response {
     match change(id, a).await {
         Ok(s) => s.into_response(),
@@ -87,78 +97,25 @@ pub(super) async fn update(Route(id): Route<String>, Form(a): Form<Action>) -> R
         }
     }
 }
-pub(super) fn active_tasks() -> &'static Mutex<HashSet<String>> {
-    static TASKS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    TASKS.get_or_init(|| Mutex::new(HashSet::new()))
-}
 
-pub(super) fn try_claim_task(key: &str) -> bool {
-    let mut g = active_tasks().lock().unwrap_or_else(|e| e.into_inner());
-    g.len() < 8 && g.insert(key.to_owned())
-}
-
-pub(super) fn release_task(key: &str) {
-    if let Ok(mut g) = active_tasks().lock() {
-        g.remove(key);
-    }
-}
-
+/// Запрос сборки выпуска внешним оркестраторам (Millwright / агенты) через исходящий webhook `edition.requested`.
 pub(super) async fn build() -> Response {
-    if !try_claim_task("issue-build") {
-        return (StatusCode::CONFLICT, "Сборка выпуска уже идёт").into_response();
-    }
-    tokio::spawn(async move {
-        if let Err(e) = desk::issue().await {
-            warn!("web", "Сборка выпуска завершилась ошибкой: {e:#}");
-        }
-        release_task("issue-build");
-    });
+    let section = profile::get().special_section.clone();
+    cms::fire_webhook_event(
+        "edition.requested",
+        json!({
+            "requested_at": Local::now().timestamp(),
+            "special_section": section,
+        }),
+    );
+    info!("cms", "Отправлен webhook edition.requested");
     (
         StatusCode::ACCEPTED,
-        "Сборка выпуска запущена — прогресс виден ниже и в Журнале",
+        "Запрос на выпуск отправлен подключённым агентам (webhook edition.requested)",
     )
         .into_response()
 }
 
-pub(super) async fn translate_post(Route(id): Route<String>) -> Response {
-    background(tokio::spawn(async move { essays::translate(&id).await })).await
-}
-pub(super) async fn refresh_posts() -> Response {
-    background(tokio::spawn(
-        async move { essays::refresh(&config()?).await },
-    ))
-    .await
-}
-pub(super) async fn background(job: tokio::task::JoinHandle<Result<()>>) -> Response {
-    match job.await {
-        Ok(Ok(())) => StatusCode::OK.into_response(),
-        Ok(Err(e)) => {
-            warn!("web", "{e:#}");
-            (
-                StatusCode::CONFLICT,
-                "Операция уже идёт или недоступна. Обновите страницу через несколько минут.",
-            )
-                .into_response()
-        }
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-#[derive(Deserialize)]
-pub(super) struct ChannelForm {
-    url: String,
-    action: String,
-}
-pub(super) async fn channel_action(Form(f): Form<ChannelForm>) -> Response {
-    let done = if f.action == "remove" {
-        channels::remove(&f.url)
-    } else {
-        channels::put(&f.url, "", &f.action, "user", "вручную")
-    };
-    match done {
-        Ok(()) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-    }
-}
 pub(super) async fn run_job(Route(job): Route<String>) -> Response {
     if !ops::MANUAL.contains(&job.as_str()) {
         return StatusCode::NOT_FOUND.into_response();
@@ -166,6 +123,7 @@ pub(super) async fn run_job(Route(job): Route<String>) -> Response {
     tokio::spawn(async move { ops::run_now(&job).await });
     StatusCode::ACCEPTED.into_response()
 }
+
 pub(super) async fn control(Route(action): Route<String>) -> Response {
     let result = match action.as_str() {
         "pause" => ops::toggle_pause(true),
@@ -181,82 +139,13 @@ pub(super) async fn control(Route(action): Route<String>) -> Response {
     }
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub(super) struct SinceQuery {
-    since: u64,
-}
-
-pub(super) async fn channel_test(Form(f): Form<ChannelForm>) -> Response {
-    let raw = f.url.trim();
-    if raw.is_empty() {
-        return (StatusCode::BAD_REQUEST, "Укажите URL источника").into_response();
-    }
-    let (url, _, _) = channels::classify(raw);
-    let Ok(cl) = desk::client() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let started = std::time::Instant::now();
-    match desk::load(&cl, &url).await {
-        Ok(bytes) => {
-            let ms = started.elapsed().as_millis();
-            if let Ok(feed) = feed_rs::parser::parse(&bytes[..]) {
-                let sample: Vec<String> = feed
-                    .entries
-                    .iter()
-                    .take(3)
-                    .filter_map(|e| e.title.as_ref().map(|t| cut(&t.content, 60)))
-                    .collect();
-                format!(
-                    "OK · {ms} мс · {} записей{}",
-                    feed.entries.len(),
-                    if sample.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · {}", sample.join(" | "))
-                    }
-                )
-                .into_response()
-            } else if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                let hits = v["hits"]
-                    .as_array()
-                    .or_else(|| v.as_array())
-                    .map_or(0, Vec::len);
-                format!(
-                    "OK · {ms} мс · JSON ({hits} элементов, {} КБ)",
-                    bytes.len() / 1024
-                )
-                .into_response()
-            } else {
-                let (title, body) = desk::extract(&bytes);
-                format!(
-                    "OK · {ms} мс · HTML «{}» ({} симв.)",
-                    cut(&title, 60),
-                    body.chars().count()
-                )
-                .into_response()
-            }
-        }
-        Err(e) => (StatusCode::BAD_GATEWAY, format!("Ошибка: {e:#}")).into_response(),
-    }
-}
-
 pub(super) async fn sse_events()
 -> Sse<impl futures_core::Stream<Item = Result<SseEvent, std::convert::Infallible>>> {
-    let mut f_rx = factory::runtime::hub().subscribe();
     let mut j_rx = journal::subscribe();
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                ev = f_rx.recv() => {
-                    if let Ok(ev) = ev
-                        && let Ok(data) = serde_json::to_string(&ev)
-                        && tx.send(SseEvent::default().event("factory").data(data)).await.is_err()
-                    {
-                        break;
-                    }
-                }
                 ev = j_rx.recv() => {
                     if let Ok(ev) = ev
                         && let Ok(data) = serde_json::to_string(&ev)
@@ -266,7 +155,6 @@ pub(super) async fn sse_events()
                     }
                 }
                 _ = tx.closed() => break,
-                else => break,
             }
         }
     });
@@ -286,20 +174,6 @@ impl futures_core::Stream for SseChannelStream {
     }
 }
 
-pub(super) async fn live_events(Query(q): Query<SinceQuery>) -> Response {
-    let existing = factory::runtime::hub().since(q.since);
-    if !existing.is_empty() {
-        return axum::Json(existing).into_response();
-    }
-    let mut rx = factory::runtime::hub().subscribe();
-    let waited = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await;
-    let events = match waited {
-        Ok(Ok(ev)) if ev.seq > q.since => vec![ev],
-        _ => factory::runtime::hub().since(q.since),
-    };
-    axum::Json(events).into_response()
-}
-
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(super) struct InvestigateForm {
@@ -307,20 +181,18 @@ pub(super) struct InvestigateForm {
     urls: String,
 }
 
-pub(super) fn spawn_investigation(topic: String, urls: String) -> bool {
-    let key = format!("inv:{}", digest(&format!("{topic}{urls}")));
-    if !try_claim_task(&key) {
-        return false;
-    }
-    tokio::spawn(async move {
-        if let Err(e) =
-            newsroom::run_investigation(&topic, &urls, &profile::get().special_section).await
-        {
-            warn!("web", "DarkFactory investigation error: {e:#}");
-        }
-        release_task(&key);
-    });
-    true
+fn emit_investigation_request(topic: &str, urls: &str, source: &str) {
+    cms::fire_webhook_event(
+        "investigation.requested",
+        json!({
+            "topic": topic,
+            "urls": urls,
+            "section": profile::get().special_section,
+            "source": source,
+            "requested_at": Local::now().timestamp(),
+        }),
+    );
+    info!("cms", "Заявка investigation.requested ({source}): {topic}");
 }
 
 pub(super) async fn order_investigation(Form(f): Form<InvestigateForm>) -> Response {
@@ -329,22 +201,13 @@ pub(super) async fn order_investigation(Form(f): Form<InvestigateForm>) -> Respo
     if topic.is_empty() || topic.chars().count() > 300 {
         return (
             StatusCode::BAD_REQUEST,
-            "Укажите тему расследования (до 300 символов)",
+            "Укажите тему материала (до 300 символов)",
         )
             .into_response();
     }
-    let title_copy = topic.clone();
-    if !spawn_investigation(topic, urls) {
-        return (
-            StatusCode::CONFLICT,
-            "Такое расследование уже выполняется или очередь переполнена",
-        )
-            .into_response();
-    }
-    format!(
-        "Запущен DarkFactory-разбор «{title_copy}». Прогресс отображается ниже в реальном времени."
-    )
-    .into_response()
+    emit_investigation_request(&topic, &urls, "desk");
+    format!("Заявка «{topic}» отправлена внешним агентам (webhook investigation.requested).")
+        .into_response()
 }
 
 pub(super) async fn download_epub(Route(n): Route<i64>) -> Response {
@@ -383,7 +246,6 @@ pub(super) async fn stream_post(Form(f): Form<StreamPostForm>) -> Response {
     if text.is_empty() || text.chars().count() > 2000 {
         return (StatusCode::BAD_REQUEST, "Напишите текст (до 2000 символов)").into_response();
     }
-    // Auto-extract first https:// URL if present in the post text.
     let url = text
         .split_whitespace()
         .find(|w| w.starts_with("https://"))
@@ -400,10 +262,8 @@ pub(super) async fn stream_post(Form(f): Form<StreamPostForm>) -> Response {
             "Опубликовано в потоке и добавлено в заявки ♥".into_response()
         }
         "investigate" => {
-            if !spawn_investigation(item.title, item.url) {
-                return (StatusCode::CONFLICT, "Расследование уже идёт").into_response();
-            }
-            "Опубликовано и отправлено в цех DarkFactory ⚡".into_response()
+            emit_investigation_request(&item.title, &item.url, "pulse_post");
+            "Опубликовано и отправлено внешним агентам (webhook) ⚡".into_response()
         }
         _ => "Опубликовано в потоке".into_response(),
     }
@@ -414,10 +274,8 @@ pub(super) async fn stream_investigate(Route(id): Route<String>) -> Response {
         return (StatusCode::NOT_FOUND, "Запись не найдена").into_response();
     };
     let preview = cut(&item.title, 70);
-    if !spawn_investigation(item.title, item.url) {
-        return (StatusCode::CONFLICT, "Расследование уже идёт").into_response();
-    }
-    format!("Отправлено в DarkFactory: «{preview}»").into_response()
+    emit_investigation_request(&item.title, &item.url, "pulse");
+    format!("Отправлено агентам (webhook): «{preview}»").into_response()
 }
 
 pub(super) async fn stream_save(Route(id): Route<String>, Form(a): Form<Action>) -> Response {
@@ -456,85 +314,13 @@ pub(super) async fn stream_check(Query(q): Query<StreamCheckQuery>) -> Response 
     }
 }
 
-/// Экспорт DAG-графа Millwright в Graphviz DOT.
-pub(super) async fn api_graph_dot(Route(id): Route<String>) -> Response {
-    match graph_for_id(&id) {
-        Some(g) => (StatusCode::OK, factory::check::export_dot(&g)).into_response(),
-        None => (StatusCode::NOT_FOUND, "Граф не найден").into_response(),
-    }
-}
-
-/// Экспорт DAG-графа Millwright в Mermaid flowchart.
-pub(super) async fn api_graph_mermaid(Route(id): Route<String>) -> Response {
-    match graph_for_id(&id) {
-        Some(g) => (StatusCode::OK, factory::check::export_mermaid(&g)).into_response(),
-        None => (StatusCode::NOT_FOUND, "Граф не найден").into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-pub(super) struct ForkRunBody {
-    new_run_id: String,
-    from_state: String,
-}
-
-/// Time-travel форк существующего прогона фабрики с выбранного этапа.
-pub(super) async fn api_fork_run(
-    Route(id): Route<String>,
-    axum::Json(body): axum::Json<ForkRunBody>,
+/// HTTP-шлюз Publishing MCP (`POST /mcp/publish`) с пробросом роли токена (Multi-Producer RBAC).
+pub(super) async fn api_mcp_publish(
+    headers: axum::http::HeaderMap,
+    axum::Json(msg): axum::Json<serde_json::Value>,
 ) -> Response {
-    let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
-        let d = db()?;
-        let detail = factory::runtime::get_run(&d, &id)?
-            .with_context(|| format!("Прогон '{id}' не найден"))?;
-        let g = graph_for_id(&detail.summary.graph_id)
-            .with_context(|| format!("Неизвестный граф '{}'", detail.summary.graph_id))?;
-        factory::runtime::fork_run(
-            &d,
-            &g,
-            &id,
-            &body.new_run_id,
-            &body.from_state,
-            &Default::default(),
-        )?;
-        Ok(json!({
-            "source_run_id": id,
-            "new_run_id": body.new_run_id,
-            "from_state": body.from_state
-        }))
-    })
-    .await;
-    match res {
-        Ok(Ok(v)) => axum::Json(v).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-pub(super) struct DiffRunsQuery {
-    a: String,
-    b: String,
-}
-
-/// Структурное сравнение двух прогонов фабрики (хеши артефактов, длительность, токены, скаляры).
-pub(super) async fn api_diff_runs(Query(q): Query<DiffRunsQuery>) -> Response {
-    let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
-        let d = db()?;
-        let diff = factory::runtime::diff_runs(&d, &q.a, &q.b)?;
-        Ok(serde_json::to_value(diff)?)
-    })
-    .await;
-    match res {
-        Ok(Ok(v)) => axum::Json(v).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
-/// HTTP-шлюз Publishing MCP (`POST /mcp/publish`, защищён админ-авторизацией).
-pub(super) async fn api_mcp_publish(axum::Json(msg): axum::Json<serde_json::Value>) -> Response {
-    match crate::mcp::handle_publish_rpc(&msg).await {
+    let role = caller_role(&headers);
+    match crate::mcp::handle_publish_rpc_as(&msg, &role).await {
         Some(reply) => axum::Json(reply).into_response(),
         None => StatusCode::NO_CONTENT.into_response(),
     }
@@ -559,7 +345,7 @@ fn ingest_seismograph_signal_into(
     d: &rusqlite::Connection,
     p: &SeismographSignalPayload,
 ) -> Result<(bool, String)> {
-    let title = desk::clean(&p.title);
+    let title = net::clean(&p.title);
     ensure!(!title.is_empty(), "empty seismograph signal title");
     let raw_id = if p.id.trim().is_empty() {
         digest(&format!("{}:{}:{}", p.kind, title, p.url))
@@ -594,7 +380,7 @@ fn ingest_seismograph_signal_into(
             parts.push(p.entity.trim().to_owned());
         }
         if !p.detail.trim().is_empty() {
-            parts.push(desk::clean(&p.detail));
+            parts.push(net::clean(&p.detail));
         }
         parts.join(" · ")
     };
@@ -602,7 +388,6 @@ fn ingest_seismograph_signal_into(
         "INSERT OR IGNORE INTO signals(key,at,kind,title,detail,url,severity,status) VALUES(?,?,?,?,?,?,?,?)",
         params![key, at, kind, title, detail, p.url.trim(), severity, "open"],
     )?;
-    // Also surface high/critical Seismograph alerts directly inside Pulse wire.
     let item = pulse::Item {
         id: format!("seismo-{raw_id}"),
         url: p.url.trim().to_owned(),
@@ -620,10 +405,11 @@ fn ingest_seismograph_signal_into(
 }
 
 /// Webhook-шлюз приёма сигналов из внешнего монитора **Seismograph** (`POST /api/seismograph/signal`).
-/// Защищён админ-авторизацией (`Bearer <server.token>` или сессия).
 pub(super) async fn api_seismograph_signal(
     axum::Json(payload): axum::Json<SeismographSignalPayload>,
 ) -> Response {
+    let url = payload.url.clone();
+    let magnitude = payload.magnitude;
     let res = tokio::task::spawn_blocking(move || -> Result<(bool, String, String, String)> {
         let d = db()?;
         let (inserted, key) = ingest_seismograph_signal_into(&d, &payload)?;
@@ -634,6 +420,16 @@ pub(super) async fn api_seismograph_signal(
         Ok(Ok((inserted, key, sev, title))) => {
             if inserted {
                 info!("seismo", "[{sev}] {title} ({key})");
+                cms::fire_webhook_event(
+                    "signal.received",
+                    json!({
+                        "key": key,
+                        "severity": sev,
+                        "title": title,
+                        "url": url,
+                        "magnitude": magnitude,
+                    }),
+                );
             }
             axum::Json(json!({ "ok": true, "inserted": inserted, "key": key })).into_response()
         }

@@ -1,4 +1,4 @@
-//! Планировщик регулярных задач (Пульс, выпуски, бэкапы, переводы, разведка источников) и статус-отчёт.
+//! Планировщик регулярных задач PorfCMS (Пульс/Seismograph, отложенная публикация, резервные копии SQLite + S3/R2).
 
 use super::*;
 use crate::prelude::*;
@@ -15,12 +15,15 @@ pub fn slot(now: NaiveDateTime, weekday: u32, hour: u32) -> NaiveDate {
     };
     now.date() - Days::new(days.into())
 }
+
 pub fn next_slot(c: &Config) -> NaiveDate {
     slot(Local::now().naive_local(), c.weekday, c.hour) + Days::new(7)
 }
+
 fn last_published() -> Result<Option<String>> {
     Ok(db()?.query_row("SELECT max(day) FROM issues", [], |r| r.get(0))?)
 }
+
 fn claim(job: &str, slot: &str) -> Result<bool> {
     let d = db()?;
     let old: Option<(String, u32, i64)> = d
@@ -45,10 +48,15 @@ fn claim(job: &str, slot: &str) -> Result<bool> {
     mark_running(&d, job, slot)?;
     Ok(true)
 }
+
 fn mark_running(d: &Connection, job: &str, slot: &str) -> Result<()> {
-    d.execute("INSERT INTO runs VALUES(?,?,'running',1,unixepoch(),'') ON CONFLICT(job,slot) DO UPDATE SET state='running',tries=tries+1,changed=unixepoch(),note=''",params![job,slot])?;
+    d.execute(
+        "INSERT INTO runs VALUES(?,?,'running',1,unixepoch(),'') ON CONFLICT(job,slot) DO UPDATE SET state='running',tries=tries+1,changed=unixepoch(),note=''",
+        params![job, slot],
+    )?;
     Ok(())
 }
+
 /// Работа с именем: видна в «Сейчас», её начало, итог и длительность — в журнале.
 pub async fn traced(name: &str, work: impl Future<Output = Result<()>>) -> Result<()> {
     let _op = journal::begin("job", name);
@@ -62,13 +70,18 @@ pub async fn traced(name: &str, work: impl Future<Output = Result<()>>) -> Resul
     }
     result
 }
+
 async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
     let result = traced(kind, async {
         match kind {
-            "Номер" => desk::issue_for(date).await,
-            "Источники" => desk::scout(c).await,
-            "Эссеисты" => essays::daily(c).await,
-            "Колонка" => voice::column().await,
+            "Пульс" => pulse::sync_seismograph(c).await.map(|_| ()),
+            "Отложенные" => {
+                let n = cms::publish_due_scheduled()?;
+                if n > 0 {
+                    info!("cms", "Опубликовано отложенных материалов: {n}");
+                }
+                Ok(())
+            }
             "Копия" => {
                 let c_clone = c.clone();
                 tokio::task::spawn_blocking(move || backup(&c_clone))
@@ -76,7 +89,7 @@ async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
                     .context("Сбой задачи бэкапа")??;
                 upload_latest_backup_s3(c).await
             }
-            _ => bail!("Неизвестная задача"),
+            _ => bail!("Неизвестная CMS-задача: {kind}"),
         }
     })
     .await;
@@ -100,44 +113,33 @@ async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
     )?;
     Ok(())
 }
-/// Что расписание считает нужным на этот момент: (задача, слот).
+
+/// Что расписание CMS считает нужным на этот момент: (задача, слот).
 pub fn plan(c: &Config) -> Result<Vec<(&'static str, String)>> {
-    let now = Local::now().naive_local();
-    let today = now.date().to_string();
-    let due = slot(now, c.weekday, c.hour).to_string();
-    let published = last_published()?;
+    let today = Local::now().naive_local().date().to_string();
     let mut jobs = vec![];
-    if published.as_ref().is_none_or(|date| *date < due) {
-        jobs.push(("Номер", due));
-    } else {
-        jobs.push(("Источники", today.clone()));
-    }
-    if let Some(date) = published
-        && !c.authors.is_empty()
-    {
-        jobs.push(("Колонка", date));
-    }
-    jobs.push(("Эссеисты", today.clone()));
     if c.backup_days > 0 {
         jobs.push(("Копия", today));
     }
     Ok(jobs)
 }
-pub const MANUAL: [&str; 6] = [
-    "Пульс",
-    "Источники",
-    "Эссеисты",
-    "Номер",
-    "Колонка",
-    "Копия",
-];
-/// Ручной запуск в обход паузы и отсрочки после ошибок.
+
+pub const MANUAL: [&str; 3] = ["Пульс", "Отложенные", "Копия"];
+
+/// Ручной запуск задачи CMS в обход паузы и отсрочки после ошибок.
 pub async fn run_now(name: &str) -> Result<()> {
     let c = config()?;
     match name {
         "Пульс" => {
             traced(name, async {
                 pulse::sync_seismograph(&c).await.map(|_| ())
+            })
+            .await
+        }
+        "Отложенные" => {
+            traced(name, async {
+                let _ = cms::publish_due_scheduled()?;
+                Ok(())
             })
             .await
         }
@@ -151,10 +153,12 @@ pub async fn run_now(name: &str) -> Result<()> {
         }
     }
 }
+
 pub async fn tick() -> Result<()> {
     if paused() {
         return Ok(());
     }
+    let _ = cms::publish_due_scheduled();
     let c = config()?;
     for (kind, slot) in plan(&c)? {
         if !paused() && claim(kind, &slot)? {
@@ -163,6 +167,7 @@ pub async fn tick() -> Result<()> {
     }
     Ok(())
 }
+
 pub async fn schedule() {
     let Ok(_lock) = lock("scheduler") else {
         info!("scheduler", "Планировщик уже запущен");
@@ -201,11 +206,53 @@ pub async fn schedule() {
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
 }
+
 pub fn status() -> Result<serde_json::Value> {
     let d = db()?;
     let c = config()?;
     let latest_issue = last_published()?;
     let issues_count: i64 = d.query_row("SELECT COUNT(*) FROM issues", [], |r| r.get(0))?;
+    let drafts_count: i64 = d
+        .query_row(
+            "SELECT COUNT(*) FROM articles WHERE status='draft'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let review_count: i64 = d
+        .query_row(
+            "SELECT COUNT(*) FROM articles WHERE status='review'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let scheduled_count: i64 = d
+        .query_row(
+            "SELECT COUNT(*) FROM articles WHERE status='scheduled'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let published_count: i64 = d
+        .query_row(
+            "SELECT COUNT(*) FROM articles WHERE status='published'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let webhooks_count: i64 = d
+        .query_row("SELECT COUNT(*) FROM webhooks WHERE active=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    let subscribers_count: i64 = d
+        .query_row(
+            "SELECT COUNT(*) FROM subscribers WHERE status='active'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
     let mut q = d.prepare(
         "SELECT job,slot,state,tries,note,changed FROM runs WHERE rowid IN (SELECT max(rowid) FROM runs GROUP BY job) ORDER BY changed DESC",
     )?;
@@ -225,12 +272,7 @@ pub fn status() -> Result<serde_json::Value> {
     let mut jobs = Vec::new();
     let mut run_map = std::collections::HashMap::new();
     for (job, slot, state, attempts, note, changed) in raw_jobs {
-        let superseded = job == "Номер"
-            && state == "error"
-            && latest_issue
-                .as_deref()
-                .is_some_and(|day| day >= slot.as_str());
-        if !superseded {
+        if MANUAL.contains(&job.as_str()) {
             jobs.push(json!({
                 "job": job,
                 "slot": slot,
@@ -239,8 +281,8 @@ pub fn status() -> Result<serde_json::Value> {
                 "note": note,
                 "changed": changed,
             }));
+            run_map.insert(job, (slot, state, note, changed));
         }
-        run_map.insert(job, (slot, state, note, changed, superseded));
     }
 
     let active_list = journal::active();
@@ -254,9 +296,7 @@ pub fn status() -> Result<serde_json::Value> {
         let mut ts: i64 = 0;
         let mut detail = String::new();
 
-        if let Some((slot, rstate, rnote, rchanged, superseded)) = run_map.get(name)
-            && !superseded
-        {
+        if let Some((slot, rstate, rnote, rchanged)) = run_map.get(name) {
             state = rstate.clone();
             ts = *rchanged;
             detail = if rstate == "error" && !rnote.is_empty() {
@@ -280,13 +320,6 @@ pub fn status() -> Result<serde_json::Value> {
                     .to_owned();
             }
         }
-        if name == "Номер"
-            && state == "idle"
-            && let Some(ref day) = latest_issue
-        {
-            state = "done".into();
-            detail = format!("выпуск {day}");
-        }
         if is_running {
             state = "running".into();
         }
@@ -298,87 +331,42 @@ pub fn status() -> Result<serde_json::Value> {
         }));
     }
 
-    let used: u32 = d
-        .query_row(
-            "SELECT used FROM calls WHERE day=?",
-            [Local::now().date_naive().to_string()],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or_default();
-    let feeds: String = d
-        .query_row(
-            "SELECT note FROM events WHERE kind='feeds' ORDER BY seq DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or_default();
-    let stage: String = d
-        .query_row(
-            "SELECT note FROM events WHERE kind='stage' ORDER BY seq DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or_default();
-    let runs = factory::runtime::list_runs(&d, 20).unwrap_or_default();
     let active: Vec<_> = active_list
         .into_iter()
         .map(|(started, scope, what)| json!({"started": started, "scope": scope, "what": what}))
         .collect();
     let now_s = Local::now().timestamp();
-    let day_ms = Local::now().timestamp_millis() - 86_400_000;
-    let cost_24h: f64 = journal::models(day_ms)
-        .unwrap_or_default()
-        .iter()
-        .map(|m| m.cost_usd)
-        .sum();
-    let eval = factory::runtime::eval_stats(&d, now_s - 30 * 86400).unwrap_or_default();
     let open_signals = pulse::recent_signals(30, false)
         .map(|v| v.len())
         .unwrap_or(0);
-    let candidate_channels = channels::all()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|ch| ch.state == "candidate")
-        .count();
-    let failing_sources = {
-        let mut known: HashSet<String> =
-            c.feeds.iter().chain(&c.discovery_feeds).cloned().collect();
-        known.extend(c.authors.values().cloned());
-        journal::sources(day_ms)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|s| known.contains(&s.url) && !s.last_ok)
-            .count()
-    };
+    let seismograph_connected = c
+        .pulse
+        .as_ref()
+        .is_some_and(|p| !p.seismograph_url.trim().is_empty());
+
     Ok(json!({
         "now": now_s,
         "issues_count": issues_count,
-        "pulse_checked": serde_json::Value::Null,
-        "pulse_scan": serde_json::Value::Null,
+        "published_count": published_count,
+        "drafts_count": drafts_count,
+        "review_count": review_count,
+        "scheduled_count": scheduled_count,
+        "webhooks_count": webhooks_count,
+        "subscribers_count": subscribers_count,
+        "seismograph_connected": seismograph_connected,
         "pulse_interval": c.pulse.as_ref().map(|p| p.interval_minutes).unwrap_or(0),
         "pending_likes": pulse::likes()?.values().filter(|(_, a)| a.is_none()).count(),
         "open_signals": open_signals,
-        "failing_sources": failing_sources,
-        "candidate_channels": candidate_channels,
-        "cost_24h": cost_24h,
-        "eval": eval,
         "active": active,
-        "feeds": feeds,
         "jobs": jobs,
         "services": services,
-        "factory_runs": runs,
         "paused": paused(),
-        "used": used,
-        "limit": c.daily_calls,
         "latest": latest_issue,
         "next": next_slot(&c).to_string(),
-        "stage": stage,
         "hour": c.hour
     }))
 }
+
 pub async fn once() -> Result<()> {
     let _ = cms::publish_due_scheduled();
     let _lock = lock("scheduler")?;

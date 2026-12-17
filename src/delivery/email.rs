@@ -1,7 +1,7 @@
 //! Email-подписки (Double Opt-In, RFC 8058 отписка, сегменты рубрик и идемпотентная доставка).
 
 use crate::profile::{LANG, NAME};
-use crate::{Config, Issue, cut, desk, digest, esc};
+use crate::{Config, Issue, cut, digest, esc, net};
 use anyhow::{Result, ensure};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -244,7 +244,7 @@ pub async fn send_confirm_email(c: &Config, to: &str, confirm_token: &str) -> Re
         r#"<!doctype html><html lang="{LANG}"><body style="font-family:Georgia,serif;background:#fbfaf7;color:#141418;padding:24px"><div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e3e0d6;padding:28px"><h2 style="margin:0 0 12px">{name_esc}</h2><p>Нажмите кнопку ниже, чтобы подтвердить подписку на новые выпуски:</p><p style="margin:20px 0"><a href="{link}" style="display:inline-block;padding:10px 18px;background:#4c2fc9;color:#fff;text-decoration:none;border-radius:6px">Подтвердить подписку</a></p><p style="font-size:12px;color:#777">Если вы не запрашивали подписку, просто проигнорируйте это письмо.</p></div></body></html>"#
     ));
     let text = format!("Подтвердите подписку на {NAME}:\n{link}\n");
-    let cl = desk::client()?;
+    let cl = net::client()?;
     post_email(&cl, em, to, &subject, &html, &text, None).await
 }
 
@@ -335,7 +335,7 @@ pub async fn send_email_issue(c: &Config, num: i64, issue: &Issue) -> Result<usi
         }
     };
     let subject = format!("{NAME} №{num:03} · {}", issue.title);
-    let cl = desk::client()?;
+    let cl = net::client()?;
     let mut sent = 0usize;
     let name_esc = esc(&NAME.to_string());
     for (email, token, topics_csv) in subs {

@@ -58,7 +58,7 @@ pub(super) async fn api_v1_openapi() -> Response {
         "info": {
             "title": format!("{} · PorfCMS Agent Publishing API", profile::get().name),
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "Agent-Native Publishing API (mirroring the 23-tool Publishing MCP at POST /mcp/publish). Authenticate with Authorization: Bearer <scoped_token>."
+            "description": "Agent-Native Publishing API (mirroring the 27-tool Publishing MCP at POST /mcp/publish). Authenticate with Authorization: Bearer <scoped_token>."
         },
         "servers": [{ "url": base }],
         "components": {
@@ -71,8 +71,9 @@ pub(super) async fn api_v1_openapi() -> Response {
             "/llms.txt": { "get": { "summary": "AI-readable publication directory (Markdown)" } },
             "/llms-full.txt": { "get": { "summary": "AI-readable full text of recent published articles" } },
             "/a/{slug}.md": { "get": { "summary": "Pure Markdown article with YAML frontmatter and verbatim sources" } },
-            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (23 tools)" } },
+            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (27 tools, RBAC enforced)" } },
             "/api/seismograph/signal": { "post": { "summary": "Ingest cross-domain signal from Seismograph" } },
+            "/api/v1/breaking": { "post": { "summary": "Update or clear breaking news banner (seismograph/editor/admin)" } },
             "/api/v1/context": { "get": { "summary": "Full editorial onboarding context (voice, rules, lessons, tags, recent titles)" } },
             "/api/v1/search": { "get": { "summary": "FTS5 BM25 archive search (?q=...&limit=15)" } },
             "/api/v1/analytics": { "get": { "summary": "Privacy-first readership analytics (?days=7)" } },
@@ -135,6 +136,15 @@ pub(super) async fn api_v1_create_article(
     headers: axum::http::HeaderMap,
     axum::Json(mut input): axum::Json<cms::CreateArticleInput>,
 ) -> Response {
+    let role = caller_role(&headers);
+    let st = input.status.trim().to_lowercase();
+    if (st == "published" || st == "scheduled") && !cms::role_can_publish(&role) {
+        return (
+            StatusCode::FORBIDDEN,
+            format!("Роль '{role}' не может публиковать материалы напрямую (разрешено только status='draft' или 'review')"),
+        )
+            .into_response();
+    }
     if input.idempotency_key.trim().is_empty()
         && let Some(k) = headers.get("idempotency-key").and_then(|v| v.to_str().ok())
     {
@@ -177,8 +187,20 @@ pub(super) async fn api_v1_get_article(Route(id): Route<String>) -> Response {
 
 pub(super) async fn api_v1_patch_article(
     Route(id): Route<String>,
+    headers: axum::http::HeaderMap,
     axum::Json(patch): axum::Json<cms::UpdateArticlePatch>,
 ) -> Response {
+    let role = caller_role(&headers);
+    if let Some(ref st) = patch.status {
+        let low = st.trim().to_lowercase();
+        if (low == "published" || low == "scheduled") && !cms::role_can_publish(&role) {
+            return (
+                StatusCode::FORBIDDEN,
+                format!("Роль '{role}' не может переводить материал в статус '{low}'"),
+            )
+                .into_response();
+        }
+    }
     match tokio::task::spawn_blocking(move || cms::update_article_versioned(&id, patch)).await {
         Ok(Ok(res)) => axum::Json(res).into_response(),
         Ok(Err(e)) => {
@@ -268,6 +290,25 @@ pub(super) async fn api_v1_upsert_webhook(axum::Json(b): axum::Json<V1WebhookBod
     .await
     {
         Ok(Ok(v)) => (StatusCode::CREATED, axum::Json(v)).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1BreakingBody {
+    text: String,
+    url: String,
+    active: Option<bool>,
+}
+
+pub(super) async fn api_v1_set_breaking(axum::Json(b): axum::Json<V1BreakingBody>) -> Response {
+    let active = b.active.unwrap_or(!b.text.trim().is_empty());
+    match tokio::task::spawn_blocking(move || cms::set_breaking_banner(&b.text, &b.url, active))
+        .await
+    {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }

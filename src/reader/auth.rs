@@ -195,21 +195,29 @@ pub(super) fn resolve_auth(
 pub(super) fn role_allows_path(role: &str, path: &str, method: &axum::http::Method) -> bool {
     match role {
         "admin" => true,
-        "editor" => !path.starts_with("/desk/access") && path != "/config",
+        "editor" => !path.starts_with("/desk/access") && path != "/desk/config",
         "reviewer" => {
             *method == axum::http::Method::GET
-                || path.ends_with("/approve")
+                || path.starts_with("/desk/approve/")
                 || path.starts_with("/action/")
         }
-        "api_agent" => path == "/mcp/publish" || path.starts_with("/api/"),
+        "api_agent" | "draft_agent" => path == "/mcp/publish" || path.starts_with("/api/"),
         "seismograph" => {
             path == "/api/seismograph/signal"
+                || path == "/api/v1/breaking"
                 || path == "/api/pulse"
                 || path == "/health"
                 || path == "/healthz"
         }
         _ => false,
     }
+}
+
+pub(super) fn caller_role(headers: &axum::http::HeaderMap) -> String {
+    let srv = config().map(|c| c.server).unwrap_or_default();
+    resolve_auth(headers, &srv)
+        .map(|(_, role, _)| role)
+        .unwrap_or_else(|| "admin".into())
 }
 
 pub(super) fn has_admin_auth(headers: &axum::http::HeaderMap, srv: &ServerConfig) -> bool {

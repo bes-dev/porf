@@ -1,26 +1,22 @@
 [package]
 name = "porf"
 default-run = "porf"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Personal Observatory for Research & Features"
+description = "PorfCMS — Pure Agent-Native Publishing Platform & Headless AI-CMS in Rust"
 
 [dependencies]
 anyhow = "1"
 axum = "0.8"
 chrono = "0.4"
-feed-rs = "2"
 futures-core = "0.3"
-millwright-core = { git = "ssh://git@github.com/bes-dev/millwright.git", branch = "main" }
-millwright-drivers = { git = "ssh://git@github.com/bes-dev/millwright.git", branch = "main" }
-reqwest = {version="0.12",default-features=false,features=["rustls-tls","gzip","json"]}
-rusqlite = {version="0.32",features=["bundled"]}
-scraper = "0.24"
-serde = {version="1",features=["derive"]}
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tokio = {version="1",features=["full"]}
+tokio = { version = "1", features = ["full"] }
 toml = "0.8"
 
 [profile.dev]

@@ -362,7 +362,7 @@ pub(super) fn access_page(created_token: Option<(String, String)>) -> Result<Htm
   {created_banner}
   <section class="cab-card">
     <h3>Создать ролевой API-токен</h3>
-    <p class="muted-sm">Роли: <code>admin</code> (полный доступ), <code>editor</code> (контент и главная), <code>reviewer</code> (чтение + аппрув), <code>api_agent</code> (только Publishing MCP и API), <code>seismograph</code> (только приём сигналов <code>/api/seismograph/signal</code>).</p>
+    <p class="muted-sm">Роли: <code>admin</code> (полный доступ), <code>editor</code> (контент и главная), <code>reviewer</code> (чтение + аппрув), <code>api_agent</code> (полный Publishing MCP и API), <code>draft_agent</code> (MCP/API только в <code>draft</code>/<code>review</code> — публикация запрещена), <code>seismograph</code> (приём сигналов <code>/api/seismograph/signal</code> и плашка срочных новостей <code>/api/v1/breaking</code>).</p>
     <form method="post" action="/desk/access/token/create" class="cab-form" style="display:grid;grid-template-columns:2fr 1fr auto;gap:8px;align-items:end">
       <div><label>Название токена</label><input name="label" required placeholder="Seismograph Bridge / Millwright Agent"></div>
       <div><label>Роль</label><select name="role">{role_opts}</select></div>
@@ -478,7 +478,10 @@ pub(super) fn newsletters_page() -> Result<Html<String>> {
     {nav}
   </header>
   <section class="cab-card">
-    <h3>Предпросмотр свежего дайджеста</h3>
+    <div class="cab-card-head">
+      <h3>Предпросмотр свежего дайджеста</h3>
+      <form method="post" action="/desk/newsletters/send" style="display:inline"><button class="btn-primary btn-sm">Отправить выпуск подписчикам</button></form>
+    </div>
     {preview}
   </section>
   <section class="cab-card">
@@ -488,6 +491,36 @@ pub(super) fn newsletters_page() -> Result<Html<String>> {
 </div>"###
     );
     Ok(shell("Рассылки и сегменты", body))
+}
+
+pub(super) async fn newsletters_send() -> Response {
+    let Ok(c) = config() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Не удалось прочитать конфиг",
+        )
+            .into_response();
+    };
+    let Ok(issues) = archive() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Не удалось прочитать архив",
+        )
+            .into_response();
+    };
+    let Some((num, iss)) = issues.into_iter().next() else {
+        return (StatusCode::BAD_REQUEST, "Нет опубликованных выпусков").into_response();
+    };
+    match delivery::send_email_issue(&c, num, &iss).await {
+        Ok(sent) => {
+            info!(
+                "email",
+                "Рассылка выпуска № {num:03} отправлена: {sent} писем"
+            );
+            axum::response::Redirect::to("/desk/newsletters").into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, format!("Ошибка рассылки: {e:#}")).into_response(),
+    }
 }
 
 #[derive(Deserialize, Default)]

@@ -244,42 +244,18 @@ if($('#tweetstream')){
  }
 }
 
-// 6. Newsroom Mission Control (/desk) & Live Run Inspector (/runs/{id})
+// 6. PorfCMS Editorial Command Center (/desk)
 if($('.cabinet')){
- const STAGE_RU={
-  ingest:'Стартовые источники',field_report:'Полевая разведка',verify_vault:'Проверка цитат',
-  viable_check:'Отбор',beat_sheet:'Драматургия',draft:'Черновик',qa_loop:'Цикл ОТК',
-  lint_check:'Линтер стиля',factcheck:'Фактчекер',qa_gate:'Вердикт ОТК',qa_route:'Маршрут ОТК',
-  surgical_fix:'Точечная правка',final_route:'Итог ОТК',polish:'Заголовок и лид',
-  approval_check:'Проверка HITL',human_review:'Ручное утверждение',publish:'Публикация',
-  gather:'Сбор лент',ideas:'Планёрка',plan:'План номера',write:'Написание статей',
-  extras:'Очерки и лайки',cover:'Обложка',audit:'Аудит лент',search:'Поиск лент',
-  probe:'Проверка кандидатов',found:'Отбор',connect:'Подключение',done:'Готово',rejected:'Отклонено',idle:'Без изменений'
- };
- const STATUS_RU={
-  running:['В работе','is-run'],done:['Готово','is-ok'],waiting_human:['Ждёт проверки','is-warn'],
-  approved:['Утверждено','is-run'],rejected:['Отклонено ОТК','is-err'],error:['Ошибка','is-err'],
-  interrupted:['Прервано','is-warn'],cancelled:['Отменено','is-muted']
- };
- const GRAPH_STAGES={
-  'porf-edition':['gather','ideas','plan','write','extras','cover','publish','done'],
-  'porf-scout':['audit','search','probe','connect','done'],
-  'porf-newsroom':['ingest','field_report','verify_vault','beat_sheet','draft','qa_loop','polish','publish','done']
- };
- const GRAPH_RU={'porf-edition':'Выпуск','porf-scout':'Разведка','porf-newsroom':'Статья'};
- const fmtDur=s=>{s=Math.max(0,Math.floor(s));if(s<60)return s+' с';if(s<3600)return Math.floor(s/60)+' м '+(s%60)+' с';return Math.floor(s/3600)+' ч '+Math.floor((s%3600)/60)+' м'};
  const fmtAgo=ts=>{if(!ts)return 'ещё не запускалась';const d=Math.max(0,Math.floor(Date.now()/1000-ts));if(d<60)return 'только что';if(d<3600)return Math.floor(d/60)+' мин назад';if(d<86400)return Math.floor(d/3600)+' ч назад';return Math.floor(d/86400)+' дн назад'};
  const cleanErr=raw=>{
   if(!raw)return '';
-  const m=raw.match(/"message"\s*:\s*"([^"]+)"/);
-  const s=m?m[1]:raw;
-  return s.length>140?s.slice(0,137)+'…':s;
+  return raw.length>140?raw.slice(0,137)+'…':raw;
  };
  const mk=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e};
- const toast=msg=>{const el=$('#signal')||$('#run-act-out');if(!el)return;el.textContent=msg;el.classList.add('show');clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove('show'),6000)};
+ const toast=msg=>{const el=$('#signal');if(!el)return;el.textContent=msg;el.classList.add('show');clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove('show'),6000)};
 
  // Tabs inside /desk
- const cabTabs=[...document.querySelectorAll('.cab-tab')];
+ const cabTabs=[...document.querySelectorAll('.cab-tab[data-cab]')];
  const cabPanes=[...document.querySelectorAll('.cab-pane')];
  function showPane(name){
   cabTabs.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.cab===name)));
@@ -290,7 +266,7 @@ if($('.cabinet')){
  const hashPane=location.hash.slice(1);
  if(cabPanes.some(p=>p.dataset.pane===hashPane))showPane(hashPane);
 
- // Investigation drawer toggle
+ // Order material drawer (Webhook -> Millwright / agents)
  const drawer=$('#mc-inv-drawer');
  $('#mc-open-inv')?.addEventListener('click',()=>{
   if(!drawer)return;
@@ -299,20 +275,19 @@ if($('.cabinet')){
  });
  $('#mc-close-inv')?.addEventListener('click',()=>{if(drawer)drawer.hidden=true});
 
- // One-click Issue Build button
+ // One-click Issue Request (Webhook edition.requested)
  $('#mc-build-btn')?.addEventListener('click',async e=>{
   const b=e.currentTarget;b.disabled=true;
   try{
    const r=await fetch('/build',{method:'POST'});
    toast(await r.text());
-   if(typeof updateDesk==='function')updateDesk();
   }catch{toast('Сервер недоступен')}
   finally{b.disabled=false}
  });
 
- // Generic AJAX submit for forms in cabinet (except special ones handled explicitly)
+ // AJAX submit only for forms that declare an inline <output> (standard POST+Redirect CMS forms submit natively!)
  for(const form of document.querySelectorAll('.cabinet form')){
-  if(form.id==='desk-add-src'||form.id==='desk-opml')continue;
+  if(!form.querySelector('output'))continue;
   form.onsubmit=async e=>{
    e.preventDefault();
    const btn=e.submitter||form.querySelector('button[type=submit],button');
@@ -325,7 +300,6 @@ if($('.cabinet')){
     if(out)out.textContent=txt;
     if(form.id==='investigate'&&r.ok){
      form.reset();if(drawer)drawer.hidden=true;toast(txt);
-     if(typeof updateDesk==='function')setTimeout(updateDesk,400);
     }
    }catch{if(out)out.textContent='Сервер недоступен'}
    finally{if(btn)btn.disabled=false}
@@ -351,30 +325,8 @@ if($('.cabinet')){
   finally{b.disabled=false}
  });
 
- // Delegated Run actions (approve / cancel / retry) — works on BOTH /desk and /runs/{id}!
+ // Delegated CMS actions
  $('.cabinet').addEventListener('click',async e=>{
-  const btn=e.target.closest('[data-run-act]');
-  if(btn){
-   btn.disabled=true;
-   try{
-    const r=await fetch('/runs/'+encodeURIComponent(btn.dataset.runId)+'/'+btn.dataset.runAct,{method:'POST'});
-    toast(await r.text());
-    if($('.run-inspector'))setTimeout(()=>refreshInspector(),700);
-    else if(typeof updateDesk==='function')setTimeout(updateDesk,700);
-   }catch(err){toast(err.message);btn.disabled=false}
-   return;
-  }
-  const rep=e.target.closest('[data-run-replay]');
-  if(rep){
-   if(!confirm('Перезапустить прогон с этапа «'+rep.dataset.runReplay+'»? Артефакты предыдущих этапов сохранятся.'))return;
-   rep.disabled=true;
-   try{
-    const r=await fetch('/runs/'+encodeURIComponent(rep.dataset.runId)+'/replay/'+encodeURIComponent(rep.dataset.runReplay),{method:'POST'});
-    toast(await r.text());
-    if($('.run-inspector'))setTimeout(()=>refreshInspector(),700);
-   }catch(err){toast(err.message);rep.disabled=false}
-   return;
-  }
   const unpub=e.target.closest('[data-unpublish]');
   if(unpub){
    if(!confirm('Снять статью с публикации?'))return;
@@ -404,194 +356,8 @@ if($('.cabinet')){
   if(jumpBtn){showPane(jumpBtn.dataset.jumpTab);return}
  });
 
- // Sources & Models panel delegation inside /desk#sources
- const obsPanel=$('#mc-obs-panel');
- async function refreshObsPanel(){
-  if(!obsPanel)return;
-  const r=await fetch('/desk/obs-panel');
-  if(r.ok)obsPanel.innerHTML=await r.text();
- }
- if(obsPanel){
-  obsPanel.addEventListener('click',async e=>{
-   const sf=e.target.closest('[data-src-filter]');
-   if(sf){
-    const mode=sf.dataset.srcFilter;
-    sf.parentElement.querySelectorAll('[data-src-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b===sf)));
-    obsPanel.querySelectorAll('tr[data-src-state]').forEach(tr=>{tr.hidden=mode!=='all'&&tr.dataset.srcState!==mode});
-    return;
-   }
-   const ch=e.target.closest('[data-ch]');
-   if(!ch)return;
-   ch.disabled=true;
-   if(ch.dataset.ch==='test'){
-    const r=await fetch('/channels/test',{method:'POST',body:new URLSearchParams({url:ch.dataset.url,action:'test'})});
-    const msg=await r.text();
-    ch.title=msg;toast(ch.dataset.url+': '+msg);ch.disabled=false;
-   }else{
-    await fetch('/channels',{method:'POST',body:new URLSearchParams({url:ch.dataset.url,action:ch.dataset.ch})});
-    await refreshObsPanel();
-   }
-  });
-  obsPanel.addEventListener('submit',async e=>{
-   if(e.target.id==='desk-add-src'){
-    e.preventDefault();
-    const url=e.target.url.value;
-    const r=await fetch('/channels',{method:'POST',body:new URLSearchParams({url,action:'active'})});
-    const out=$('#desk-src-out');
-    if(out)out.textContent=r.ok?'Подключён':await r.text();
-    if(r.ok){e.target.reset();await refreshObsPanel()}
-   }else if(e.target.id==='desk-opml'){
-    e.preventDefault();
-    const out=e.target.querySelector('output');
-    if(out)out.textContent='Импортирую…';
-    const r=await fetch('/opml/import',{method:'POST',body:new URLSearchParams(new FormData(e.target))});
-    if(out)out.textContent=await r.text();
-    if(r.ok){e.target.reset();await refreshObsPanel()}
-   }
-  });
- }
-
- // Mission Control (/desk) live dashboard state & rendering
- let lastHealth=null, runFilter='all', streamFilter='all';
- const liveRunMsg=new Map();
+ let streamFilter='all';
  const eventList=[];
-
- function renderRunCard(fr,nowTs){
-  const [stTxt,stCls]=STATUS_RU[fr.status]||[fr.status,'is-muted'];
-  const card=mk('div','run-card '+stCls);
-  card.dataset.runId=fr.run_id;
-
-  const top=mk('div','rc-top');
-  const titleWrap=mk('div','rc-title');
-  titleWrap.append(mk('span','rc-kind',GRAPH_RU[fr.graph_id]||fr.graph_id));
-  const link=mk('a','rc-name',fr.title);
-  link.href='/runs/'+encodeURIComponent(fr.run_id);
-  titleWrap.append(link);
-  const badge=mk('span','mc-badge '+stCls);
-  badge.append(mk('span','mc-dot'),document.createTextNode(stTxt));
-  top.append(titleWrap,badge);
-  card.append(top);
-
-  // Segmented pipeline stage progress bar
-  const stages=GRAPH_STAGES[fr.graph_id]||GRAPH_STAGES['porf-newsroom'];
-  const doneSet=new Set(fr.completed||[]);
-  const segs=mk('div','rc-segs');
-  const curNorm=['lint_check','factcheck','qa_gate','qa_route','surgical_fix'].includes(fr.state)?'qa_loop':fr.state;
-  const curIdx=stages.indexOf(curNorm);
-  stages.forEach((st,i)=>{
-   const seg=mk('span','rc-seg');
-   seg.title=(i+1)+'. '+(STAGE_RU[st]||st);
-   if(fr.status==='done'||doneSet.has(st)||(curIdx>i&&curIdx>=0))seg.classList.add('s-done');
-   else if(st===curNorm){
-    if(fr.status==='running')seg.classList.add('s-active');
-    else if(fr.status==='waiting_human')seg.classList.add('s-warn');
-    else seg.classList.add('s-err');
-   }
-   segs.append(seg);
-  });
-  card.append(segs);
-
-  const meta=mk('div','rc-meta');
-  const stageName=STAGE_RU[fr.state]||fr.state;
-  const dur=fmtDur((fr.status==='running'?nowTs:fr.updated_at)-fr.started_at);
-  const rawMsg=liveRunMsg.get(fr.run_id)||fr.note||'';
-  const msg=cleanErr(rawMsg);
-  const stageLine=(msg&&msg!==stageName&&!(fr.status==='done'&&msg==='Готово'))
-   ?('Этап: '+stageName+' · '+msg)
-   :(fr.status==='done'?'Завершено '+fmtAgo(fr.updated_at):'Этап: '+stageName);
-  meta.append(mk('span','rc-stage',stageLine));
-  meta.append(mk('span','mono-sm',dur+' · '+fr.requests+' запр.'+(fr.tokens>0?' · '+fr.tokens+' ток.':'')));
-  card.append(meta);
-
-  const acts=mk('div','rc-actions');
-  if(fr.status==='waiting_human'){
-   const b=mk('button','btn-sm btn-primary','Утвердить и опубликовать');
-   b.type='button';b.dataset.runAct='approve';b.dataset.runId=fr.run_id;acts.append(b);
-  }
-  if(fr.status==='running'){
-   const b=mk('button','btn-sm btn-ghost','Остановить');
-   b.type='button';b.dataset.runAct='cancel';b.dataset.runId=fr.run_id;acts.append(b);
-  }
-  if(['error','interrupted','cancelled','rejected'].includes(fr.status)){
-   const b=mk('button','btn-sm btn-primary','Продолжить');
-   b.type='button';b.dataset.runAct='retry';b.dataset.runId=fr.run_id;acts.append(b);
-  }
-  if(fr.status==='done'&&fr.published_id){
-   const a=mk('a','btn-sm btn-primary btn-link','Читать статью ↗');
-   a.href='/read/'+encodeURIComponent(fr.published_id);acts.append(a);
-  }
-  const insp=mk('a','btn-sm btn-link','Инспектор →');
-  insp.href='/runs/'+encodeURIComponent(fr.run_id);acts.append(insp);
-  card.append(acts);
-  return card;
- }
-
- function renderPipelines(){
-  const box=$('#mc-pipelines');if(!box||!lastHealth)return;
-  const runs=(lastHealth.factory_runs||[]).filter(fr=>{
-   if(runFilter==='active')return fr.status==='running';
-   if(runFilter==='attention')return ['waiting_human','error','interrupted'].includes(fr.status);
-   if(runFilter==='done')return fr.status==='done';
-   return true;
-  });
-  box.replaceChildren();
-  if(!runs.length){
-   box.append(mk('p','muted-sm',runFilter==='all'?'Запусков фабрики пока нет. Нажмите «+ Новое расследование» или «Собрать выпуск».':'Нет процессов в этой категории.'));
-   return;
-  }
-  const nowTs=lastHealth.now||Math.floor(Date.now()/1000);
-  runs.forEach(fr=>box.append(renderRunCard(fr,nowTs)));
- }
-
- function renderAttention(d){
-  const box=$('#mc-attention');if(!box)return;
-  const items=[];
-  for(const fr of d.factory_runs||[]){
-   if(fr.status==='waiting_human'){
-    items.push({cls:'is-warn',label:'Ждёт утверждения',title:fr.title,detail:cleanErr(fr.note)||'Материал готов к публикации',act:{text:'Утвердить',runAct:'approve',runId:fr.run_id},href:'/runs/'+encodeURIComponent(fr.run_id)});
-   }else if(fr.status==='error'||fr.status==='interrupted'){
-    items.push({cls:'is-err',label:fr.status==='error'?'Сбой конвейера':'Прервано',title:fr.title,detail:'Этап: '+(STAGE_RU[fr.state]||fr.state)+(fr.note?' · '+cleanErr(fr.note):''),act:{text:'Продолжить',runAct:'retry',runId:fr.run_id},href:'/runs/'+encodeURIComponent(fr.run_id)});
-   }
-  }
-  for(const j of d.jobs||[]){
-   if(j.state==='error'){
-    items.push({cls:'is-err',label:'Сбой службы',title:j.job+' ('+j.slot+')',detail:cleanErr(j.note)||'Ошибка выполнения',job:j.job});
-   }
-  }
-  if((d.failing_sources||0)>0){
-   items.push({cls:'is-warn',label:'Проблемы источников',title:'Не отвечают источники: '+d.failing_sources,detail:'Проверьте доступность или заглушите мёртвые ленты',jumpTab:'sources'});
-  }
-  if((d.candidate_channels||0)>0){
-   items.push({cls:'is-info',label:'Новые кандидаты',title:'Разведчик нашёл новые ленты: '+d.candidate_channels,detail:'Откройте реестр, чтобы подключить или убрать',jumpTab:'sources'});
-  }
-  box.hidden=items.length===0;
-  box.replaceChildren();
-  if(!items.length)return;
-  box.append(mk('div','mc-att-head','Требует внимания ('+items.length+')'));
-  const grid=mk('div','mc-att-grid');
-  for(const it of items){
-   const c=mk('div','mc-att-card '+it.cls);
-   const copy=mk('div','mc-att-copy');
-   copy.append(mk('label','',it.label),mk('b','',it.title),mk('small','',it.detail));
-   const acts=mk('div','mc-att-acts');
-   if(it.act){
-    const b=mk('button','btn-sm btn-primary',it.act.text);
-    b.type='button';b.dataset.runAct=it.act.runAct;b.dataset.runId=it.act.runId;acts.append(b);
-   }
-   if(it.job){
-    const b=mk('button','btn-sm btn-primary','Повторить');
-    b.type='button';b.dataset.runJob=it.job;acts.append(b);
-   }
-   if(it.href){
-    const a=mk('a','btn-sm btn-link','Открыть →');a.href=it.href;acts.append(a);
-   }
-   if(it.jumpTab){
-    const b=mk('button','btn-sm','Источники →');b.type='button';b.dataset.jumpTab=it.jumpTab;acts.append(b);
-   }
-   c.append(copy,acts);grid.append(c);
-  }
-  box.append(grid);
- }
 
  function renderServices(d){
   const box=$('#mc-services');if(!box)return;
@@ -619,7 +385,7 @@ if($('.cabinet')){
 
  function renderEventFeed(){
   const box=$('#mc-event-feed');if(!box)return;
-  const filtered=eventList.filter(ev=>streamFilter==='all'||ev.level==='error'||ev.kind==='error'||ev.kind==='rejected');
+  const filtered=eventList.filter(ev=>streamFilter==='all'||ev.level==='error'||ev.level==='warn');
   const cnt=$('#mc-stream-count');
   if(cnt)cnt.textContent=eventList.length?'('+eventList.length+')':'';
   box.replaceChildren();
@@ -628,18 +394,12 @@ if($('.cabinet')){
    return;
   }
   for(const ev of filtered.slice(0,40)){
-   const row=mk('div','mc-ev '+(ev.level==='error'||ev.kind==='error'?'is-err':ev.kind==='waiting_human'?'is-warn':''));
+   const row=mk('div','mc-ev '+(ev.level==='error'?'is-err':ev.level==='warn'?'is-warn':''));
    row.append(mk('time','',ev.time),mk('span','mc-ev-scope',ev.scope),mk('span','mc-ev-msg',ev.text));
    box.append(row);
   }
  }
 
- $('#mc-run-filters')?.addEventListener('click',e=>{
-  const b=e.target.closest('[data-rf]');if(!b)return;
-  runFilter=b.dataset.rf;
-  $('#mc-run-filters').querySelectorAll('[data-rf]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
-  renderPipelines();
- });
  document.querySelectorAll('[data-sf]').forEach(b=>b.onclick=()=>{
   streamFilter=b.dataset.sf;
   document.querySelectorAll('[data-sf]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
@@ -652,122 +412,26 @@ if($('.cabinet')){
    const r=await fetch('/health');
    if(!r.ok)throw Error('Состояние недоступно');
    const d=await r.json();
-   lastHealth=d;
-
-   // Top overall badge
-   const activeRuns=(d.factory_runs||[]).filter(x=>x.status==='running');
-   const activeTotal=(d.active||[]).length+activeRuns.length;
-   const attentionTotal=(d.factory_runs||[]).filter(x=>['waiting_human','error','interrupted'].includes(x.status)).length+(d.jobs||[]).filter(j=>j.state==='error').length;
+   const activeTotal=(d.active||[]).length;
+   const errJobs=(d.jobs||[]).filter(j=>j.state==='error').length;
    const badge=$('#mc-status-badge'), btxt=$('#mc-status-txt');
    if(badge&&btxt){
-    badge.className='mc-badge '+(attentionTotal>0?'is-warn':activeTotal>0?'is-run':d.paused?'is-warn':'is-ok');
-    btxt.textContent=attentionTotal>0?'Требует внимания ('+attentionTotal+')':activeTotal>0?'В работе ('+activeTotal+')':d.paused?'На паузе':($('.mc-root').dataset.scheduled==='true'?'Всё в норме · Автопилот':'Всё в норме · Ручной');
+    badge.className='mc-badge '+(errJobs>0?'is-warn':activeTotal>0?'is-run':d.paused?'is-warn':'is-ok');
+    btxt.textContent=errJobs>0?'Сбои служб ('+errJobs+')':activeTotal>0?'В работе ('+activeTotal+')':d.paused?'На паузе':($('.mc-root').dataset.scheduled==='true'?'Активен':'Ручной режим');
    }
-
-   // Gauge 1: Active now
-   const av=$('#g-active-val'), asub=$('#g-active-sub');
-   if(av&&asub){
-    if(activeTotal>0){
-     av.textContent=activeTotal+' в работе';
-     const first=activeRuns[0]?(activeRuns[0].title+' · '+(STAGE_RU[activeRuns[0].state]||activeRuns[0].state)):(d.active[0]?.what||'Выполняется задача');
-     asub.textContent=first;
-    }else{
-     av.textContent='Простой';
-     asub.textContent=d.paused?'Расписание на паузе':'Очередь свободна';
-    }
-   }
-
-   // Gauge 2: Quota & cost
-   const qv=$('#g-quota-val'), qb=$('#g-quota-bar'), qsub=$('#g-quota-sub');
-   if(qv&&qb&&qsub){
-    const pct=d.limit>0?Math.min(100,Math.round(d.used*100/d.limit)):0;
-    const rem=Math.max(0,(d.limit||0)-(d.used||0));
-    qv.textContent=d.used+' / '+d.limit;
-    qb.style.width=pct+'%';
-    qb.className=pct>=90?'is-err':pct>=70?'is-warn':'';
-    const cost=Number(d.cost_24h||0);
-    qsub.textContent='Осталось '+rem+' на сегодня'+(cost>0?' · $'+cost.toFixed(4):'');
-   }
-
-   // Gauge 3: Pulse / Seismograph signals
-   const pv=$('#g-pulse-val'), psub=$('#g-pulse-sub');
-   if(pv&&psub){
-    const sigs=d.open_signals||0;
-    const likes=d.pending_likes||0;
-    psub.textContent='Seismograph'+(sigs>0?' · сигналов: '+sigs:' · готов к приёму')+(likes>0?' · ♥ '+likes:'');
-   }
-
-   // Gauge 4: Quality & next issue
-   const evv=$('#g-quality-val'), evsub=$('#g-quality-sub');
-   if(evv&&evsub){
-    const ev=d.eval||{};
-    if(ev.newsroom_done>0){
-     evv.textContent=Math.round(ev.first_pass_done*100/ev.newsroom_done)+'% ОТК с 1-го раза';
-    }else if((d.issues_count||0)>0){
-     evv.textContent='Выпусков: '+d.issues_count+(d.latest?' ('+d.latest+')':'');
-    }else{
-     evv.textContent='Выпусков пока нет';
-    }
-    evsub.textContent='Следующий выпуск: '+d.next+((d.pending_likes||0)>0?' · ♥ '+d.pending_likes:'');
-   }
-
-   // Tab badge for sources needing attention
-   const sb=$('#tab-src-badge');
-   const srcAlerts=(d.failing_sources||0)+(d.candidate_channels||0);
-   if(sb){sb.hidden=srcAlerts===0;sb.textContent=String(srcAlerts)}
-
-   renderAttention(d);
-   renderPipelines();
    renderServices(d);
   }catch(e){toast(e.message)}
  }
 
- // Live Run Inspector (/runs/{id}) refresh via fragment
- let inspTimer=null;
- async function refreshInspector(){
-  const root=$('.run-inspector');if(!root)return;
-  const id=root.dataset.inspectRun;
-  const r=await fetch('/runs/'+encodeURIComponent(id)+'/fragment');
-  if(r.ok)root.innerHTML=await r.text();
- }
-
- // Unified SSE connection for /desk and /runs/{id}
- if($('.mc-root')||$('.run-inspector')){
-  if($('.mc-root')){
-   updateDesk();
-   setInterval(()=>{if(!document.hidden)updateDesk()},15000);
-   fetch('/events?since=0').then(r=>r.ok?r.json():[]).then(list=>{
-    for(const ev of list.slice(-30).reverse()){
-     liveRunMsg.set(ev.run_id,ev.message);
-     eventList.push({time:new Date(ev.stamp*1000).toLocaleTimeString(),scope:STAGE_RU[ev.state]||ev.state,text:ev.run_id+': '+ev.message,kind:ev.kind,level:ev.kind==='error'?'error':'info'});
-    }
-    renderEventFeed();
-   }).catch(()=>{});
-  }
+ if($('.mc-root')){
+  updateDesk();
+  setInterval(()=>{if(!document.hidden)updateDesk()},15000);
   const es=new EventSource('/stream/events');
-  es.addEventListener('factory',e=>{
-   try{
-    const ev=JSON.parse(e.data);
-    liveRunMsg.set(ev.run_id,ev.message);
-    if($('.mc-root')){
-     eventList.unshift({time:new Date(ev.stamp*1000).toLocaleTimeString(),scope:STAGE_RU[ev.state]||ev.state,text:ev.message,kind:ev.kind,level:ev.kind==='error'?'error':'info'});
-     if(eventList.length>60)eventList.pop();
-     renderEventFeed();
-     updateDesk();
-    }
-    const insp=$('.run-inspector');
-    if(insp&&insp.dataset.inspectRun===ev.run_id){
-     const lm=$('#run-live-msg');if(lm)lm.textContent=(STAGE_RU[ev.state]||ev.state)+': '+ev.message;
-     clearTimeout(inspTimer);inspTimer=setTimeout(refreshInspector,800);
-    }
-   }catch{}
-  });
   es.addEventListener('journal',e=>{
-   if(!$('.mc-root'))return;
    try{
     const ev=JSON.parse(e.data);
-    if(ev.level==='error'||ev.scope==='job'||ev.scope==='alert'){
-     eventList.unshift({time:new Date(ev.at).toLocaleTimeString(),scope:ev.scope,text:ev.msg,kind:ev.level,level:ev.level});
+    if(ev.level==='error'||ev.scope==='job'||ev.scope==='cms'||ev.scope==='seismo'||ev.scope==='alert'){
+     eventList.unshift({time:new Date(ev.at).toLocaleTimeString(),scope:ev.scope,text:ev.msg,level:ev.level});
      if(eventList.length>60)eventList.pop();
      renderEventFeed();
      if(ev.scope==='job')updateDesk();

@@ -1,7 +1,7 @@
 //! Доменные структуры издания (`Issue`, `Article`, `Story`, `Block`, `Evidence`, `Source`),
 //! SQLite-хранилище, FTS5-индексация, буферизованная аналитика просмотров и реестр графов PORF.
 
-use crate::{desk, factory, memory, newsroom, ops, profile};
+use crate::{memory, net, ops};
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -15,7 +15,8 @@ use std::{
     time::Duration,
 };
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
 pub(crate) struct Source {
     pub id: String,
     pub title: String,
@@ -24,7 +25,8 @@ pub(crate) struct Source {
     pub text: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
 pub(crate) struct Block {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
@@ -36,6 +38,7 @@ pub(crate) struct Block {
     pub lang: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<Vec<String>>,
+    #[serde(default)]
     pub refs: Vec<usize>,
 }
 
@@ -247,7 +250,6 @@ pub(crate) fn db() -> Result<PooledConn> {
             "ALTER TABLE signals ADD COLUMN status TEXT NOT NULL DEFAULT 'open'",
             [],
         );
-        factory::runtime::ensure_schema(&db)?;
         memory::ensure_schema(&db)?;
         crate::cms::ensure_schema(&db)?;
         backfill_articles(&db)?;
@@ -304,14 +306,6 @@ pub fn flush_pageviews() {
             );
         }
         let _ = tx.commit();
-    }
-}
-
-pub(crate) fn graph_for_id(graph_id: &str) -> Option<factory::ir::FactoryGraph> {
-    match graph_id {
-        "porf-newsroom" => Some(newsroom::investigation_graph()),
-        "porf-edition" => Some(desk::edition::graph()),
-        _ => None,
     }
 }
 
@@ -465,42 +459,8 @@ pub(crate) fn archive() -> Result<Vec<(i64, Issue)>> {
         .collect()
 }
 
-pub(crate) fn publish(i: &Issue, requests: &[String]) -> Result<()> {
-    desk::audit(i)?;
-    let mut d = db()?;
-    let tx = d.transaction()?;
-    tx.execute(
-        "INSERT INTO issues(day,doc) VALUES(?,?)",
-        params![i.date, serde_json::to_string(i)?],
-    )?;
-    let num = tx.last_insert_rowid();
-    sync_articles_table(&tx, num, i)?;
-    if !requests.is_empty() {
-        let a = i
-            .articles
-            .iter()
-            .find(|a| a.section == profile::get().likes_section)
-            .context("Нет статьи по заявке")?;
-        for id in requests {
-            ensure!(
-                tx.execute(
-                    "UPDATE likes SET article=? WHERE id=? AND article IS NULL",
-                    params![a.id, id]
-                )? == 1,
-                "Заявки изменились, повторите сборку"
-            );
-        }
-    }
-    index_articles(&tx, i)?;
-    tx.commit()?;
-    for a in &i.articles {
-        let _ = memory::record_article(&i.date, a);
-    }
-    Ok(())
-}
-
 pub(crate) fn replace_issue(num: i64, old: &str, i: &Issue) -> Result<()> {
-    desk::audit(i)?;
+    net::audit_issue(i)?;
     let mut d = db()?;
     let tx = d.transaction()?;
     ensure!(

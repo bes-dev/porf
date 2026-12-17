@@ -1,5 +1,6 @@
-//! Веб-сервер PORF: модульный Axum-роутер, объединяющий публичное издание,
-//! Кабинет (Mission Control), SSE-мониторинг, фиды/SEO и API фабрик Millwright.
+//! Веб-сервер **PorfCMS**: модульный Axum-роутер, объединяющий публичное издание,
+//! Центр управления редакцией (`/desk`), Agent-Native Publishing MCP/REST (`/mcp/publish`, `/api/v1/*`, `/llms.txt`),
+//! SSE-мониторинг и фиды/SEO.
 
 mod actions;
 mod agent_api;
@@ -16,7 +17,6 @@ mod html;
 mod journal_page;
 mod public;
 mod pulse_page;
-mod runs_page;
 mod taxonomy_pages;
 
 use actions::*;
@@ -100,29 +100,12 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             .post(editor_page::save_article_edit),
         )
         .route("/desk/unpublish/{id}", post(editor_page::unpublish_article))
+        .route("/desk/approve/{id}", post(desk_page::approve_article))
         .route(
             "/desk/feedback/delete/{id}",
             post(desk_page::delete_feedback),
         )
-        .route("/events", get(live_events))
         .route("/stream/events", get(sse_events))
-        .route(
-            "/runs/{id}",
-            get(|Route(id): Route<String>| async move {
-                blocking_render(move || runs_page::page(&id)).await
-            }),
-        )
-        .route(
-            "/runs/{id}/fragment",
-            get(|Route(id): Route<String>| async move {
-                blocking_fragment(move || runs_page::body_fragment(&id)).await
-            }),
-        )
-        .route("/runs/{id}/cancel", post(runs_page::cancel))
-        .route("/runs/{id}/retry", post(runs_page::retry))
-        .route("/runs/{id}/approve", post(runs_page::approve))
-        .route("/runs/{id}/replay/{state}", post(runs_page::replay))
-        .route("/channels/test", post(channel_test))
         .route("/investigate", post(order_investigation))
         .route("/stream/post", post(stream_post))
         .route("/stream/investigate/{id}", post(stream_investigate))
@@ -146,12 +129,9 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/signals/status", post(pulse_page::signal_status))
         .route("/health", get(health))
         .route("/metrics", get(prometheus_metrics))
-        .route("/api/graphs/{id}/dot", get(api_graph_dot))
-        .route("/api/graphs/{id}/mermaid", get(api_graph_mermaid))
-        .route("/api/runs/diff", get(api_diff_runs))
-        .route("/api/runs/{id}/fork", post(api_fork_run))
         .route("/mcp/publish", post(api_mcp_publish))
         .route("/api/seismograph/signal", post(api_seismograph_signal))
+        .route("/api/v1/breaking", post(agent_api::api_v1_set_breaking))
         .route("/llms.txt", get(agent_api::llms_txt))
         .route("/llms-full.txt", get(agent_api::llms_full_txt))
         .route("/api/v1/openapi.json", get(agent_api::api_v1_openapi))
@@ -298,6 +278,7 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             "/desk/newsletters",
             get(|| async { blocking_render(cms_admin::newsletters_page).await }),
         )
+        .route("/desk/newsletters/send", post(cms_admin::newsletters_send))
         .route(
             "/desk/webhooks",
             get(|| async { blocking_render(cms_admin::webhooks_page).await }),
@@ -337,7 +318,6 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/feed/{section}", get(section_feed))
         .route("/feed.json", get(feed_json))
         .route("/opml.xml", get(opml_export))
-        .route("/opml/import", post(opml_import))
         .route("/saved/notes.md", get(export_notes_md))
         .route("/control/{action}", post(control))
         .route("/build", post(build))
@@ -393,8 +373,6 @@ pub async fn serve(scheduled: bool) -> Result<()> {
                 blocking_render(move || essay_page(&id)).await
             }),
         )
-        .route("/translate/{id}", post(translate_post))
-        .route("/refresh-essays", post(refresh_posts))
         .route(
             "/archive",
             get(|| async { blocking_render(|| listing("Архив", "")).await }),
@@ -433,15 +411,8 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/login", post(login_submit))
         .route("/logout", post(logout_submit))
         .route("/control/run/{job}", post(run_job))
-        .route("/channels", post(channel_action))
         .route("/desk/config", post(desk_page::save_config))
         .layer(axum::middleware::from_fn(access_guard));
-    if let Ok(d) = db()
-        && let Ok(n) = factory::runtime::mark_interrupted(&d)
-        && n > 0
-    {
-        warn!("web", "Помечено прерванных прогонов фабрики: {n}");
-    }
     let socket = tokio::net::TcpListener::bind(&addr).await?;
     if scheduled {
         config()?;
@@ -451,11 +422,7 @@ pub async fn serve(scheduled: bool) -> Result<()> {
     axum::serve(socket, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
-    factory::runtime::cancel_all_active();
     flush_pageviews();
-    if let Ok(d) = db() {
-        let _ = factory::runtime::mark_interrupted(&d);
-    }
     info!("web", "Сервер остановлен");
     journal::flush();
     Ok(())
@@ -522,7 +489,6 @@ mod tests {
         assert!(!is_public_read_path("/desk/redirects"));
         assert!(!is_public_read_path("/mcp/publish"));
         assert!(!is_public_read_path("/journal"));
-        assert!(!is_public_read_path("/runs/inv-1"));
         assert!(!is_public_read_path("/health"));
         assert!(!is_public_read_path("/stream/events"));
         assert!(!is_public_read_path("/api/pulse"));

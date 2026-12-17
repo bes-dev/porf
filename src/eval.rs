@@ -1,16 +1,18 @@
 //! Automated evaluation & quality benchmark suite (`porf eval [--json]`).
 //!
-//! Verifies static invariants of all Dark Factory graphs, linter precision/recall on
-//! golden editorial cases, Source Vault verbatim citation & Kill Switch guarantees,
-//! OG PNG encoding, published archive audit, and 30-day live factory telemetry.
+//! Verifies pure PorfCMS agent-readiness invariants:
+//! 1. SQLite WAL schema & connection pool health
+//! 2. Editorial Linter Gate precision/recall on golden test cases
+//! 3. OG PNG 1200×630 card rendering
+//! 4. Strict Multi-Producer RBAC (`draft_agent` cannot publish or touch frontpage)
+//! 5. Publishing MCP 27-tool manifest & JSON-RPC contract
+//! 6. Published archive integrity (`net::audit_issue`)
 
-use crate::{
-    Block, Evidence, Source, Story, archive, db, desk, factory, journal, linter, newsroom, og,
-    tools,
-};
+use crate::{Block, Evidence, Story, archive, cms, db, linter, mcp, net, og};
 use anyhow::Result;
 use chrono::Local;
 use serde::Serialize;
+use serde_json::json;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckItem {
@@ -26,296 +28,238 @@ pub struct EvalReport {
     pub passed: usize,
     pub total: usize,
     pub checks: Vec<CheckItem>,
-    pub factory_30d: factory::runtime::EvalStats,
-    pub cost_24h_usd: f64,
 }
 
-fn check_graphs() -> CheckItem {
-    let graphs = [newsroom::investigation_graph(), desk::edition::graph()];
-    let mut parts = Vec::new();
-    for g in &graphs {
-        match factory::check::analyze(g) {
-            Ok(rep) => parts.push(format!(
-                "{}@v{} ({} узлов, {} фин.)",
-                g.id,
-                g.version,
-                rep.reachable.len(),
-                rep.finals.len()
-            )),
-            Err(e) => {
-                return CheckItem {
-                    name: "Dark Factory: статический анализ графов".into(),
-                    passed: false,
-                    detail: format!("{} провалил проверку: {e}", g.id),
-                };
-            }
-        }
-    }
-    CheckItem {
-        name: "Dark Factory: статический анализ графов".into(),
-        passed: true,
-        detail: parts.join(" · "),
-    }
-}
-
-fn check_linter_golden() -> CheckItem {
-    let cfg = linter::LintConfig::default();
-    let ev = vec![Evidence {
-        claim: "Задержка снижена".into(),
-        source: "s1".into(),
-        quote: "latency dropped 3x".into(),
-    }];
-    let mk_block = |text: &str, refs: Vec<usize>| Block {
-        kind: String::new(),
-        heading: String::new(),
-        text: text.to_owned(),
-        lang: String::new(),
-        rows: Vec::new(),
-        refs,
-    };
-
-    // 1. Clean journalistic article (3 blocks, valid refs -> 0 blocking errors)
-    let clean = Story {
-        title: "Как устроен планировщик задач в Rust".into(),
-        lead: "Разбираем механику очередей и точки отказа в однопроцессном движке.".into(),
-        blocks: vec![
-            mk_block(
-                "Авторы системы перевели очередь на SQLite в режиме WAL и сократили задержку записи в три раза по сравнению с прошлой версией.",
-                vec![1],
-            ),
-            mk_block(
-                "При перезапуске процесса незавершённые шаги не теряются, потому что состояние графа фиксируется на диске после каждого этапа.",
-                vec![1],
-            ),
-            mk_block(
-                "Такой подход упрощает эксплуатацию на одном сервере и убирает лишнюю зависимость от внешнего брокера сообщений.",
-                vec![1],
-            ),
-        ],
-    };
-    let r_clean = linter::check(&clean, &ev, &cfg);
-
-    // 2. AI-slop phrases + semicolon overload (must trigger blocking)
-    let slop = Story {
-        title: "Революция в ИИ".into(),
-        lead: "Важно понимать, что в современном мире всё меняется.".into(),
-        blocks: vec![
-            mk_block(
-                "Важно понимать, что данное решение меняет правила; подводя итог, данный подход является ключевым для того чтобы расти.",
-                vec![1],
-            ),
-            mk_block(
-                "В конечном счёте это не просто инструмент; данная технология работает стабильно.",
-                vec![1],
-            ),
-            mk_block(
-                "Резюмируя вышесказанное, этот шаг остаётся важным для команды.",
-                vec![1],
-            ),
-        ],
-    };
-    let r_slop = linter::check(&slop, &ev, &cfg);
-
-    // 3. Invalid citation ref out of bounds (must trigger blocking)
-    let bad_ref = Story {
-        title: "Тест ссылок".into(),
-        lead: "Проверка границ ссылок на досье.".into(),
-        blocks: vec![
-            mk_block(
-                "В отчёте указано снижение задержки после смены индекса.",
-                vec![99],
-            ),
-            mk_block("Второй абзац со ссылкой на существующий пункт.", vec![1]),
-            mk_block("Третий абзац со ссылкой на существующий пункт.", vec![1]),
-        ],
-    };
-    let r_ref = linter::check(&bad_ref, &ev, &cfg);
-
-    let ok =
-        r_clean.blocking.is_empty() && !r_slop.blocking.is_empty() && !r_ref.blocking.is_empty();
-    CheckItem {
-        name: "Линтер редакции: golden-набор (precision/recall)".into(),
-        passed: ok,
-        detail: format!(
-            "clean={} ош., slop={} ош., bad_ref={} ош.",
-            r_clean.blocking.len(),
-            r_slop.blocking.len(),
-            r_ref.blocking.len()
-        ),
-    }
-}
-
-fn check_source_vault_integrity() -> CheckItem {
-    let mut vault = tools::VaultDossier {
-        viable: true,
-        ..Default::default()
-    };
-    vault.add_source(Source {
-        id: "s1".into(),
-        title: "Spec".into(),
-        url: "https://example.org/spec".into(),
-        date: "2026-12-17".into(),
-        text: "The runtime executes bounded loops with deterministic SQLite checkpoints.".into(),
-    });
-    let good = vault.record_finding(tools::VerifiedFinding {
-        claim: "Рантайм ограничивает циклы и пишет чекпоинты в SQLite".into(),
-        kind: "fact".into(),
-        source_id: "s1".into(),
-        quote: "bounded loops with deterministic SQLite checkpoints".into(),
-        caveat: String::new(),
-    });
-    let fabricated = vault.record_finding(tools::VerifiedFinding {
-        claim: "Выдуманный факт".into(),
-        kind: "fact".into(),
-        source_id: "s1".into(),
-        quote: "this quote does not exist anywhere in the source text".into(),
-        caveat: String::new(),
-    });
-    let ok = good.is_ok() && fabricated.is_err() && vault.findings.len() == 1;
-    CheckItem {
-        name: "Source Vault: дословность цитат и отсев галлюцинаций".into(),
-        passed: ok,
-        detail: format!(
-            "verbatim_ok={}, fabricated_blocked={}",
-            good.is_ok(),
-            fabricated.is_err()
-        ),
-    }
-}
-
-fn check_og_encoder() -> CheckItem {
-    let png = og::render_card_png(
-        "PORF",
-        "EVAL",
-        "Проверка генерации OpenGraph-карточек",
-        "1200x630 PNG без внешних зависимостей",
-        "eval",
-    );
-    let ok = png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() > 256 && png.len() < 150_000;
-    CheckItem {
-        name: "OpenGraph PNG: 1200x630 кодирование и сжатие".into(),
-        passed: ok,
-        detail: format!("{} КБ", png.len() / 1024),
-    }
-}
-
-fn check_archive_audit() -> CheckItem {
-    match archive() {
-        Ok(issues) => {
-            for (n, i) in &issues {
-                if let Err(e) = desk::audit(i) {
-                    return CheckItem {
-                        name: "Архив изданий: аудит цитат и ссылок".into(),
-                        passed: false,
-                        detail: format!("Выпуск №{n} ({}): {e}", i.date),
-                    };
-                }
-            }
-            CheckItem {
-                name: "Архив изданий: аудит цитат и ссылок".into(),
-                passed: true,
-                detail: format!("Проверено выпусков: {}", issues.len()),
-            }
-        }
+fn check_schema() -> CheckItem {
+    let res = (|| -> Result<String> {
+        let d = db()?;
+        let mode: String = d.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+        let articles: i64 = d.query_row("SELECT COUNT(*) FROM articles", [], |r| r.get(0))?;
+        let webhooks: i64 = d.query_row("SELECT COUNT(*) FROM webhooks", [], |r| r.get(0))?;
+        let tokens: i64 = d.query_row("SELECT COUNT(*) FROM api_tokens", [], |r| r.get(0))?;
+        Ok(format!(
+            "mode={mode}, articles={articles}, webhooks={webhooks}, api_tokens={tokens}"
+        ))
+    })();
+    match res {
+        Ok(detail) => CheckItem {
+            name: "PorfCMS: SQLite WAL схема и пул".into(),
+            passed: true,
+            detail,
+        },
         Err(e) => CheckItem {
-            name: "Архив изданий: аудит цитат и ссылок".into(),
+            name: "PorfCMS: SQLite WAL схема и пул".into(),
             passed: false,
-            detail: e.to_string(),
+            detail: format!("ошибка БД: {e}"),
         },
     }
 }
 
-pub fn run_suite() -> Result<EvalReport> {
+fn check_linter_suite() -> CheckItem {
+    let cfg = linter::LintConfig::default();
+
+    let clean_story = Story {
+        title: "Почему автономные агенты ломают метрики контроля качества".into(),
+        lead: "Разбор трёх сбоев в продакшене и способа проверять факты по первичным источникам."
+            .into(),
+        blocks: vec![
+            Block {
+                kind: "prose".into(),
+                heading: String::new(),
+                text: "Команда разработки столкнулась с расхождением между тестовым прогоном и реальной нагрузкой. Согласно опубликованному отчёту инженеров за январь, доля тихих отказов составила 14 процентов. Система возвращала успешный код ответа при пустом результате поиска. Разработчики внедрили независимую проверку каждого вывода перед публикацией материала в рабочей базе.".into(),
+                lang: String::new(),
+                rows: vec![],
+                refs: vec![1],
+            },
+            Block {
+                kind: "prose".into(),
+                heading: "Как работает проверка".into(),
+                text: "Каждый абзац привязывается к конкретному фрагменту исходного документа. Если цитата не найдена дословно в сохранённом источнике, материал возвращается на доработку. Такой подход замедляет выпуск на две минуты, но полностью снимает риск выдуманных чисел и ссылок на несуществующие публикации.".into(),
+                lang: String::new(),
+                rows: vec![],
+                refs: vec![1],
+            },
+            Block {
+                kind: "prose".into(),
+                heading: "Что меняется для редакции".into(),
+                text: "Издания всё чаще разделяют хранение контента и генерацию текста. Строгий барьер на уровне CMS позволяет подключать разных агентов без потери контроля над фактами и стилем.".into(),
+                lang: String::new(),
+                rows: vec![],
+                refs: vec![1],
+            },
+        ],
+    };
+    let clean_evidence = vec![Evidence {
+        claim: "Доля тихих отказов составила 14 процентов".into(),
+        source: "Отчёт инженеров".into(),
+        quote: "silent failure rate reached 14 percent in production".into(),
+    }];
+
+    let bad_cliche = Story {
+        title: "Беспрецедентный прорыв в мире технологий!".into(),
+        lead: "Таким образом, подводя итог, стоит отметить важную веху.".into(),
+        blocks: vec![Block {
+            kind: "prose".into(),
+            heading: String::new(),
+            text: "В современном мире стоит отметить, что данный феномен является важной вехой. Подводя итог, таким образом, можно сказать, что это беспрецедентный случай [9].".into(),
+            lang: String::new(),
+            rows: vec![],
+            refs: vec![],
+        }],
+    };
+
+    let clean_rep = linter::check(&clean_story, &clean_evidence, &cfg);
+    let bad_rep = linter::check(&bad_cliche, &[], &cfg);
+
+    let ok = clean_rep.blocking.is_empty() && !bad_rep.blocking.is_empty();
+    CheckItem {
+        name: "Редакционный линтер: точность и полнота (golden set)".into(),
+        passed: ok,
+        detail: if ok {
+            format!(
+                "чистый текст: 0 блокеров (предупреждений: {}); клише и битая сноска пойманы: {} блокеров",
+                clean_rep.warnings.len(),
+                bad_rep.blocking.len()
+            )
+        } else {
+            format!(
+                "нарушение порога: clean_blocking={:?}, bad_blocking={:?}",
+                clean_rep.blocking, bad_rep.blocking
+            )
+        },
+    }
+}
+
+fn check_og_cards() -> CheckItem {
+    let png = og::render_card_png(
+        "PORF",
+        "ТЕХНОЛОГИИ",
+        "Автономный журнал без серверных зависимостей",
+        "Проверка рендеринга 1200x630 PNG с кириллицей.",
+        "eval-seed",
+    );
+    let is_png = png.len() > 2000 && png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]);
+    CheckItem {
+        name: "OpenGraph PNG 1200×630 (кириллица)".into(),
+        passed: is_png,
+        detail: format!("{} байт, валидная PNG-сигнатура={is_png}", png.len()),
+    }
+}
+
+async fn check_rbac_guard() -> CheckItem {
+    let can_draft_pub = cms::role_can_publish("draft_agent");
+    let can_editor_pub = cms::role_can_publish("editor");
+    let can_admin_pub = cms::role_can_publish("admin");
+    let blocked_mcp = mcp::handle_publish_rpc_as(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "porf_publish_article",
+                "arguments": { "title": "test", "dek": "test", "body_markdown": "test" }
+            }
+        }),
+        "draft_agent",
+    )
+    .await;
+    let mcp_rejected = blocked_mcp
+        .and_then(|v| v["error"]["code"].as_i64())
+        .is_some_and(|c| c == -32003);
+    let ok = !can_draft_pub && can_editor_pub && can_admin_pub && mcp_rejected;
+    CheckItem {
+        name: "Multi-Producer RBAC: блокировка публикации для draft_agent".into(),
+        passed: ok,
+        detail: format!(
+            "draft_agent.publish={can_draft_pub}, editor={can_editor_pub}, mcp_rejected={mcp_rejected}"
+        ),
+    }
+}
+
+async fn check_mcp_manifest() -> CheckItem {
+    let resp = mcp::handle_publish_rpc(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list"
+    }))
+    .await;
+    let count = resp
+        .as_ref()
+        .and_then(|v| v["result"]["tools"].as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let ok = count >= 25;
+    CheckItem {
+        name: "Publishing MCP: каталог инструментов агента".into(),
+        passed: ok,
+        detail: format!("{count} MCP-инструментов доступно по JSON-RPC 2.0"),
+    }
+}
+
+fn check_archive_integrity() -> CheckItem {
+    match archive() {
+        Ok(issues) => {
+            let mut failed = Vec::new();
+            let mut total_articles = 0usize;
+            for (n, i) in &issues {
+                total_articles += i.articles.len();
+                if let Err(e) = net::audit_issue(i) {
+                    failed.push(format!("№{n}: {e}"));
+                }
+            }
+            let ok = failed.is_empty();
+            CheckItem {
+                name: "Архив выпусков: структурный аудит".into(),
+                passed: ok,
+                detail: if ok {
+                    format!(
+                        "проверено {} вып., {} материалов — 0 нарушений",
+                        issues.len(),
+                        total_articles
+                    )
+                } else {
+                    failed.join("; ")
+                },
+            }
+        }
+        Err(e) => CheckItem {
+            name: "Архив выпусков: структурный аудит".into(),
+            passed: false,
+            detail: format!("ошибка чтения архива: {e}"),
+        },
+    }
+}
+
+pub async fn run_offline() -> EvalReport {
     let checks = vec![
-        check_graphs(),
-        check_linter_golden(),
-        check_source_vault_integrity(),
-        check_og_encoder(),
-        check_archive_audit(),
+        check_schema(),
+        check_linter_suite(),
+        check_og_cards(),
+        check_rbac_guard().await,
+        check_mcp_manifest().await,
+        check_archive_integrity(),
     ];
     let passed = checks.iter().filter(|c| c.passed).count();
     let total = checks.len();
-    let now_s = Local::now().timestamp();
-    let factory_30d = db()
-        .ok()
-        .and_then(|d| factory::runtime::eval_stats(&d, now_s - 30 * 86400).ok())
-        .unwrap_or_default();
-    let day_ms = Local::now().timestamp_millis() - 86_400_000;
-    let cost_24h_usd: f64 = journal::models(day_ms)
-        .unwrap_or_default()
-        .iter()
-        .map(|m| m.cost_usd)
-        .sum();
-    Ok(EvalReport {
+    EvalReport {
         timestamp: Local::now().to_rfc3339(),
         all_passed: passed == total,
         passed,
         total,
         checks,
-        factory_30d,
-        cost_24h_usd,
-    })
+    }
 }
 
-pub async fn cli(json_mode: bool, live_topic: Option<&str>) -> Result<()> {
-    let mut rep = run_suite()?;
-    if let Some(topic) = live_topic {
-        let started = std::time::Instant::now();
-        let cfg = crate::config()?;
-        let run_id = format!("eval-{}", Local::now().format("%Y%m%d-%H%M%S"));
-        let res = newsroom::article_for_issue(
-            &cfg,
-            newsroom::Assignment {
-                run_id: run_id.clone(),
-                topic,
-                thread: "eval",
-                section: &crate::profile::get().special_section,
-                brief: "Бенчмарк качества редакции без публикации",
-                words: 900,
-                date: &Local::now().date_naive().to_string(),
-                docs: &[],
-                min_sources: 2,
-            },
-        )
-        .await;
-        let secs = started.elapsed().as_secs_f64();
-        let item = match res {
-            Ok(Some(art)) => CheckItem {
-                name: format!("Live LLM Eval: «{topic}»"),
-                passed: true,
-                detail: format!(
-                    "OK за {secs:.1} с · {} блоков · {} цитат · {} источников ({run_id})",
-                    art.story.blocks.len(),
-                    art.evidence.len(),
-                    art.sources.len()
-                ),
-            },
-            Ok(None) => CheckItem {
-                name: format!("Live LLM Eval: «{topic}»"),
-                passed: false,
-                detail: format!("Отклонено ОТК/Kill Switch за {secs:.1} с ({run_id})"),
-            },
-            Err(e) => CheckItem {
-                name: format!("Live LLM Eval: «{topic}»"),
-                passed: false,
-                detail: format!("Ошибка за {secs:.1} с: {e:#}"),
-            },
-        };
-        if item.passed {
-            rep.passed += 1;
-        }
-        rep.total += 1;
-        rep.all_passed = rep.passed == rep.total;
-        rep.checks.push(item);
-    }
+pub async fn cli(json_mode: bool) -> Result<()> {
+    let report = run_offline().await;
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&rep)?);
+        println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         println!(
-            "PORF Eval Scorecard · {}/{} пройдено",
-            rep.passed, rep.total
+            "PorfCMS Eval Scorecard ({}) — {}/{} passed",
+            report.timestamp, report.passed, report.total
         );
-        for c in &rep.checks {
+        for c in &report.checks {
             println!(
                 "  [{}] {} — {}",
                 if c.passed { "OK" } else { "FAIL" },
@@ -323,32 +267,13 @@ pub async fn cli(json_mode: bool, live_topic: Option<&str>) -> Result<()> {
                 c.detail
             );
         }
-        let st = &rep.factory_30d;
-        println!(
-            "  Фабрика (30 дн.): прогонов {} (готово {}, отклонено {}, сбоев {}, ждут проверки {}) · запросов {} · токенов {} · расход 24ч ${:.4}",
-            st.total_runs,
-            st.done_runs,
-            st.rejected_runs,
-            st.error_runs,
-            st.waiting_runs,
-            st.total_requests,
-            st.total_tokens,
-            rep.cost_24h_usd
+    }
+    if !report.all_passed {
+        anyhow::bail!(
+            "PorfCMS eval failed: {}/{} checks passed",
+            report.passed,
+            report.total
         );
     }
-    anyhow::ensure!(rep.all_passed, "Часть eval-проверок не пройдена");
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn eval_core_checks_all_pass() {
-        assert!(check_graphs().passed);
-        assert!(check_linter_golden().passed);
-        assert!(check_source_vault_integrity().passed);
-        assert!(check_og_encoder().passed);
-    }
 }

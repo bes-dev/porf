@@ -236,6 +236,34 @@ pub(super) async fn prometheus_metrics() -> Response {
         let articles: i64 = d
             .query_row("SELECT count(*) FROM articles", [], |r| r.get(0))
             .unwrap_or(0);
+        let published: i64 = d
+            .query_row(
+                "SELECT count(*) FROM articles WHERE status='published'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let drafts: i64 = d
+            .query_row(
+                "SELECT count(*) FROM articles WHERE status='draft'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let review: i64 = d
+            .query_row(
+                "SELECT count(*) FROM articles WHERE status='review'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let scheduled: i64 = d
+            .query_row(
+                "SELECT count(*) FROM articles WHERE status='scheduled'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
         let subs: i64 = d
             .query_row(
                 "SELECT count(*) FROM subscribers WHERE status='active'",
@@ -243,10 +271,15 @@ pub(super) async fn prometheus_metrics() -> Response {
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        let today = Local::now().date_naive().to_string();
-        let calls: i64 = d
-            .query_row("SELECT used FROM calls WHERE day=?", [&today], |r| r.get(0))
-            .optional()?
+        let webhooks: i64 = d
+            .query_row("SELECT count(*) FROM webhooks WHERE active=1", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0);
+        let tokens: i64 = d
+            .query_row("SELECT count(*) FROM api_tokens WHERE active=1", [], |r| {
+                r.get(0)
+            })
             .unwrap_or(0);
         let since7 = (Local::now().date_naive() - chrono::Days::new(7)).to_string();
         let views7: i64 = d
@@ -256,14 +289,6 @@ pub(super) async fn prometheus_metrics() -> Response {
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        let now_s = Local::now().timestamp();
-        let ev = factory::runtime::eval_stats(&d, now_s - 30 * 86400).unwrap_or_default();
-        let day_ms = Local::now().timestamp_millis() - 86_400_000;
-        let cost24: f64 = journal::models(day_ms)
-            .unwrap_or_default()
-            .iter()
-            .map(|m| m.cost_usd)
-            .sum();
         let open_sigs = pulse::recent_signals(200, false)
             .map(|v| v.len())
             .unwrap_or(0);
@@ -271,31 +296,30 @@ pub(super) async fn prometheus_metrics() -> Response {
             "# HELP porf_issues_total Total published issues\n\
              # TYPE porf_issues_total gauge\n\
              porf_issues_total {issues}\n\
-             # HELP porf_articles_total Total published articles\n\
+             # HELP porf_articles_total Total articles in CMS\n\
              # TYPE porf_articles_total gauge\n\
              porf_articles_total {articles}\n\
+             # HELP porf_articles_by_status Articles grouped by editorial workflow status\n\
+             # TYPE porf_articles_by_status gauge\n\
+             porf_articles_by_status{{status=\"published\"}} {published}\n\
+             porf_articles_by_status{{status=\"draft\"}} {drafts}\n\
+             porf_articles_by_status{{status=\"review\"}} {review}\n\
+             porf_articles_by_status{{status=\"scheduled\"}} {scheduled}\n\
              # HELP porf_subscribers_active Active email subscribers\n\
              # TYPE porf_subscribers_active gauge\n\
              porf_subscribers_active {subs}\n\
-             # HELP porf_llm_calls_today Cloud LLM calls used today\n\
-             # TYPE porf_llm_calls_today gauge\n\
-             porf_llm_calls_today {calls}\n\
-             # HELP porf_llm_cost_24h_usd Estimated LLM spend over last 24h in USD\n\
-             # TYPE porf_llm_cost_24h_usd gauge\n\
-             porf_llm_cost_24h_usd {cost24:.6}\n\
+             # HELP porf_webhooks_active Active outgoing HMAC webhooks\n\
+             # TYPE porf_webhooks_active gauge\n\
+             porf_webhooks_active {webhooks}\n\
+             # HELP porf_api_tokens_active Active scoped API tokens\n\
+             # TYPE porf_api_tokens_active gauge\n\
+             porf_api_tokens_active {tokens}\n\
              # HELP porf_pageviews_7d Privacy-first article views in last 7 days\n\
              # TYPE porf_pageviews_7d gauge\n\
              porf_pageviews_7d {views7}\n\
              # HELP porf_signals_open Open Seismograph signals in inbox\n\
              # TYPE porf_signals_open gauge\n\
-             porf_signals_open {open_sigs}\n\
-             # HELP porf_factory_runs_30d Dark Factory runs in last 30 days by status\n\
-             # TYPE porf_factory_runs_30d gauge\n\
-             porf_factory_runs_30d{{status=\"done\"}} {}\n\
-             porf_factory_runs_30d{{status=\"rejected\"}} {}\n\
-             porf_factory_runs_30d{{status=\"error\"}} {}\n\
-             porf_factory_runs_30d{{status=\"waiting_human\"}} {}\n",
-            ev.done_runs, ev.rejected_runs, ev.error_runs, ev.waiting_runs
+             porf_signals_open {open_sigs}\n"
         ))
     })
     .await

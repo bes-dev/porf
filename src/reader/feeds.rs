@@ -322,46 +322,39 @@ pub(super) async fn opml_export() -> Response {
     )
         .into_response()
 }
-#[derive(Deserialize)]
-pub(super) struct OpmlForm {
-    opml: String,
+#[cfg(test)]
+fn xml_attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_lowercase();
+    let needle = format!("{name}=\"");
+    let start = lower.find(&needle)? + needle.len();
+    let rest = &tag[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].trim().to_owned())
 }
+
+#[cfg(test)]
 pub(super) fn parse_opml_urls(xml: &str) -> Vec<(String, String)> {
-    let doc = scraper::Html::parse_fragment(xml);
-    let Ok(sel) = scraper::Selector::parse("outline[xmlurl]") else {
-        return vec![];
-    };
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for el in doc.select(&sel) {
-        let Some(url) = el.value().attr("xmlurl").map(str::trim) else {
-            continue;
+    let mut rest = xml;
+    while let Some(pos) = rest.find("<outline") {
+        rest = &rest[pos + 8..];
+        let Some(end) = rest.find('>') else {
+            break;
         };
-        if url.starts_with("https://") && seen.insert(url.to_owned()) {
-            let title = el
-                .value()
-                .attr("title")
-                .or_else(|| el.value().attr("text"))
-                .unwrap_or_default()
-                .trim()
-                .to_owned();
-            out.push((url.to_owned(), title));
+        let tag = &rest[..end];
+        rest = &rest[end + 1..];
+        if let Some(url) = xml_attr(tag, "xmlurl")
+            && url.starts_with("https://")
+            && seen.insert(url.clone())
+        {
+            let title = xml_attr(tag, "title")
+                .or_else(|| xml_attr(tag, "text"))
+                .unwrap_or_default();
+            out.push((url, title));
         }
     }
     out
-}
-pub(super) async fn opml_import(Form(f): Form<OpmlForm>) -> Response {
-    let feeds = parse_opml_urls(&f.opml);
-    if feeds.is_empty() {
-        return (StatusCode::BAD_REQUEST, "В OPML не найдено HTTPS-лент").into_response();
-    }
-    let mut added = 0usize;
-    for (url, title) in feeds.into_iter().take(200) {
-        if channels::put(&url, &title, "active", "user", "OPML импорт").is_ok() {
-            added += 1;
-        }
-    }
-    format!("Импортировано источников из OPML: {added}").into_response()
 }
 pub(super) async fn export_notes_md() -> Response {
     let Ok(d) = db() else {

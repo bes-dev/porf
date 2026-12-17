@@ -1,7 +1,6 @@
-//! Центр управления редакцией (/desk):
-//! - Единый Command Bar с общим статусом, главными действиями и 4 индикаторами здоровья;
-//! - Автоматический блок «Требует внимания» (HITL-утверждения, сбои, проблемные источники);
-//! - 4 ясные вкладки: Процессы · Источники и модели · Стиль и редакция · Конфигурация.
+//! Центр управления PorfCMS (/desk):
+//! - Единый Command Bar: очередь публикации, выпуск/заявка внешним агентам (webhook), пауза, навигация по CMS;
+//! - 4 ясные вкладки: Очередь и процессы · Наблюдаемость и API · Стиль и редакция · Конфигурация.
 
 use super::*;
 
@@ -9,14 +8,51 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     let c = config()?;
     let d = db()?;
     let issues_cnt: i64 = d.query_row("SELECT COUNT(*) FROM issues", [], |r| r.get(0))?;
+    let published_cnt: i64 = d
+        .query_row(
+            "SELECT COUNT(*) FROM articles WHERE status='published'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let review_cnt: i64 = d
+        .query_row(
+            "SELECT COUNT(*) FROM articles WHERE status='review'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let draft_cnt: i64 = d
+        .query_row(
+            "SELECT COUNT(*) FROM articles WHERE status='draft'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let sched_cnt: i64 = d
+        .query_row(
+            "SELECT COUNT(*) FROM articles WHERE status='scheduled'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let webhooks_cnt: i64 = d
+        .query_row("SELECT COUNT(*) FROM webhooks WHERE active=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
     let wire_cnt: i64 = pulse::store()?
         .query_row("SELECT COUNT(*) FROM wire", [], |r| r.get(0))
         .unwrap_or(0);
+    let open_signals = pulse::recent_signals(50, false)
+        .map(|v| v.len())
+        .unwrap_or(0);
+
     let paused = ops::paused();
     let mode_txt = if paused {
         "На паузе"
     } else if scheduled {
-        "Автопилот"
+        "Активен"
     } else {
         "Ручной режим"
     };
@@ -27,13 +63,86 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         "На паузу"
     };
 
-    let (porfiry_md, xakep_md) = voice::style_files();
+    // Build editorial approval queue (review / draft / scheduled)
+    let mut queue_rows = String::new();
+    let mut stmt = d.prepare(
+        "SELECT id, section, title, status, updated_at, publish_at FROM articles WHERE status != 'published' ORDER BY CASE status WHEN 'review' THEN 0 WHEN 'scheduled' THEN 1 ELSE 2 END, updated_at DESC LIMIT 30",
+    )?;
+    let pending: Vec<(String, String, String, String, i64, String)> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .flatten()
+        .collect();
+    if pending.is_empty() {
+        queue_rows.push_str(
+            r#"<p class="muted-sm">Очередь пуста — все материалы опубликованы. Внешние агенты (Millwright / Claude / Codex) могут присылать черновики через <code>POST /mcp/publish</code> или <code>POST /api/v1/articles</code>.</p>"#,
+        );
+    } else {
+        queue_rows.push_str(
+            r#"<div class="jn-scroll"><table class="jn-table"><thead><tr><th>Статус</th><th>Рубрика</th><th>Материал</th><th>Обновлён</th><th>Действия</th></tr></thead><tbody>"#,
+        );
+        for (id, section, title, status, updated_at, publish_at) in &pending {
+            let badge = match status.as_str() {
+                "review" => "На ревью",
+                "scheduled" => "Отложен",
+                _ => "Черновик",
+            };
+            let when = if status == "scheduled" && !publish_at.is_empty() {
+                format!("выход: {publish_at}")
+            } else if *updated_at > 0 {
+                pulse::datetime(*updated_at)
+            } else {
+                "—".into()
+            };
+            let _ = write!(
+                queue_rows,
+                r#"<tr><td><b>{badge}</b></td><td>{}</td><td><a href="/desk/edit/{id}">{}</a></td><td>{}</td><td class="jn-acts"><form method="post" action="/desk/approve/{id}" style="display:inline"><button class="btn-sm btn-primary">Опубликовать</button></form> <a class="btn-sm" href="/desk/edit/{id}">Редактор ↗</a></td></tr>"#,
+                esc(section),
+                esc(title),
+                esc(&when),
+                id = esc(id),
+            );
+        }
+        queue_rows.push_str("</tbody></table></div>");
+    }
 
+    // Recent audit log (who/which agent touched what)
+    let mut audit_rows = String::new();
+    let audit = cms::recent_audit(12).unwrap_or_default();
+    if audit.is_empty() {
+        audit_rows.push_str(r#"<p class="muted-sm">Записей аудита пока нет.</p>"#);
+    } else {
+        audit_rows.push_str(
+            r#"<div class="jn-scroll"><table class="jn-table"><thead><tr><th>Время</th><th>Актор</th><th>Действие</th><th>Цель</th></tr></thead><tbody>"#,
+        );
+        for a in &audit {
+            let _ = write!(
+                audit_rows,
+                r#"<tr><td>{}</td><td>{} <small>({})</small></td><td><b>{}</b></td><td><code>{}</code></td></tr>"#,
+                esc(&pulse::datetime(a.at)),
+                esc(&a.actor),
+                esc(&a.role),
+                esc(&a.action),
+                esc(&a.target),
+            );
+        }
+        audit_rows.push_str("</tbody></table></div>");
+    }
+
+    let (porfiry_md, xakep_md) = voice::style_files();
     let feedback_rows = memory::list_feedback(20).unwrap_or_default();
     let mut fb_html = String::new();
     if feedback_rows.is_empty() {
         fb_html.push_str(
-            r#"<p class="muted-sm">Пока нет записей. На странице любой статьи нажимайте «✦ В эталоны стиля» или «⚑ Урок по стилю».</p>"#,
+            r#"<p class="muted-sm">Пока нет записей. На странице любой статьи нажимайте «✦ В эталоны стиля» или «⚑ Урок по стилю» — агенты получают их через <code>porf_editorial_context</code>.</p>"#,
         );
     } else {
         for item in feedback_rows {
@@ -56,17 +165,10 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         }
     }
 
-    let days = [
-        "По понедельникам",
-        "По вторникам",
-        "По средам",
-        "По четвергам",
-        "По пятницам",
-        "По субботам",
-        "По воскресеньям",
-    ];
-    let weekday = days[(c.weekday - 1) as usize];
-
+    let seismo_status = match c.pulse.as_ref().map(|p| p.seismograph_url.trim()) {
+        Some(u) if !u.is_empty() => format!("Подключён ({u})"),
+        _ => "Только push (POST /api/seismograph/signal)".into(),
+    };
     let tg_status = if c
         .telegram
         .as_ref()
@@ -95,31 +197,14 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         (true, true) => "Webhook + ntfy",
         (true, false) => "Webhook",
         (false, true) => "ntfy",
-        (false, false) => "Только журнал / Telegram",
+        (false, false) => "Журнал / исходящие вебхуки",
     };
     let auth_status = if c.server.token.trim().is_empty() {
         format!("Только localhost ({})", c.server.bind)
     } else if c.server.public {
-        format!("Публичное чтение + токен админки ({})", c.server.bind)
+        format!("Публичное чтение + RBAC-токены ({})", c.server.bind)
     } else {
         format!("Токен включён ({})", c.server.bind)
-    };
-    let active_model = {
-        let w = c.roles.for_role("writer", &c.model);
-        let cmd = if w.command.is_empty() {
-            w.effective_driver()
-        } else {
-            w.command.as_str()
-        };
-        format!("{} · {} ({})", w.effective_driver(), cmd, w.model)
-    };
-    let graph_status = match factory::check::analyze(&newsroom::investigation_graph()) {
-        Ok(rep) => format!(
-            "OK · {} состояний, финалов: {}",
-            rep.reachable.len(),
-            rep.finals.len()
-        ),
-        Err(e) => format!("Ошибка: {e}"),
     };
 
     let obs_html = journal_page::obs_panel()?;
@@ -131,11 +216,10 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
             format!(r#"<div class="cab-card">{raw}</div>"#)
         }
     };
-    let hour_str = format!("{:02}", c.hour);
-    let daily_calls = c.daily_calls;
     let porfiry_esc = esc(&porfiry_md);
     let xakep_esc = esc(&xakep_md);
     let config_esc = esc(&fs::read_to_string("magazine.toml").unwrap_or_default());
+    let queue_total = review_cnt + draft_cnt + sched_cnt;
 
     let body = format!(
         r#"<div class="cabinet mc-root" data-scheduled="{scheduled}" data-paused="{paused}">
@@ -145,15 +229,16 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
       <span id="mc-status-badge" class="mc-badge {}"><span class="mc-dot"></span><span id="mc-status-txt">{mode_txt}</span></span>
     </div>
     <div class="mc-head-actions">
-      <button type="button" class="btn-primary" id="mc-open-inv">+ Новое расследование</button>
-      <button type="button" class="btn-ghost" id="mc-build-btn">Собрать выпуск</button>
+      <button type="button" class="btn-primary" id="mc-open-inv">+ Заказать материал</button>
+      <button type="button" class="btn-ghost" id="mc-build-btn">Запросить выпуск</button>
       <button type="button" class="btn-ghost" data-control="{toggle_action}">{toggle_label}</button>
       <a class="cab-jump" href="/desk/frontpage">Главная</a>
       <a class="cab-jump" href="/desk/taxonomy">Таксономия</a>
       <a class="cab-jump" href="/desk/media">Медиа</a>
       <a class="cab-jump" href="/desk/newsletters">Рассылки</a>
+      <a class="cab-jump" href="/desk/webhooks">Вебхуки</a>
       <a class="cab-jump" href="/desk/access">Доступ</a>
-      <a class="cab-jump" href="/journal" title="Сырые логи и запросы моделей">Сырые логи ↗</a>
+      <a class="cab-jump" href="/journal">Логи ↗</a>
     </div>
   </header>
 
@@ -161,54 +246,50 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
 
   <section id="mc-inv-drawer" class="cab-card mc-drawer" hidden>
     <div class="cab-card-head">
-      <h3>Запустить спецразбор (DarkFactory)</h3>
+      <h3>Заказать материал внешним агентам (Webhook → Millwright)</h3>
       <button type="button" class="btn-sm" id="mc-close-inv">Закрыть ×</button>
     </div>
-    <p class="muted-sm">Агент сам изучит первоисточники, соберёт досье с проверяемыми цитатами, напишет текст, прогонит ОТК и опубликует материал (или остановится на проверке, если включён <code>require_approval</code>).</p>
+    <p class="muted-sm">PorfCMS отправит подписанный HMAC-SHA256 webhook <code>investigation.requested</code> подключённым фабрикам и агентам. Готовый черновик вернётся сюда в очередь публикации.</p>
     <form id="investigate" action="/investigate" class="cab-form">
       <label>Тема или исследовательский вопрос</label>
       <input required name="topic" placeholder="Например: Главный сдвиг недели и что за ним стоит" maxlength="300">
       <label>Стартовые HTTPS-ссылки (необязательно, по одной в строке)</label>
       <textarea name="urls" rows="2" placeholder="https://..." maxlength="2000"></textarea>
       <div class="cab-actions">
-        <button class="btn-primary">Запустить расследование</button>
+        <button class="btn-primary">Отправить заявку агентам</button>
         <output></output>
       </div>
     </form>
   </section>
 
-  <section class="mc-gauges" aria-label="Состояние системы">
-    <div class="mc-gauge" id="g-active">
-      <label>Сейчас в работе</label>
-      <strong id="g-active-val">Простой</strong>
-      <small id="g-active-sub">Все задачи завершены</small>
+  <section class="mc-gauges" aria-label="Состояние CMS">
+    <div class="mc-gauge">
+      <label>Очередь публикации</label>
+      <strong>{queue_total}</strong>
+      <small>ревью: {review_cnt} · черновики: {draft_cnt} · отложено: {sched_cnt}</small>
     </div>
-    <div class="mc-gauge" id="g-quota">
-      <label>Квота моделей (день)</label>
-      <strong id="g-quota-val">— / {daily_calls}</strong>
-      <div class="mc-bar"><div id="g-quota-bar" style="width:0%"></div></div>
-      <small id="g-quota-sub">Расход за 24ч: —</small>
+    <div class="mc-gauge">
+      <label>Архив издания</label>
+      <strong>{published_cnt} ст.</strong>
+      <small>{issues_cnt} вып. · /llms.txt + Markdown API</small>
     </div>
-    <div class="mc-gauge" id="g-pulse">
-      <label>Пульс и источники</label>
-      <strong id="g-pulse-val">{wire_cnt} в ленте</strong>
-      <small id="g-pulse-sub">Проверка источников…</small>
+    <div class="mc-gauge">
+      <label>Пульс (Seismograph)</label>
+      <strong>{wire_cnt} в ленте</strong>
+      <small>открытых сигналов: {open_signals}</small>
     </div>
-    <div class="mc-gauge" id="g-quality">
-      <label>Выпуски и качество ОТК</label>
-      <strong id="g-quality-val">{issues_cnt} вып.</strong>
-      <small id="g-quality-sub">{weekday}, {hour_str}:00</small>
+    <div class="mc-gauge">
+      <label>Доставка и агенты</label>
+      <strong>{webhooks_cnt} вебхуков</strong>
+      <small>подписчиков email: {sub_cnt}</small>
     </div>
   </section>
 
-  <section id="mc-attention" class="mc-attention" hidden aria-label="Требует внимания"></section>
-
   <nav class="cab-tabs mc-tabs" role="tablist">
-    <button class="cab-tab" data-cab="overview" aria-pressed="true">Процессы</button>
-    <button class="cab-tab" data-cab="sources" aria-pressed="false">Источники и модели <span id="tab-src-badge" class="mc-tab-badge" hidden></span></button>
+    <button class="cab-tab" data-cab="overview" aria-pressed="true">Очередь и процессы</button>
+    <button class="cab-tab" data-cab="sources" aria-pressed="false">Наблюдаемость и API</button>
     <button class="cab-tab" data-cab="editorial" aria-pressed="false">Стиль и редакция</button>
     <button class="cab-tab" data-cab="config" aria-pressed="false">Конфигурация</button>
-    <a class="cab-tab" href="/desk/media" style="text-decoration:none">Медиатека ↗</a>
     <a class="cab-tab" href="/desk/pages" style="text-decoration:none">Страницы ↗</a>
     <a class="cab-tab" href="/desk/redirects" style="text-decoration:none">Редиректы ↗</a>
   </nav>
@@ -219,28 +300,29 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         <div class="mc-col-main">
           <div class="cab-card">
             <div class="cab-card-head">
-              <h3>Конвейеры и расследования</h3>
-              <div class="mc-filter-bar" id="mc-run-filters">
-                <button type="button" class="mc-pill" data-rf="all" aria-pressed="true">Все</button>
-                <button type="button" class="mc-pill" data-rf="active" aria-pressed="false">Активные</button>
-                <button type="button" class="mc-pill" data-rf="attention" aria-pressed="false">Нужно внимание</button>
-                <button type="button" class="mc-pill" data-rf="done" aria-pressed="false">Готовые</button>
-              </div>
+              <h3>Очередь утверждения и черновики</h3>
+              <a class="btn-sm" href="/desk/frontpage">Витрина главной ↗</a>
             </div>
-            <div id="mc-pipelines" class="mc-pipelines">
-              <p class="muted-sm">Загружаю состояние процессов…</p>
+            {queue_rows}
+          </div>
+
+          <div class="cab-card" style="margin-top:16px">
+            <div class="cab-card-head">
+              <h3>Последняя активность редакции и агентов</h3>
+              <a class="btn-sm" href="/desk/access">Полный аудит ↗</a>
             </div>
+            {audit_rows}
           </div>
 
           <details id="mc-stream-details" class="cab-card mc-stream-box">
             <summary>
-              <span><b>Живой поток событий</b> <span id="mc-stream-count" class="mono-sm"></span></span>
-              <span class="mc-stream-hint">Нажмите, чтобы раскрыть детали в реальном времени</span>
+              <span><b>Живой поток событий CMS</b> <span id="mc-stream-count" class="mono-sm"></span></span>
+              <span class="mc-stream-hint">SSE-трансляция событий сервера в реальном времени</span>
             </summary>
             <div class="mc-filter-bar" style="margin:10px 0 8px">
               <button type="button" class="mc-pill" data-sf="all" aria-pressed="true">Всё</button>
               <button type="button" class="mc-pill" data-sf="error" aria-pressed="false">Только сбои</button>
-              <a class="btn-sm" href="/journal" style="margin-left:auto">Открыть полный журнал ↗</a>
+              <a class="btn-sm" href="/journal" style="margin-left:auto">Открыть журнал ↗</a>
             </div>
             <div id="mc-event-feed" class="mc-event-feed"></div>
           </details>
@@ -249,10 +331,10 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         <aside class="mc-col-side">
           <div class="cab-card">
             <div class="cab-card-head">
-              <h3>Службы и расписание</h3>
+              <h3>Службы CMS</h3>
               <button type="button" class="btn-sm" data-control="backup">Бэкап базы</button>
             </div>
-            <p class="muted-sm" style="margin-bottom:10px">Любую службу можно запустить вручную в один клик.</p>
+            <p class="muted-sm" style="margin-bottom:10px">Синхронизация Seismograph, отложенные публикации и резервные копии.</p>
             <div id="mc-services" class="mc-services"></div>
           </div>
         </aside>
@@ -262,11 +344,13 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     <section class="cab-pane" data-pane="sources" hidden>
       <div id="mc-obs-panel">{obs_html}</div>
       <section class="cab-card" style="margin-top:16px">
-        <div class="cab-card-head"><h3>Система и доставка</h3></div>
+        <div class="cab-card-head"><h3>Agent-Native шлюзы и доставка</h3></div>
         <dl class="sys-dl">
-          <dt>Расписание</dt><dd>{weekday}, {hour_str}:00 · лимит {daily_calls} запросов/день</dd>
-          <dt>Модель</dt><dd>{active_model}</dd>
-          <dt>Фабрика</dt><dd>{graph_status}</dd>
+          <dt>Publishing MCP</dt><dd><code>POST /mcp/publish</code> (27 инструментов, JSON-RPC 2.0) · <code>porf mcp-publish</code> (stdio)</dd>
+          <dt>Publisher ACP</dt><dd><code>porf acp</code> (Agent Client Protocol v1)</dd>
+          <dt>REST &amp; OpenAPI</dt><dd><a href="/api/v1/openapi.json">/api/v1/openapi.json ↗</a> · <a href="/api/v1/context">/api/v1/context ↗</a></dd>
+          <dt>AI-индексы</dt><dd><a href="/llms.txt">/llms.txt ↗</a> · <a href="/llms-full.txt">/llms-full.txt ↗</a> · <code>/a/{{slug}}.md</code></dd>
+          <dt>Seismograph</dt><dd>{seismo_status}</dd>
           <dt>Доступ</dt><dd>{auth_status}</dd>
           <dt>Telegram</dt><dd>{tg_status}</dd>
           <dt>Email</dt><dd>{email_status}</dd>
@@ -279,7 +363,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     <section class="cab-pane" data-pane="editorial" hidden>
       <div class="cab-two-col">
         <div class="cab-card">
-          <div class="cab-card-head"><h3>Голос издания</h3><small>Памятка и эталонные примеры из профиля</small></div>
+          <div class="cab-card-head"><h3>Голос издания (Style Guide для агентов)</h3><small>Отдаётся внешним агентам через <code>porf_editorial_context</code></small></div>
           <form id="style-files-form" action="/desk/style-files" class="cab-form">
             <label>Памятка голоса</label>
             <textarea name="porfiry" class="code-ta" rows="10">{porfiry_esc}</textarea>
@@ -296,7 +380,6 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
               <h3>Петля вкуса читателя</h3>
               <div class="cab-actions">
                 <button type="button" class="btn-sm" data-post="/pulse/refresh">↻ Пульс</button>
-                <button type="button" class="btn-sm" data-post="/refresh-essays">↻ Эссе</button>
               </div>
             </div>
             <div id="feedback-list">{fb_html}</div>
@@ -308,7 +391,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
 
     <section class="cab-pane" data-pane="config" hidden>
       <div class="cab-card">
-        <div class="cab-card-head"><h3>magazine.toml</h3><small>Единый источник настроек: профиль издания, рубрики, расписание, Пульс, роли моделей, алерты, сервер</small></div>
+        <div class="cab-card-head"><h3>magazine.toml</h3><small>Конфигурация PorfCMS: профиль издания, рубрики, Seismograph, линтер, сервер, рассылка</small></div>
         <p class="mono-sm">Файл проверяется перед сохранением, прежняя версия автоматически сохраняется в var/backups.</p>
         <form action="/desk/config" class="cab-form">
           <textarea name="toml" class="code-ta" rows="32" spellcheck="false">{config_esc}</textarea>
@@ -323,6 +406,26 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     );
 
     Ok(shell("Центр управления", body))
+}
+
+/// Утвердить и опубликовать черновик / ревью в 1 клик из очереди `/desk`.
+pub(super) async fn approve_article(Route(id): Route<String>) -> Response {
+    let res = tokio::task::spawn_blocking(move || {
+        cms::update_article_versioned(
+            &id,
+            cms::UpdateArticlePatch {
+                status: Some("published".into()),
+                note: "Утверждено в Центре управления".into(),
+                ..Default::default()
+            },
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(_)) => axum::response::Redirect::to("/desk").into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -375,41 +478,12 @@ pub(super) struct ConfigForm {
     toml: String,
 }
 
-fn exec_surface(c: &Config) -> Vec<(String, String, Vec<String>)> {
-    let mut out = Vec::new();
-    for (name, spec) in [
-        ("default", &c.roles.default),
-        ("scout", &c.roles.scout),
-        ("reporter", &c.roles.reporter),
-        ("writer", &c.roles.writer),
-        ("factchecker", &c.roles.factchecker),
-        ("editor", &c.roles.editor),
-        ("fast", &c.roles.fast),
-    ] {
-        if let Some(s) = spec {
-            out.push((name.to_owned(), s.command.clone(), s.args.clone()));
-            if let Some(ref fb) = s.fallback {
-                out.push((
-                    format!("{name}.fallback"),
-                    fb.command.clone(),
-                    fb.args.clone(),
-                ));
-            }
-        }
-    }
-    out
-}
-
 /// Сохраняет magazine.toml после проверки; прежняя версия остаётся в var/backups (с редакцией секретов).
 pub(super) async fn save_config(Form(f): Form<ConfigForm>) -> Response {
     let saved = crate::config::parse(&f.toml).and_then(|new_cfg| {
         if let Ok(cur_cfg) = crate::config()
             && cur_cfg.server.is_exec_config_locked()
         {
-            ensure!(
-                exec_surface(&cur_cfg) == exec_surface(&new_cfg),
-                "Изменение OS-команд (roles.*.command / args / command-watchers) заблокировано в публичном режиме (server.lock_exec_config)"
-            );
             ensure!(
                 new_cfg.server.lock_exec_config == cur_cfg.server.lock_exec_config,
                 "Снятие server.lock_exec_config возможно только напрямую на диске"
@@ -425,27 +499,26 @@ pub(super) async fn save_config(Form(f): Form<ConfigForm>) -> Response {
                 )),
                 sanitized.as_bytes(),
                 atomic::Options {
-                mode: Some(0o600),
-                ..Default::default()
-            },
+                    mode: Some(0o600),
+                    ..Default::default()
+                },
             );
         }
-        Ok(atomic::write(
+        atomic::write(
             std::path::Path::new("magazine.toml"),
             f.toml.as_bytes(),
             atomic::Options {
                 mode: Some(0o600),
                 ..Default::default()
             },
-        )?)
+        )
     });
     match saved {
         Ok(()) => {
             crate::config::invalidate_config_cache();
             let _ = crate::config();
             info!("config", "magazine.toml сохранён из Центра управления");
-            "Сохранено. Действует со следующей задачи; адрес сервера — после перезапуска."
-                .into_response()
+            "Сохранено. Действует сразу; адрес сервера — после перезапуска.".into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, format!("Не сохранено: {e:#}")).into_response(),
     }

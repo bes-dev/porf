@@ -1,6 +1,6 @@
 //! Двусторонний Telegram Bot (публикация сводок/выпусков и приём ссылок/тем от редакции).
 
-use crate::{Config, cut, desk, digest, pulse};
+use crate::{Config, cut, digest, net, pulse};
 use anyhow::{Result, ensure};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ pub async fn telegram_send(c: &Config, text: &str) -> Result<()> {
         return Ok(());
     }
     let url = format!("https://api.telegram.org/bot{token}/sendMessage");
-    let cl = desk::client()?;
+    let cl = net::client()?;
     let resp = cl
         .post(&url)
         .json(&json!({
@@ -85,7 +85,7 @@ pub async fn telegram_poll(c: &Config) -> Result<usize> {
         "https://api.telegram.org/bot{token}/getUpdates?timeout=0&offset={}",
         offset + 1
     );
-    let cl = desk::client()?;
+    let cl = net::client()?;
     let v: Value = cl.get(&url).send().await?.json().await?;
     let mut handled = 0usize;
     let mut max_id = offset;
@@ -111,16 +111,20 @@ pub async fn telegram_poll(c: &Config) -> Result<usize> {
             if let Some(topic) = text.strip_prefix("/research ") {
                 let topic = topic.trim().to_owned();
                 if !topic.is_empty() {
-                    let _ =
-                        telegram_send(c, &format!("Запускаю DarkFactory-разбор: {topic}")).await;
-                    tokio::spawn(async move {
-                        let _ = crate::newsroom::run_investigation(
-                            &topic,
-                            "",
-                            &crate::profile::get().special_section,
-                        )
-                        .await;
-                    });
+                    let _ = telegram_send(
+                        c,
+                        &format!("Заявка на материал отправлена агентам через webhook: {topic}"),
+                    )
+                    .await;
+                    crate::cms::fire_webhook_event(
+                        "investigation.requested",
+                        serde_json::json!({
+                            "topic": topic,
+                            "urls": "",
+                            "section": crate::profile::get().special_section,
+                            "source": "telegram",
+                        }),
+                    );
                     handled += 1;
                 }
                 continue;
@@ -128,7 +132,7 @@ pub async fn telegram_poll(c: &Config) -> Result<usize> {
             // Extract any HTTPS URLs and queue them as Pulse likes!
             for word in text.split_whitespace() {
                 if word.starts_with("https://")
-                    && let Ok(clean_url) = desk::canonical(word)
+                    && let Ok(clean_url) = crate::net::canonical(word)
                 {
                     let id = digest(&clean_url);
                     let item = pulse::Item {

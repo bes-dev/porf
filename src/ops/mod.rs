@@ -9,7 +9,6 @@ pub use s3::*;
 pub use scheduler::*;
 
 use crate::prelude::*;
-use rusqlite::OptionalExtension;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -22,7 +21,7 @@ pub async fn notify_channels(c: &Config, title: &str, detail: &str, url: &str, p
     let _ = delivery::telegram_send(c, &text).await;
     let webhook = c.alerts.webhook_url.trim();
     if !webhook.is_empty()
-        && let Ok(cl) = desk::client()
+        && let Ok(cl) = net::client()
     {
         let _ = cl
             .post(webhook)
@@ -40,7 +39,7 @@ pub async fn notify_channels(c: &Config, title: &str, detail: &str, url: &str, p
     }
     let ntfy = c.alerts.ntfy_url.trim();
     if !ntfy.is_empty()
-        && let Ok(cl) = desk::client()
+        && let Ok(cl) = net::client()
     {
         let ntfy_prio = match priority {
             "critical" => "urgent",
@@ -76,41 +75,6 @@ pub async fn alert(c: &Config, key: &str, title: &str, detail: &str) {
     notify_channels(c, &format!("⚠ {title}"), detail, "", "high").await;
 }
 
-pub fn check_quota(limit: usize, daily_budget_usd: f64) -> Result<()> {
-    let d = db()?;
-    let today = Local::now().date_naive().to_string();
-    let used: usize = d
-        .query_row("SELECT used FROM calls WHERE day=?", [&today], |r| r.get(0))
-        .optional()?
-        .unwrap_or_default();
-    ensure!(
-        limit > 0 && used < limit,
-        "Исчерпан дневной лимит {NAME} ({limit} запросов)"
-    );
-    if daily_budget_usd > 0.0 {
-        let day_ms = Local::now().timestamp_millis() - 86_400_000;
-        let spent: f64 = journal::models(day_ms)
-            .unwrap_or_default()
-            .iter()
-            .map(|m| m.cost_usd)
-            .sum();
-        ensure!(
-            spent < daily_budget_usd,
-            "Исчерпан дневной бюджет моделей (${spent:.4} / ${daily_budget_usd:.2})"
-        );
-    }
-    Ok(())
-}
-pub fn commit_calls(limit: usize, count: u64) -> Result<()> {
-    let n = count.max(1) as usize;
-    let d = db()?;
-    let today = Local::now().date_naive().to_string();
-    let _ = d.execute(
-        "INSERT INTO calls(day,used) VALUES(?1,?2) ON CONFLICT(day) DO UPDATE SET used=min(?3, used+?2)",
-        params![today, n, limit.max(n)],
-    )?;
-    Ok(())
-}
 pub fn event(kind: &str, note: &str) -> Result<()> {
     info!(kind, "{note}");
     let d = db()?;
