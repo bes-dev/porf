@@ -824,6 +824,7 @@ pub fn status() -> Result<serde_json::Value> {
     }))
 }
 pub async fn once() -> Result<()> {
+    let _ = cms::publish_due_scheduled();
     let _lock = lock("scheduler")?;
     tick().await
 }

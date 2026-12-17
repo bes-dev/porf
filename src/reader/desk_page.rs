@@ -203,6 +203,9 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     <button class="cab-tab" data-cab="sources" aria-pressed="false">Источники и модели <span id="tab-src-badge" class="mc-tab-badge" hidden></span></button>
     <button class="cab-tab" data-cab="editorial" aria-pressed="false">Стиль и редакция</button>
     <button class="cab-tab" data-cab="config" aria-pressed="false">Конфигурация</button>
+    <a class="cab-tab" href="/desk/media" style="text-decoration:none">Медиатека ↗</a>
+    <a class="cab-tab" href="/desk/pages" style="text-decoration:none">Страницы ↗</a>
+    <a class="cab-tab" href="/desk/redirects" style="text-decoration:none">Редиректы ↗</a>
   </nav>
 
   <div class="cab-main">
@@ -479,15 +482,55 @@ pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
             r#"<section class="cab-card"><h3>История исправлений</h3><div class="cab-list">{corr_html}</div></section>"#
         )
     };
+    let revs = cms::list_revisions(id, 12).unwrap_or_default();
+    let mut rev_rows = String::new();
+    for r in &revs {
+        let ts = chrono::DateTime::from_timestamp(r.created_at, 0)
+            .map(|dt| dt.with_timezone(&Local).format("%d.%m %H:%M").to_string())
+            .unwrap_or_default();
+        let _ = write!(
+            rev_rows,
+            r#"<tr><td>#{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><form method="post" action="/desk/edit/{}/revert/{}"><button class="btn-sm">↶ Откатить</button></form></td></tr>"#,
+            r.id,
+            esc(&ts),
+            esc(&r.status),
+            esc(&r.title),
+            esc(&r.note),
+            esc(id),
+            r.id
+        );
+    }
+    let rev_block = if rev_rows.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<section class="cab-card"><h3>Ревизии статьи ({})</h3><div class="jn-scroll"><table class="jn-table"><thead><tr><th>ID</th><th>Время</th><th>Статус</th><th>Заголовок</th><th>Заметка</th><th></th></tr></thead><tbody>{rev_rows}</tbody></table></div></section>"#,
+            revs.len()
+        )
+    };
+    let cur_slug = article.effective_slug();
+    let cur_status = cms::normalize_status(&article.status);
+    let preview_url = format!("/preview/{}/{}", esc(id), cms::preview_token(id));
+    let status_opts: String = cms::VALID_STATUSES
+        .iter()
+        .map(|st| {
+            format!(
+                r#"<option value="{st}"{}>{st}</option>"#,
+                if *st == cur_status { " selected" } else { "" }
+            )
+        })
+        .collect();
     let body = format!(
         r#"<div class="cabinet">
   <header class="mc-head">
     <div class="mc-head-left">
       <h1>Редактор статьи</h1>
-      <span class="mc-badge is-muted">Выпуск № {num:03}</span>
+      <span class="mc-badge is-muted">Выпуск № {num:03} · {cur_status}</span>
     </div>
     <div class="mc-head-actions">
-      <a class="cab-jump" href="/read/{id_esc}">← К статье</a>
+      <a class="cab-jump" href="/a/{slug_esc}">← К статье (/a/{slug_esc})</a>
+      <a class="cab-jump" href="{preview_url}" target="_blank">Предпросмотр ↗</a>
+      <a class="cab-jump" href="/desk/media" target="_blank">Медиатека</a>
       <a class="cab-jump" href="/desk">Центр управления</a>
     </div>
   </header>
@@ -496,11 +539,23 @@ pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
     <form id="edit-article-form" action="/desk/edit/{id_esc}" class="cab-form">
       <label>Заголовок</label>
       <input name="title" required maxlength="240" value="{title_esc}">
+      <label>ЧПУ-слаг (/a/slug — при смене автоматически создаётся 301-редирект)</label>
+      <input name="slug" maxlength="100" value="{slug_esc}">
+      <label>Статус публикации</label>
+      <select name="status">{status_opts}</select>
+      <label>Отложенная публикация (для статуса scheduled, формат YYYY-MM-DDTHH:MM)</label>
+      <input name="publish_at" maxlength="32" value="{pub_at_esc}" placeholder="2026-12-18T09:00">
+      <label>Обложка статьи (ID из Медиатеки или /media/ID)</label>
+      <input name="hero_media" maxlength="200" value="{hero_esc}" placeholder="Например: /media/a1b2c3d4...">
       <label>Лид</label>
       <textarea name="lead" rows="2" required maxlength="600">{lead_esc}</textarea>
       <label>Рубрика</label>
       <input name="section" required maxlength="100" value="{sec_esc}">
-      <label>Блоки статьи (JSON: kind, heading, text, lang, rows, refs)</label>
+      <label>SEO Title (необязательно)</label>
+      <input name="seo_title" maxlength="240" value="{seo_t_esc}">
+      <label>SEO Description (необязательно)</label>
+      <input name="seo_description" maxlength="320" value="{seo_d_esc}">
+      <label>Блоки статьи (JSON: kind [prose/info/warning/tldr/code/table/chart/image], heading, text, lang, rows, refs)</label>
       <textarea name="blocks_json" class="code-ta" rows="20" spellcheck="false" required>{blocks_esc}</textarea>
       <label>Пометка об исправлении (необязательно — будет видна читателям как прозрачный changelog)</label>
       <input name="correction" maxlength="400" placeholder="Например: Уточнена формулировка в абзаце 3 по данным первоисточника">
@@ -511,9 +566,15 @@ pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
       <output></output>
     </form>
   </section>
+  {rev_block}
   {corr_block}
 </div>"#,
         id_esc = esc(id),
+        slug_esc = esc(&cur_slug),
+        pub_at_esc = esc(&article.publish_at),
+        hero_esc = esc(&article.hero_media),
+        seo_t_esc = esc(&article.seo_title),
+        seo_d_esc = esc(&article.seo_description),
         title_esc = esc(&article.story.title),
         lead_esc = esc(&article.story.lead),
         sec_esc = esc(&article.section),
@@ -525,6 +586,18 @@ pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
 #[derive(Deserialize)]
 pub(super) struct EditArticleForm {
     title: String,
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    publish_at: String,
+    #[serde(default)]
+    hero_media: String,
+    #[serde(default)]
+    seo_title: String,
+    #[serde(default)]
+    seo_description: String,
     lead: String,
     section: String,
     blocks_json: String,
@@ -563,17 +636,32 @@ pub(super) async fn save_article_edit(
         )
             .into_response();
     }
-    let Ok(Some((num, mut issue, _))) = find_article(&id) else {
+    let Ok(Some((num, mut issue, prev_art))) = find_article(&id) else {
         return (StatusCode::NOT_FOUND, "Статья не найдена").into_response();
     };
     let Ok(old_raw) = serde_json::to_string(&issue) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    let old_slug = prev_art.effective_slug();
+    let new_slug = if f.slug.trim().is_empty() {
+        cms::slugify(title)
+    } else {
+        cms::slugify(&f.slug)
+    };
     let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
+    if let Ok(d) = db() {
+        let _ = cms::save_revision(&d, num, &prev_art, f.correction.trim());
+    }
     if let Some(a) = issue.articles.iter_mut().find(|a| a.id == id) {
         a.story.title = title.to_owned();
         a.story.lead = lead.to_owned();
         a.section = section.to_owned();
+        a.slug = new_slug.clone();
+        a.status = cms::normalize_status(&f.status).to_owned();
+        a.publish_at = f.publish_at.trim().to_owned();
+        a.hero_media = f.hero_media.trim().to_owned();
+        a.seo_title = f.seo_title.trim().to_owned();
+        a.seo_description = f.seo_description.trim().to_owned();
         a.story.blocks = blocks;
         a.updated_at = now_str.clone();
         let note = f.correction.trim();
@@ -586,8 +674,16 @@ pub(super) async fn save_article_edit(
     }
     match replace_issue(num, &old_raw, &issue) {
         Ok(()) => {
+            if !old_slug.is_empty() && old_slug != new_slug {
+                let _ = cms::add_redirect(
+                    &format!("/a/{old_slug}"),
+                    &format!("/a/{new_slug}"),
+                    301,
+                    "Авторедирект при смене слага",
+                );
+            }
             info!("desk", "Отредактирована статья {id} в выпуске №{num}");
-            "Правки сохранены и проиндексированы".into_response()
+            "Правки сохранены, ревизия записана, поиск обновлён".into_response()
         }
         Err(e) => (
             StatusCode::BAD_REQUEST,

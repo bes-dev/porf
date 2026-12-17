@@ -355,6 +355,12 @@ impl FactoryExecutor for NewsroomExecutor {
                         .to_owned();
                     let article = Article {
                         id: digest(&format!("factory:{}:{date}:{topic}", ctx.run_id)),
+                        slug: crate::cms::slugify(&story.title),
+                        status: "published".into(),
+                        publish_at: String::new(),
+                        hero_media: String::new(),
+                        seo_title: String::new(),
+                        seo_description: String::new(),
                         section,
                         thread,
                         story,

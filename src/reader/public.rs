@@ -199,13 +199,91 @@ pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
     Ok(shell(mode, s))
 }
 pub(super) fn reading(id: &str, is_admin: bool) -> Result<Html<String>> {
+    reading_inner(id, is_admin, false)
+}
+
+pub(super) fn reading_by_slug(slug: &str, is_admin: bool) -> Result<Html<String>> {
+    let Some((_, _, art)) = find_article_by_slug(slug)? else {
+        bail!("Статья не найдена");
+    };
+    reading_inner(&art.id, is_admin, false)
+}
+
+pub(super) fn preview_article(id: &str, sig: &str) -> Result<Html<String>> {
+    ensure!(
+        cms::verify_preview_token(id, sig),
+        "Недействительная ссылка предпросмотра"
+    );
+    reading_inner(id, false, true)
+}
+
+pub(super) fn static_page(slug: &str) -> Result<Html<String>> {
+    let Some(p) = cms::get_page(slug)? else {
+        bail!("Страница не найдена");
+    };
+    record_pageview(&format!("/p/{}", p.slug), &p.title);
+    let body = format!(
+        r#"<div class="line"><a class="back" href="/">← Главная</a></div><article class="static-page"><h1>{}</h1>{}</article>"#,
+        esc(&p.title),
+        cms::render_markdown(&p.body_md)
+    );
+    Ok(shell_meta(
+        PageMeta {
+            title: &p.title,
+            description: if p.description.is_empty() {
+                &p.title
+            } else {
+                &p.description
+            },
+            url_path: &format!("/p/{}", p.slug),
+            og_type: "website",
+            json_ld: None,
+        },
+        body,
+    ))
+}
+
+fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<String>> {
     let d = db()?;
     let all = archive()?;
     for (n, i) in &all {
         let Some((j, a)) = i.articles.iter().enumerate().find(|(_, a)| a.id == id) else {
             continue;
         };
-        record_pageview(&format!("/read/{id}"), &a.story.title);
+        if !a.is_public() && !is_admin && !is_preview {
+            bail!("Статья не найдена");
+        }
+        if !is_preview {
+            record_pageview(&a.canonical_path(), &a.story.title);
+        }
+        let status_banner = if !a.is_public() || is_preview {
+            let st = cms::normalize_status(&a.status);
+            let sched = if a.publish_at.is_empty() {
+                String::new()
+            } else {
+                format!(" · публикация {}", esc(&a.publish_at))
+            };
+            format!(
+                r#"<div class="box warning"><label>ПРЕДПРОСМОТР · СТАТУС: {}</label><p>Эта статья не отображается публично{sched}.</p></div>"#,
+                esc(&st.to_uppercase())
+            )
+        } else {
+            String::new()
+        };
+        let hero_html = if !a.hero_media.trim().is_empty() {
+            let src = if a.hero_media.starts_with('/') || a.hero_media.starts_with("http") {
+                a.hero_media.clone()
+            } else {
+                format!("/media/{}", a.hero_media)
+            };
+            format!(
+                r#"<figure class="art-figure hero-figure"><img src="{}" alt="{}" style="width:100%;max-height:460px;object-fit:cover;border-radius:8px"/></figure>"#,
+                esc(&src),
+                esc(&a.story.title)
+            )
+        } else {
+            art(j, id)
+        };
         let corr_box = if a.corrections.is_empty() {
             String::new()
         } else {
@@ -221,7 +299,7 @@ pub(super) fn reading(id: &str, is_admin: bool) -> Result<Html<String>> {
         let mut s = if is_admin {
             let m = marks(&d, id)?;
             let mut out = format!(
-                r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a><article data-id="{id}" data-progress="{}">{}<div class="actions">"##,
+                r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a>{status_banner}<article data-id="{id}" data-progress="{}">{}<div class="actions">"##,
                 esc(&i.title),
                 m.progress,
                 heading(a)
@@ -240,7 +318,7 @@ pub(super) fn reading(id: &str, is_admin: bool) -> Result<Html<String>> {
             write!(
                 out,
                 r##"<button data-op="exemplar" aria-pressed="false" data-on="✓ В эталонах стиля" data-off="✦ В эталоны стиля">✦ В эталоны стиля</button><a href="#notes">Заметки ↓</a><a href="/desk/edit/{id}">Править</a></div>{}{}{corr_box}</article><section id="notes"><h3>На полях</h3>"##,
-                art(j, id),
+                hero_html,
                 prose(a)
             )?;
             let mut q = d.prepare("SELECT n,quote,note,answer FROM notes WHERE id=? ORDER BY n")?;
@@ -259,26 +337,26 @@ pub(super) fn reading(id: &str, is_admin: bool) -> Result<Html<String>> {
             out
         } else {
             format!(
-                r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a><article>{}{}{}{corr_box}</article>"##,
+                r##"<a class="back" href="/issue/{n}">← Номер {n:03} &nbsp; / &nbsp; {}</a>{status_banner}<article>{}{}{}{corr_box}</article>"##,
                 esc(&i.title),
                 heading(a),
-                art(j, id),
+                hero_html,
                 prose(a)
             )
         };
         for (_, other) in &all {
             for o in &other.articles {
-                if o.id != id && o.thread == a.thread {
+                if o.id != id && o.is_public() && o.thread == a.thread {
                     write!(
                         s,
-                        "<p>По теме · <a href=/read/{}>{}</a></p>",
-                        o.id,
+                        "<p>По теме · <a href={}>{}</a></p>",
+                        esc(&o.canonical_path()),
                         esc(&o.story.title)
                     )?
                 }
             }
         }
-        if let Some(next) = i.articles.get(j + 1) {
+        if let Some(next) = i.articles.get(j + 1).filter(|n| n.is_public()) {
             write!(
                 s,
                 "<h3>Далее в номере</h3>{}",
@@ -292,12 +370,34 @@ pub(super) fn reading(id: &str, is_admin: bool) -> Result<Html<String>> {
             &format!("{} {} {}", a.section, a.story.title, a.story.lead),
         )?);
         let base = public_base();
+        let canonical = a.canonical_path();
+        let seo_t = if a.seo_title.is_empty() {
+            a.story.title.as_str()
+        } else {
+            a.seo_title.as_str()
+        };
+        let seo_d = if a.seo_description.is_empty() {
+            a.story.lead.as_str()
+        } else {
+            a.seo_description.as_str()
+        };
+        let og_img_url = if !a.hero_media.trim().is_empty() {
+            if a.hero_media.starts_with("http") {
+                a.hero_media.clone()
+            } else if a.hero_media.starts_with('/') {
+                format!("{base}{}", a.hero_media)
+            } else {
+                format!("{base}/media/{}", a.hero_media)
+            }
+        } else {
+            format!("{base}/og/{}.png", a.id)
+        };
         let ld = json!({
             "@context": "https://schema.org",
             "@type": "NewsArticle",
-            "headline": a.story.title,
-            "description": a.story.lead,
-            "image": format!("{base}/og/{}.png", a.id),
+            "headline": seo_t,
+            "description": seo_d,
+            "image": og_img_url,
             "datePublished": i.date,
             "dateModified": if a.updated_at.is_empty() { i.date.as_str() } else { a.updated_at.as_str() },
             "articleSection": a.section,
@@ -307,14 +407,14 @@ pub(super) fn reading(id: &str, is_admin: bool) -> Result<Html<String>> {
                 "name": profile::get().name,
                 "logo": { "@type": "ImageObject", "url": format!("{base}/og/site.png") }
             },
-            "mainEntityOfPage": format!("{base}/read/{}", a.id),
+            "mainEntityOfPage": format!("{base}{canonical}"),
         })
         .to_string();
         return Ok(shell_meta(
             PageMeta {
-                title: &a.story.title,
-                description: &a.story.lead,
-                url_path: &format!("/read/{}", a.id),
+                title: seo_t,
+                description: seo_d,
+                url_path: &canonical,
                 og_type: "article",
                 json_ld: Some(ld),
             },

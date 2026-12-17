@@ -8,6 +8,7 @@ mod journal;
 pub use millwright_core::atomic;
 
 mod channels;
+mod cms;
 mod config;
 mod delivery;
 mod desk;

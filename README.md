@@ -12,7 +12,8 @@
 
 Поиск (`/search`) использует FTS5 BM25-ранжирование со сниппетами и охватывает статьи, рубрики, колонки, эссеистов, переводы и ленту Пульса. На странице [Полка](/saved) доступен экспорт заметок и цитат в Markdown (`/saved/notes.md`). Для подписчиков и соцсетей работают:
 - полнотекстовый RSS (`/feed.xml` и `/feed/{section}.xml`), JSON Feed 1.1 (`/feed.json`), OPML (`/opml.xml` + импорт);
-- SEO-разметка (`OpenGraph`, `JSON-LD NewsArticle` с `image`/`dateModified`/`publisher.logo`, `/sitemap.xml`, `/robots.txt`, `/manifest.webmanifest`);
+- SEO-разметка (`OpenGraph`, `JSON-LD NewsArticle` с `image`/`dateModified`/`publisher.logo`, ЧПУ-слаги `/a/{slug}` с автоматическими 301-редиректами, `/sitemap.xml`, **Google News Sitemap** `/news-sitemap.xml` за 48ч, `/robots.txt`, `/manifest.webmanifest`);
+- полноценная AI-CMS: статусы публикаций (`draft` / `review` / `scheduled` / `published` / `archived`), подписанные ссылки предпросмотра (`/preview/{id}/{sig}`), история ревизий с откатом, встроенная **Медиатека** (`/desk/media` → `/media/{id}`, PNG/JPEG/WebP/GIF/SVG), редактируемые статические страницы (`/p/about`, `/p/editorial-policy`, `/desk/pages`) и движок 301/302-редиректов (`/desk/redirects`);
 - встроенный pure-Rust генератор **1200×630 PNG-карточек** для Telegram/X/LinkedIn (`/og/{id}.png` и `/og/site.png`) с LRU-кэшем, `ETag` и кэшированием;
 - подписки с Double Opt-In, безопасной `POST`-отпиской (RFC 8058 `List-Unsubscribe-Post`) и идемпотентным журналом доставки (`[email]` — Resend / Postmark / Webhook, `/subscribe`, `/subscribe/confirm/{token}`, `/unsubscribe/{token}`).
 

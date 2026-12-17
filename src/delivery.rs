@@ -787,6 +787,12 @@ mod tests {
             letter: "Письмо".into(),
             articles: vec![Article {
                 id: "a1".into(),
+                slug: "zagolovok".into(),
+                status: "published".into(),
+                publish_at: String::new(),
+                hero_media: String::new(),
+                seo_title: String::new(),
+                seo_description: String::new(),
                 section: "Агенты".into(),
                 thread: "t".into(),
                 story: Story {

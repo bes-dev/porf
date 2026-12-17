@@ -154,9 +154,33 @@ pub(super) fn shell_meta(meta: PageMeta<'_>, body: String) -> Html<String> {
         .unwrap_or_default();
     let og_img = if let Some(id) = meta.url_path.strip_prefix("/read/") {
         format!("{base}/og/{id}.png")
+    } else if let Some(slug) = meta.url_path.strip_prefix("/a/") {
+        find_article_by_slug(slug)
+            .ok()
+            .flatten()
+            .map(|(_, _, a)| {
+                if !a.hero_media.trim().is_empty() {
+                    if a.hero_media.starts_with("http") {
+                        a.hero_media
+                    } else if a.hero_media.starts_with('/') {
+                        format!("{base}{}", a.hero_media)
+                    } else {
+                        format!("{base}/media/{}", a.hero_media)
+                    }
+                } else {
+                    format!("{base}/og/{}.png", a.id)
+                }
+            })
+            .unwrap_or_else(|| format!("{base}/og/site.png"))
     } else {
         format!("{base}/og/site.png")
     };
+    let page_links: String = cms::list_pages()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.show_in_nav)
+        .map(|p| format!(r#"<a href="/p/{}">{}</a>"#, esc(&p.slug), esc(&p.title)))
+        .collect();
     let sub_form = if config()
         .ok()
         .and_then(|c| c.email)
@@ -169,7 +193,7 @@ pub(super) fn shell_meta(meta: PageMeta<'_>, body: String) -> Html<String> {
     let cv = css_ver();
     let jv = js_ver();
     Html(i18n::page(format!(
-        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta property="og:image" content="{og_img_esc}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{og_img_esc}">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav">{sub_form}<a href="/pulse">Пульс</a><a href="/notebook">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/opml.xml">OPML</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
+        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta property="og:image" content="{og_img_esc}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{og_img_esc}">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/archive">Выпуски</a><a href="/essays">Эссеисты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav">{sub_form}{page_links}<a href="/pulse">Пульс</a><a href="/notebook">Записная книжка</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/news-sitemap.xml">News Sitemap</a><a href="/opml.xml">OPML</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
         title_esc = esc(meta.title),
         desc_esc = esc(&desc),
         og_type = esc(meta.og_type),
@@ -397,6 +421,31 @@ pub(super) fn prose(a: &Article) -> String {
                     )
                     .unwrap();
                 }
+            }
+            "image" if !b.text.trim().is_empty() => {
+                let src = b.text.trim();
+                let alt = if b.heading.is_empty() {
+                    a.story.title.as_str()
+                } else {
+                    b.heading.as_str()
+                };
+                let credit = if b.lang.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(r#" <span class="credit">{}</span>"#, esc(b.lang.trim()))
+                };
+                let cap = if b.heading.trim().is_empty() && credit.is_empty() {
+                    String::new()
+                } else {
+                    format!("<figcaption>{}{credit}</figcaption>", esc(b.heading.trim()))
+                };
+                write!(
+                    s,
+                    r#"<figure class="art-figure"><img src="{}" alt="{}" loading="lazy" style="max-width:100%;height:auto;border-radius:6px"/>{cap}<div class="tablerefs">{refs_html}</div></figure>"#,
+                    esc(src),
+                    esc(alt)
+                )
+                .unwrap();
             }
             _ => {
                 write!(s, "<p>{}{refs_html}</p>", esc(&b.text)).unwrap();

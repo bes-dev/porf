@@ -3,6 +3,7 @@
 
 mod actions;
 mod auth;
+mod cms_pages;
 mod desk_page;
 mod feeds;
 mod front;
@@ -171,6 +172,52 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/manifest.webmanifest", get(manifest_json))
         .route("/robots.txt", get(robots_txt))
         .route("/sitemap.xml", get(sitemap_xml))
+        .route("/news-sitemap.xml", get(news_sitemap_xml))
+        .route("/media/{id}", get(serve_media))
+        .route(
+            "/a/{slug}",
+            get(
+                |Route(slug): Route<String>, headers: axum::http::HeaderMap| async move {
+                    let srv = config().map(|c| c.server).unwrap_or_default();
+                    let admin = has_admin_auth(&headers, &srv);
+                    blocking_render(move || reading_by_slug(&slug, admin)).await
+                },
+            ),
+        )
+        .route(
+            "/preview/{id}/{sig}",
+            get(|Route((id, sig)): Route<(String, String)>| async move {
+                blocking_render(move || preview_article(&id, &sig)).await
+            }),
+        )
+        .route(
+            "/p/{slug}",
+            get(|Route(slug): Route<String>| async move {
+                blocking_render(move || static_page(&slug)).await
+            }),
+        )
+        .route(
+            "/desk/media",
+            get(|| async { blocking_render(cms_pages::media_page).await }),
+        )
+        .route("/desk/media/upload", post(cms_pages::media_upload))
+        .route("/desk/media/{id}/delete", post(cms_pages::media_delete))
+        .route(
+            "/desk/pages",
+            get(|| async { blocking_render(cms_pages::pages_admin).await }),
+        )
+        .route("/desk/pages/save", post(cms_pages::pages_save))
+        .route("/desk/pages/{slug}/delete", post(cms_pages::pages_delete))
+        .route(
+            "/desk/redirects",
+            get(|| async { blocking_render(cms_pages::redirects_admin).await }),
+        )
+        .route("/desk/redirects/add", post(cms_pages::redirects_add))
+        .route("/desk/redirects/delete", post(cms_pages::redirects_delete))
+        .route(
+            "/desk/edit/{id}/revert/{rev_id}",
+            post(cms_pages::revert_article_revision),
+        )
         .route("/feed.xml", get(feed))
         .route("/feed/{section}", get(section_feed))
         .route("/feed.json", get(feed_json))
@@ -346,10 +393,19 @@ mod tests {
         assert!(is_public_read_path("/assets/style.css"));
         assert!(is_public_read_path("/healthz"));
         assert!(is_public_read_path("/og/site.png"));
+        assert!(is_public_read_path("/a/my-slug"));
+        assert!(is_public_read_path("/p/about"));
+        assert!(is_public_read_path("/media/abc123"));
+        assert!(is_public_read_path("/news-sitemap.xml"));
+        assert!(is_public_read_path("/preview/id/sig"));
         assert!(!is_public_read_path("/saved"));
         assert!(!is_public_read_path("/essays"));
         assert!(!is_public_read_path("/essay/123"));
         assert!(!is_public_read_path("/desk"));
+        assert!(!is_public_read_path("/desk/media"));
+        assert!(!is_public_read_path("/desk/pages"));
+        assert!(!is_public_read_path("/desk/redirects"));
+        assert!(!is_public_read_path("/mcp/publish"));
         assert!(!is_public_read_path("/journal"));
         assert!(!is_public_read_path("/runs/inv-1"));
         assert!(!is_public_read_path("/health"));

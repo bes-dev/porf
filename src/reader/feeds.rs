@@ -372,7 +372,7 @@ pub(super) async fn manifest_json() -> Response {
 pub(super) async fn robots_txt() -> Response {
     let base = public_base();
     let txt = format!(
-        "User-agent: *\nDisallow: /desk\nDisallow: /journal\nDisallow: /runs/\nSitemap: {base}/sitemap.xml\n"
+        "User-agent: *\nDisallow: /desk\nDisallow: /journal\nDisallow: /runs/\nDisallow: /preview/\nSitemap: {base}/sitemap.xml\nSitemap: {base}/news-sitemap.xml\n"
     );
     (
         [(
@@ -380,6 +380,94 @@ pub(super) async fn robots_txt() -> Response {
             "text/plain; charset=utf-8",
         )],
         txt,
+    )
+        .into_response()
+}
+
+/// Google News Sitemap (строгое 48-часовое окно, протокол sitemap-news/0.9).
+pub(super) async fn news_sitemap_xml() -> Response {
+    let base = public_base();
+    let pub_name = profile::get().name;
+    let lang = profile::get().lang;
+    let cutoff = Local::now().date_naive() - chrono::Days::new(2);
+    let mut xml = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">"#,
+    );
+    if let Ok(issues) = archive() {
+        for (_, i) in issues {
+            let is_recent =
+                chrono::NaiveDate::parse_from_str(&i.date, "%F").is_ok_and(|d| d >= cutoff);
+            if !is_recent {
+                continue;
+            }
+            for a in i.articles.into_iter().filter(Article::is_public) {
+                let _ = write!(
+                    xml,
+                    "<url><loc>{}{}</loc><news:news><news:publication><news:name>{}</news:name><news:language>{}</news:language></news:publication><news:publication_date>{}T08:00:00Z</news:publication_date><news:title>{}</news:title></news:news></url>",
+                    esc(&base),
+                    esc(&a.canonical_path()),
+                    esc(&pub_name),
+                    esc(&lang),
+                    esc(&i.date),
+                    esc(&a.story.title),
+                );
+            }
+        }
+    }
+    xml.push_str("</urlset>");
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/xml; charset=utf-8",
+        )],
+        xml,
+    )
+        .into_response()
+}
+
+/// Публичная отдача файлов встроенной медиатеки (`/media/{id}`) с immutable кэшированием.
+pub(super) async fn serve_media(
+    Route(id): Route<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let Ok(Some(item)) = cms::get_media(&id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let etag = format!("\"{}\"", item.id);
+    if headers
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == etag)
+    {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (axum::http::header::ETAG, etag),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "public, max-age=31536000, immutable".to_owned(),
+                ),
+            ],
+        )
+            .into_response();
+    }
+    let Ok(bytes) = cms::read_media_bytes(&item) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, item.mime),
+            (axum::http::header::ETAG, etag),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=31536000, immutable".to_owned(),
+            ),
+            (
+                axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                "nosniff".to_owned(),
+            ),
+        ],
+        bytes,
     )
         .into_response()
 }
@@ -399,15 +487,25 @@ pub(super) async fn sitemap_xml() -> Response {
                 esc(&base),
                 esc(&i.date)
             );
-            for a in i.articles {
+            for a in i.articles.into_iter().filter(Article::is_public) {
                 let _ = write!(
                     xml,
-                    "<url><loc>{}/read/{}</loc><lastmod>{}</lastmod></url>",
+                    "<url><loc>{}{}</loc><lastmod>{}</lastmod></url>",
                     esc(&base),
-                    esc(&a.id),
+                    esc(&a.canonical_path()),
                     esc(&i.date)
                 );
             }
+        }
+    }
+    if let Ok(pages) = cms::list_pages() {
+        for p in pages {
+            let _ = write!(
+                xml,
+                "<url><loc>{}/p/{}</loc></url>",
+                esc(&base),
+                esc(&p.slug)
+            );
         }
     }
     if !config().map(|c| c.server.public).unwrap_or(false)
@@ -457,13 +555,13 @@ pub(super) fn render_rss(filter_section: Option<&str>) -> Result<String> {
     let mut count = 0usize;
     for (n, i) in issues {
         let pub_date = rfc2822_date(&i.date);
-        for a in i.articles {
+        for a in i.articles.into_iter().filter(Article::is_public) {
             if let Some(sec) = filter_section
                 && !a.section.eq_ignore_ascii_case(sec)
             {
                 continue;
             }
-            let u = format!("{base}/read/{}", a.id);
+            let u = format!("{base}{}", a.canonical_path());
             let html_body = prose(&a).replace("]]>", "]]]]><![CDATA[>");
             let _ = write!(
                 xml,

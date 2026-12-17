@@ -8,12 +8,12 @@ pub(crate) use crate::profile::{
 };
 pub(crate) use crate::store::{
     Article, Block, Correction, Evidence, Issue, Source, Story, archive, cut, db, digest, esc,
-    find_article, flush_pageviews, get_issue, graph_for_id, publish, record_pageview,
-    replace_issue,
+    find_article, find_article_by_slug, flush_pageviews, get_issue, graph_for_id, publish,
+    record_pageview, replace_issue,
 };
 pub(crate) use crate::{
-    channels, delivery, desk, entities, essays, factory, i18n, journal, memory, newsroom, og, ops,
-    profile, pulse, reader, scout, signals, stories, topics, voice,
+    channels, cms, delivery, desk, entities, essays, factory, i18n, journal, memory, newsroom, og,
+    ops, profile, pulse, reader, scout, signals, stories, topics, voice,
 };
 pub(crate) use anyhow::{Context, Result, bail, ensure};
 pub(crate) use chrono::{Datelike, Local, Timelike};

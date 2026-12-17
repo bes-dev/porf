@@ -453,6 +453,69 @@ pub fn publish_tool_definitions() -> Value {
                 "type": "object",
                 "properties": { "limit": { "type": "integer", "default": 15 } }
             }
+        },
+        {
+            "name": "porf_set_article_status",
+            "description": "Изменить статус статьи (published/draft/review/scheduled/archived), задать publish_at и получить приватную превью-ссылку.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id", "status"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "status": { "type": "string", "enum": ["published", "draft", "review", "scheduled", "archived"] },
+                    "publish_at": { "type": "string", "description": "YYYY-MM-DDTHH:MM для scheduled" },
+                    "slug": { "type": "string", "description": "Опциональный новый ЧПУ-слаг (старый автоматически получит 301-редирект)" }
+                }
+            }
+        },
+        {
+            "name": "porf_list_revisions",
+            "description": "История сохранённых ревизий статьи.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "limit": { "type": "integer", "default": 15 }
+                }
+            }
+        },
+        {
+            "name": "porf_upsert_page",
+            "description": "Создать или обновить статическую страницу /p/{slug} (Markdown).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["slug", "title", "body_md"],
+                "properties": {
+                    "slug": { "type": "string" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "body_md": { "type": "string" },
+                    "show_in_nav": { "type": "boolean", "default": true }
+                }
+            }
+        },
+        {
+            "name": "porf_add_redirect",
+            "description": "Добавить 301/302-редирект (с автоматической защитой от циклов).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["from_path", "to_path"],
+                "properties": {
+                    "from_path": { "type": "string" },
+                    "to_path": { "type": "string" },
+                    "code": { "type": "integer", "default": 301 },
+                    "note": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "porf_list_media",
+            "description": "Список изображений в медиатеке PORF (/media/{id}, размеры, alt, caption, credit).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "default": 30 } }
+            }
         }
     ])
 }
@@ -550,6 +613,80 @@ fn dispatch_publish_tool(name: &str, args: &Value) -> Result<Value> {
             let d = crate::db()?;
             let runs = crate::factory::runtime::list_runs(&d, limit)?;
             Ok(json!({ "count": runs.len(), "runs": runs }))
+        }
+        "porf_set_article_status" => {
+            let id = args["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите id статьи"))?;
+            let status =
+                crate::cms::normalize_status(args["status"].as_str().unwrap_or("published"));
+            let (num, mut issue, prev) = crate::store::find_article(id)?
+                .ok_or_else(|| anyhow::anyhow!("Статья '{id}' не найдена"))?;
+            let old_raw = serde_json::to_string(&issue)?;
+            let old_slug = prev.effective_slug();
+            let d = crate::db()?;
+            let _ = crate::cms::save_revision(&d, num, &prev, &format!("MCP: статус -> {status}"));
+            drop(d);
+            let mut final_slug = old_slug.clone();
+            if let Some(a) = issue.articles.iter_mut().find(|a| a.id == id) {
+                a.status = status.to_owned();
+                if let Some(pa) = args["publish_at"].as_str() {
+                    a.publish_at = pa.trim().to_owned();
+                }
+                if let Some(new_s) = args["slug"].as_str().filter(|s| !s.trim().is_empty()) {
+                    final_slug = crate::cms::slugify(new_s);
+                    a.slug = final_slug.clone();
+                }
+                a.updated_at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+            }
+            crate::replace_issue(num, &old_raw, &issue)?;
+            if !old_slug.is_empty() && old_slug != final_slug {
+                let _ = crate::cms::add_redirect(
+                    &format!("/a/{old_slug}"),
+                    &format!("/a/{final_slug}"),
+                    301,
+                    "MCP авторедирект при смене слага",
+                );
+            }
+            let preview_path = format!("/preview/{id}/{}", crate::cms::preview_token(id));
+            Ok(json!({
+                "article_id": id,
+                "status": status,
+                "canonical_path": format!("/a/{final_slug}"),
+                "preview_path": preview_path
+            }))
+        }
+        "porf_list_revisions" => {
+            let id = args["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите id статьи"))?;
+            let limit = args["limit"].as_u64().unwrap_or(15).clamp(1, 50) as usize;
+            let revs = crate::cms::list_revisions(id, limit)?;
+            Ok(json!({ "count": revs.len(), "revisions": revs }))
+        }
+        "porf_upsert_page" => {
+            let slug = args["slug"].as_str().unwrap_or_default();
+            let title = args["title"].as_str().unwrap_or_default();
+            let desc = args["description"].as_str().unwrap_or_default();
+            let body_md = args["body_md"].as_str().unwrap_or_default();
+            let show = args["show_in_nav"].as_bool().unwrap_or(true);
+            let page = crate::cms::upsert_page(slug, title, desc, body_md, show)?;
+            Ok(serde_json::to_value(page)?)
+        }
+        "porf_add_redirect" => {
+            let from = args["from_path"].as_str().unwrap_or_default();
+            let to = args["to_path"].as_str().unwrap_or_default();
+            let code = args["code"].as_u64().unwrap_or(301) as u16;
+            let note = args["note"].as_str().unwrap_or_default();
+            let rule = crate::cms::add_redirect(from, to, code, note)?;
+            Ok(serde_json::to_value(rule)?)
+        }
+        "porf_list_media" => {
+            let limit = args["limit"].as_u64().unwrap_or(30).clamp(1, 100) as usize;
+            let items = crate::cms::list_media(limit)?;
+            Ok(json!({ "count": items.len(), "media": items }))
         }
         _ => anyhow::bail!("Неизвестный инструмент Publishing MCP: {name}"),
     }

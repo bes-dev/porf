@@ -129,12 +129,17 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
             | "/feed.json"
             | "/opml.xml"
             | "/sitemap.xml"
+            | "/news-sitemap.xml"
             | "/robots.txt"
             | "/favicon.svg"
             | "/manifest.webmanifest"
             | "/healthz"
     ) || path.starts_with("/issue/")
         || path.starts_with("/read/")
+        || path.starts_with("/a/")
+        || path.starts_with("/p/")
+        || path.starts_with("/media/")
+        || path.starts_with("/preview/")
         || path.starts_with("/entity/")
         || path.starts_with("/feed/")
         || path.starts_with("/assets/")
@@ -223,6 +228,16 @@ pub(super) async fn access_guard(
     let method = req.method().clone();
     if path == "/healthz" && method == "GET" {
         return (StatusCode::OK, "ok").into_response();
+    }
+    if (method == "GET" || method == "HEAD")
+        && let Some((target, code)) = cms::lookup_redirect(&path)
+    {
+        let status = StatusCode::from_u16(code).unwrap_or(StatusCode::MOVED_PERMANENTLY);
+        if let Ok(loc) = target.parse() {
+            let mut resp = status.into_response();
+            resp.headers_mut().insert(axum::http::header::LOCATION, loc);
+            return resp;
+        }
     }
     let if_none_match = req
         .headers()

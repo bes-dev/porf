@@ -75,6 +75,18 @@ pub(crate) struct Correction {
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Article {
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub slug: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub publish_at: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hero_media: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub seo_title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub seo_description: String,
     pub section: String,
     pub thread: String,
     pub story: Story,
@@ -84,6 +96,24 @@ pub(crate) struct Article {
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub corrections: Vec<Correction>,
+}
+
+impl Article {
+    pub fn effective_slug(&self) -> String {
+        if !self.slug.trim().is_empty() {
+            self.slug.clone()
+        } else {
+            crate::cms::slugify(&self.story.title)
+        }
+    }
+
+    pub fn canonical_path(&self) -> String {
+        format!("/a/{}", self.effective_slug())
+    }
+
+    pub fn is_public(&self) -> bool {
+        crate::cms::is_public_status(&self.status)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -168,6 +198,7 @@ pub(crate) fn db() -> Result<Connection> {
         );
         factory::runtime::ensure_schema(&db)?;
         memory::ensure_schema(&db)?;
+        crate::cms::ensure_schema(&db)?;
         backfill_articles(&db)?;
         done.insert(key);
     }
@@ -262,9 +293,18 @@ fn backfill_articles(d: &Connection) -> Result<()> {
 fn sync_articles_table(tx: &Connection, num: i64, i: &Issue) -> Result<()> {
     tx.execute("DELETE FROM articles WHERE issue_num=?", [num])?;
     for (pos, a) in i.articles.iter().enumerate() {
+        let slug = if a.slug.trim().is_empty() {
+            crate::cms::unique_article_slug(tx, &a.id, &a.story.title)
+        } else {
+            a.slug.clone()
+        };
+        let status = crate::cms::normalize_status(&a.status);
+        let mut stored = a.clone();
+        stored.slug = slug.clone();
+        stored.status = status.to_owned();
         tx.execute(
-            "INSERT OR REPLACE INTO articles(id,issue_num,issue_day,pos,section,thread,title,lead,updated_at,doc)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            "INSERT OR REPLACE INTO articles(id,issue_num,issue_day,pos,section,thread,title,lead,updated_at,doc,slug,status,publish_at,hero_media,seo_title,seo_description)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
             params![
                 a.id,
                 num,
@@ -275,11 +315,35 @@ fn sync_articles_table(tx: &Connection, num: i64, i: &Issue) -> Result<()> {
                 a.story.title,
                 a.story.lead,
                 a.updated_at,
-                serde_json::to_string(a)?,
+                serde_json::to_string(&stored)?,
+                slug,
+                status,
+                a.publish_at,
+                a.hero_media,
+                a.seo_title,
+                a.seo_description,
             ],
         )?;
     }
     Ok(())
+}
+
+pub(crate) fn find_article_by_slug(slug: &str) -> Result<Option<(i64, Issue, Article)>> {
+    let d = db()?;
+    let hit: Option<(i64, String)> = d
+        .query_row(
+            "SELECT issue_num, doc FROM articles WHERE slug=? LIMIT 1",
+            [slug],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((num, art_raw)) = hit
+        && let Some(issue) = get_issue(num)?
+    {
+        let art: Article = serde_json::from_str(&art_raw)?;
+        return Ok(Some((num, issue, art)));
+    }
+    Ok(None)
 }
 
 pub(crate) fn find_article(id: &str) -> Result<Option<(i64, Issue, Article)>> {
@@ -376,6 +440,9 @@ pub(crate) fn replace_issue(num: i64, old: &str, i: &Issue) -> Result<()> {
 
 fn index_articles(tx: &Connection, i: &Issue) -> Result<()> {
     for a in &i.articles {
+        if !a.is_public() {
+            continue;
+        }
         let s = &a.story;
         let body = format!(
             "{} {} {} {}",
