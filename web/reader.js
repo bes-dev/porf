@@ -689,16 +689,12 @@ if($('.cabinet')){
     qsub.textContent='Осталось '+rem+' на сегодня'+(cost>0?' · $'+cost.toFixed(4):'');
    }
 
-   // Gauge 3: Pulse & sources
+   // Gauge 3: Pulse / Seismograph signals
    const pv=$('#g-pulse-val'), psub=$('#g-pulse-sub');
    if(pv&&psub){
-    const ps=d.pulse_scan;
-    if(ps){
-     pv.textContent=ps.ok+' / '+ps.total+' источников';
-     psub.textContent='проверено '+fmtAgo(ps.stamp)+((d.open_signals||0)>0?' · сигналов: '+d.open_signals:'');
-    }else{
-     psub.textContent='Пульс ещё не запускался';
-    }
+    const sigs=d.open_signals||0;
+    const likes=d.pending_likes||0;
+    psub.textContent='Seismograph'+(sigs>0?' · сигналов: '+sigs:' · готов к приёму')+(likes>0?' · ♥ '+likes:'');
    }
 
    // Gauge 4: Quality & next issue
@@ -799,10 +795,10 @@ if($('#wire')){
   }
   document.querySelectorAll('[data-trend]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.trend===topic.value)));
   $('#total').textContent=count?'Событий · '+count:'Ничего не найдено.';
-  $('#wire-more').hidden=count<=limit;
+  $('#wire-more')&&($('#wire-more').hidden=count<=limit);
  }
- filters.forEach(f=>f.oninput=()=>{limit=24;update()});
- $('#wire-more').onclick=()=>{limit+=24;update()};
+ filters.filter(Boolean).forEach(f=>f.oninput=()=>{limit=24;update()});
+ if($('#wire-more'))$('#wire-more').onclick=()=>{limit+=24;update()};
  document.querySelectorAll('[data-trend]').forEach(b=>b.onclick=()=>{
   topic.value=b.dataset.trend===topic.value?'':b.dataset.trend;
   period.value='14';kind.value='';search.value='';limit=24;update();$('#wire').scrollIntoView();

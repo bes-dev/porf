@@ -2,6 +2,7 @@
 //! Кабинет (Mission Control), SSE-мониторинг, фиды/SEO и API фабрик Millwright.
 
 mod actions;
+mod agent_api;
 mod article_page;
 mod assets;
 mod auth;
@@ -151,6 +152,26 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/api/runs/{id}/fork", post(api_fork_run))
         .route("/mcp/publish", post(api_mcp_publish))
         .route("/api/seismograph/signal", post(api_seismograph_signal))
+        .route("/llms.txt", get(agent_api::llms_txt))
+        .route("/llms-full.txt", get(agent_api::llms_full_txt))
+        .route("/api/v1/openapi.json", get(agent_api::api_v1_openapi))
+        .route("/api/v1/context", get(agent_api::api_v1_context))
+        .route("/api/v1/search", get(agent_api::api_v1_search))
+        .route("/api/v1/analytics", get(agent_api::api_v1_analytics))
+        .route("/api/v1/articles", post(agent_api::api_v1_create_article))
+        .route(
+            "/api/v1/articles/{id}",
+            get(agent_api::api_v1_get_article).patch(agent_api::api_v1_patch_article),
+        )
+        .route(
+            "/api/v1/articles/{id}/blocks",
+            post(agent_api::api_v1_patch_block),
+        )
+        .route("/api/v1/lint", post(agent_api::api_v1_lint))
+        .route(
+            "/api/v1/webhooks",
+            get(agent_api::api_v1_list_webhooks).post(agent_api::api_v1_upsert_webhook),
+        )
         .route(
             "/api/pulse",
             get(|| async {
@@ -183,6 +204,21 @@ pub async fn serve(scheduled: bool) -> Result<()> {
                 |Route(slug): Route<String>, headers: axum::http::HeaderMap| async move {
                     let srv = config().map(|c| c.server).unwrap_or_default();
                     let admin = has_admin_auth(&headers, &srv);
+                    let wants_md = slug.ends_with(".md")
+                        || headers
+                            .get("accept")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.contains("text/markdown"));
+                    if wants_md {
+                        return match tokio::task::spawn_blocking(move || {
+                            agent_api::article_markdown_by_slug(&slug, admin)
+                        })
+                        .await
+                        {
+                            Ok(Ok(r)) => r,
+                            _ => (StatusCode::NOT_FOUND, "Not found").into_response(),
+                        };
+                    }
                     blocking_render(move || reading_by_slug(&slug, admin)).await
                 },
             ),
@@ -261,6 +297,15 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route(
             "/desk/newsletters",
             get(|| async { blocking_render(cms_admin::newsletters_page).await }),
+        )
+        .route(
+            "/desk/webhooks",
+            get(|| async { blocking_render(cms_admin::webhooks_page).await }),
+        )
+        .route("/desk/webhooks/save", post(cms_admin::webhook_save))
+        .route(
+            "/desk/webhooks/{id}/delete",
+            post(cms_admin::webhook_delete),
         )
         .route(
             "/desk/edit/{id}/crosspost",

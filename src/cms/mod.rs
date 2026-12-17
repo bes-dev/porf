@@ -1,12 +1,14 @@
 //! Ядро взрослой AI-CMS для PORF (модульная структура: redirects, lifecycle, media, pages, taxonomy, access).
 
 mod access;
+mod agent;
 mod lifecycle;
 mod media;
 mod pages;
 mod taxonomy;
 
 pub use access::*;
+pub use agent::*;
 pub use lifecycle::*;
 pub use media::*;
 pub use pages::*;
@@ -183,6 +185,7 @@ pub fn ensure_schema(d: &Connection) -> Result<()> {
     seed_default_pages(d)?;
     backfill_slugs(d)?;
     taxonomy::ensure_ext_schema(d)?;
+    agent::ensure_agent_schema(d)?;
     Ok(())
 }
 

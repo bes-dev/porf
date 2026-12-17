@@ -24,8 +24,25 @@ fn kind_label(kind: &str) -> &'static str {
         "release" => "Релиз",
         "paper" => "Исследование",
         "note" => "Заметка",
-        _ => "Сигнал",
+        _ => "Новость",
     }
+}
+
+fn clean_wire_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("comments") {
+        return String::new();
+    }
+    let without_disc = trimmed
+        .split_once("Обсуждение: http")
+        .map_or(trimmed, |(head, _)| head.trim().trim_end_matches('.'));
+    cut(
+        &without_disc
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        220,
+    )
 }
 
 pub(super) fn api() -> Result<serde_json::Value> {
@@ -50,31 +67,31 @@ pub(super) fn page() -> Result<Html<String>> {
     let likes = pulse::likes()?;
     let signals = pulse::recent_signals(25, false)?;
     let items = pulse::unique(pulse::items(stamp - 14 * 86400, stamp + 60)?);
+    let topic_keys: Vec<String> = p.topics.keys().cloned().collect();
 
     let seismo_link = if p.seismograph_url.trim().is_empty() {
-        r#"<span class="muted-sm">Приём сигналов: <code>POST /api/seismograph/signal</code></span>"#
-            .to_owned()
+        r#"<span>Seismograph webhook: <code>POST /api/seismograph/signal</code></span>"#.to_owned()
     } else {
         format!(
-            r#"<a href="{}" target="_blank" rel="noreferrer">Seismograph Situation Deck ↗</a>"#,
+            r#"<a href="{}" target="_blank" rel="noreferrer">Seismograph Deck ↗</a>"#,
             esc(p.seismograph_url.trim())
         )
     };
+    let pending_count = likes.values().filter(|(_, a)| a.is_none()).count();
 
     let mut s = format!(
         r##"<div class="pulsebar">
-  <a href="/pulse"><b>Сигналы и лента</b></a>
+  <a href="/pulse"><b>Пульс</b></a>
   {seismo_link}
-  <a href="#liked">♥ Заявки <span id="like-count">{}</span></a>
-  <button id="refresh-wire">Синхронизировать Seismograph</button>
+  <a href="#liked">♥ Заявки <span id="like-count">{pending_count}</span></a>
+  <button id="refresh-wire">Синхронизировать</button>
 </div>
 <output id="message" aria-live="polite"></output>"##,
-        likes.values().filter(|(_, a)| a.is_none()).count()
     );
 
     if !signals.is_empty() {
         s.push_str(
-            r#"<section id="headlines"><h2>Сигналы Seismograph</h2><p>Кросс-доменные события, слепые зоны (Blindspots) и аномалии. Нажмите ⚡, чтобы отправить тему на расследование в Millwright.</p><div class="signals">"#,
+            r#"<section id="headlines"><h2>Сигналы Seismograph</h2><p>Кросс-доменные события, слепые зоны (Blindspots) и аномалии. Нажмите ⚡, чтобы отправить тему в Millwright.</p><div class="signals">"#,
         );
         for x in &signals {
             let kind_badge = match x.kind.as_str() {
@@ -119,36 +136,81 @@ pub(super) fn page() -> Result<Html<String>> {
         s.push_str("</div></section>");
     }
 
-    s.push_str(r#"<section id="wire"><h2>Входящая лента</h2>"#);
+    let topic_opts: String = topic_keys
+        .iter()
+        .enumerate()
+        .map(|(i, name)| format!(r#"<option value="{i}">{}</option>"#, esc(name)))
+        .collect();
+
+    let _ = write!(
+        s,
+        r##"<section id="wire">
+  <h2>Входящая лента</h2>
+  <div class="wirefilters">
+    <select id="topic" aria-label="Тема"><option value="">Все темы</option>{topic_opts}</select>
+    <select id="window" aria-label="Период">
+      <option value="1">За сутки</option>
+      <option value="3">За 3 дня</option>
+      <option value="7">За неделю</option>
+      <option value="14" selected>За 2 недели</option>
+    </select>
+    <select id="kind" aria-label="Тип">
+      <option value="">Все типы</option>
+      <option value="seismo">Seismograph</option>
+      <option value="news">Новости</option>
+      <option value="paper">Исследования</option>
+      <option value="release">Релизы</option>
+      <option value="note">Заметки</option>
+    </select>
+    <input id="wire-search" type="search" placeholder="Фильтр по заголовку и источнику…">
+    <span id="total" style="margin-left:auto;align-self:center;font-size:13px;color:var(--muted)"></span>
+  </div>"##
+    );
+
     if items.is_empty() {
         s.push_str(
             r#"<p>Лента пуста. Направьте <code>[dispatch] webhook_url = "http://127.0.0.1:47853/api/seismograph/signal"</code> в <b>Seismograph</b> или укажите <code>pulse.seismograph_url</code> в <code>magazine.toml</code>.</p>"#,
         );
     } else {
-        for i in items.iter().take(120) {
-            let link = if i.url.is_empty() {
-                format!("<b>{}</b>", esc(&i.title))
+        for i in &items {
+            let item_tags = pulse::tags(i, &p);
+            let tag_ids = topic_keys
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| item_tags.contains(&name.as_str()))
+                .map(|(idx, _)| idx.to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let excerpt = clean_wire_text(&i.text);
+            let excerpt_html = if excerpt.is_empty() {
+                String::new()
+            } else {
+                format!("<small>{}</small>", esc(&excerpt))
+            };
+            let title_html = if i.url.is_empty() {
+                format!("<span>{}</span>", esc(&i.title))
             } else {
                 format!(
-                    r#"<a href="{}" target="_blank" rel="noreferrer"><b>{}</b></a>"#,
+                    r#"<a href="{}" target="_blank" rel="noreferrer">{}</a>"#,
                     esc(&i.url),
                     esc(&i.title)
                 )
             };
             let _ = write!(
                 s,
-                r#"<div class="wire-row"><time>{}</time><div class="wire-main"><span>{} · {}</span>{link}<p>{}</p></div>{}</div>"#,
+                r#"<div class="wireitem" data-stamp="{}" data-tags="{tag_ids}" data-type="{}"><div><time>{}</time><small class="origin">{}</small><small>{}</small></div><div>{title_html}{excerpt_html}</div>{}</div>"#,
+                i.at,
+                esc(&i.kind),
                 datetime(i.at),
                 esc(&i.source),
                 kind_label(&i.kind),
-                esc(&cut(&i.text, 220)),
                 heart(&i.id, &likes)
             );
         }
     }
-    s.push_str("</section>");
+    s.push_str(r#"<button id="wire-more" class="more" hidden>Показать ещё</button></section>"#);
 
-    s.push_str(r#"<section id="liked"><h2>Заявки редакции (лайки)</h2>"#);
+    s.push_str(r#"<section id="liked"><h2>Заявки редакции (лайки)</h2><div id="queue">"#);
     let pending: Vec<_> = likes.values().filter(|(_, a)| a.is_none()).collect();
     if pending.is_empty() {
         s.push_str("<p>Отметьте сердечком ♥ интересные сигналы — они попадут в подборку следующего выпуска.</p>");
@@ -156,26 +218,21 @@ pub(super) fn page() -> Result<Html<String>> {
         for (i, _) in pending {
             let _ = write!(
                 s,
-                r#"<div class="wire-row"><time>{}</time><div class="wire-main"><span>{}</span><a href="{}" target="_blank" rel="noreferrer"><b>{}</b></a></div>{}</div>"#,
-                datetime(i.at),
-                esc(&i.source),
+                r#"<div class="request"><a href="{}" target="_blank" rel="noreferrer">{}</a><small>{} · {}</small>{}</div>"#,
                 esc(&i.url),
                 esc(&i.title),
+                esc(&i.source),
+                datetime(i.at),
                 heart(&i.id, &likes)
             );
         }
     }
-    s.push_str("</section>");
-    Ok(shell("Пульс · Seismograph", s))
+    s.push_str("</div></section>");
+    Ok(shell("Пульс", s))
 }
 
-#[derive(Deserialize)]
-pub(super) struct Heart {
-    on: bool,
-}
-
-pub(super) async fn heart_update(Route(id): Route<String>, Form(h): Form<Heart>) -> Response {
-    match pulse::like(&id, h.on) {
+pub(super) async fn heart_update(Route(id): Route<String>, Form(a): Form<Action>) -> Response {
+    match pulse::like(&id, a.value != 0) {
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }

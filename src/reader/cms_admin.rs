@@ -15,6 +15,7 @@ fn cms_nav_bar(active: &str) -> String {
         ("/desk/pages", "Страницы"),
         ("/desk/redirects", "Редиректы"),
         ("/desk/newsletters", "Рассылки"),
+        ("/desk/webhooks", "Webhooks"),
         ("/desk/access", "Доступ и аудит"),
     ];
     let items: String = links
@@ -507,4 +508,82 @@ pub(super) async fn crosspost_submit(
         )
             .into_response(),
     }
+}
+
+// =============================== /desk/webhooks (Outgoing Event Bus) ===============================
+
+pub(super) fn webhooks_page() -> Result<Html<String>> {
+    let list = cms::list_webhooks()?;
+    let mut rows = String::new();
+    for w in &list {
+        let has_sec = if w.secret.is_empty() {
+            "нет"
+        } else {
+            "HMAC-SHA256"
+        };
+        let _ = write!(
+            rows,
+            r#"<tr><td><b>{}</b></td><td><code>{}</code></td><td><code>{}</code></td><td>{has_sec}</td><td><form method="post" action="/desk/webhooks/{}/delete"><button class="btn-sm">Удалить</button></form></td></tr>"#,
+            esc(&w.label),
+            esc(&w.url),
+            esc(&w.events),
+            esc(&w.id),
+        );
+    }
+    let nav = cms_nav_bar("/desk/webhooks");
+    let body = format!(
+        r###"<div class="cabinet">
+  <header class="mc-head">
+    <div class="mc-head-left"><h1>Исходящие Webhooks (Event Bus)</h1><span class="mc-badge is-muted">{} шт.</span></div>
+    {nav}
+  </header>
+  <section class="cab-card">
+    <h3>Добавить webhook (двусторонняя связь с Millwright / внешними агентами)</h3>
+    <p class="muted-sm">События: <code>*</code>, <code>article.created</code>, <code>article.updated</code>, <code>article.published</code>, <code>article.status_changed</code>. При указании секрета добавляется заголовок <code>X-Porf-Signature: sha256=...</code>.</p>
+    <form method="post" action="/desk/webhooks/save" class="cab-form">
+      <div style="display:grid;grid-template-columns:1fr 2fr;gap:8px">
+        <div><label>Название</label><input name="label" required placeholder="Millwright Editorial Hook"></div>
+        <div><label>Endpoint URL</label><input name="url" required placeholder="http://127.0.0.1:7420/api/orders"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <div><label>События (через запятую или *)</label><input name="events" value="article.published,article.status_changed"></div>
+        <div><label>HMAC-секрет (необязательно)</label><input name="secret" placeholder="secret-key"></div>
+      </div>
+      <button class="btn-primary" style="margin-top:8px">Сохранить webhook</button>
+    </form>
+    <div class="jn-scroll" style="margin-top:12px"><table class="jn-table"><thead><tr><th>Название</th><th>URL</th><th>События</th><th>Подпись</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>
+  </section>
+  <section class="cab-card">
+    <h3>Ссылки для ИИ-агентов</h3>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <a class="cab-jump" href="/llms.txt" target="_blank">/llms.txt ↗</a>
+      <a class="cab-jump" href="/llms-full.txt" target="_blank">/llms-full.txt ↗</a>
+      <a class="cab-jump" href="/api/v1/openapi.json" target="_blank">/api/v1/openapi.json ↗</a>
+    </div>
+  </section>
+</div>"###,
+        list.len()
+    );
+    Ok(shell("Исходящие Webhooks", body))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct WebhookForm {
+    label: String,
+    url: String,
+    events: String,
+    secret: String,
+}
+
+pub(super) async fn webhook_save(Form(f): Form<WebhookForm>) -> Response {
+    match cms::upsert_webhook(&f.label, &f.url, &f.events, &f.secret) {
+        Ok(_) => axum::response::Redirect::to("/desk/webhooks").into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn webhook_delete(Route(id): Route<String>) -> Response {
+    let _ = cms::delete_webhook(&id);
+    axum::response::Redirect::to("/desk/webhooks").into_response()
 }

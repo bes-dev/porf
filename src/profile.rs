@@ -60,7 +60,7 @@ impl Default for Publication {
     }
 }
 /// Правила постоянной рубрики.
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SectionRule {
     /// Жанр и ход статьи — задание автору.

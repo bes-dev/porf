@@ -1,0 +1,274 @@
+//! **Agent-Native Web Surface & REST JSON API (`/llms.txt`, `/a/{slug}.md`, `/api/v1/*`, OpenAPI 3.1)**.
+
+use super::*;
+
+pub(super) async fn llms_txt() -> Response {
+    let base = public_base();
+    match tokio::task::spawn_blocking(move || cms::render_llms_txt(&base, false)).await {
+        Ok(Ok(txt)) => (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            )],
+            txt,
+        )
+            .into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub(super) async fn llms_full_txt() -> Response {
+    let base = public_base();
+    match tokio::task::spawn_blocking(move || cms::render_llms_txt(&base, true)).await {
+        Ok(Ok(txt)) => (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/markdown; charset=utf-8",
+            )],
+            txt,
+        )
+            .into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub(super) fn article_markdown_by_slug(raw_slug: &str, is_admin: bool) -> Result<Response> {
+    let slug = raw_slug.strip_suffix(".md").unwrap_or(raw_slug);
+    let Some((_, issue, art)) = find_article_by_slug(slug)? else {
+        bail!("Статья не найдена");
+    };
+    if !art.is_public() && !is_admin {
+        bail!("Статья не найдена");
+    }
+    let md = cms::render_article_markdown(&public_base(), &issue.date, &art);
+    Ok((
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/markdown; charset=utf-8",
+        )],
+        md,
+    )
+        .into_response())
+}
+
+pub(super) async fn api_v1_openapi() -> Response {
+    let base = public_base();
+    let spec = json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": format!("{} · PorfCMS Agent Publishing API", profile::get().name),
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "Agent-Native Publishing API (mirroring the 23-tool Publishing MCP at POST /mcp/publish). Authenticate with Authorization: Bearer <scoped_token>."
+        },
+        "servers": [{ "url": base }],
+        "components": {
+            "securitySchemes": {
+                "bearerAuth": { "type": "http", "scheme": "bearer" }
+            }
+        },
+        "security": [{ "bearerAuth": [] }],
+        "paths": {
+            "/llms.txt": { "get": { "summary": "AI-readable publication directory (Markdown)" } },
+            "/llms-full.txt": { "get": { "summary": "AI-readable full text of recent published articles" } },
+            "/a/{slug}.md": { "get": { "summary": "Pure Markdown article with YAML frontmatter and verbatim sources" } },
+            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (23 tools)" } },
+            "/api/seismograph/signal": { "post": { "summary": "Ingest cross-domain signal from Seismograph" } },
+            "/api/v1/context": { "get": { "summary": "Full editorial onboarding context (voice, rules, lessons, tags, recent titles)" } },
+            "/api/v1/search": { "get": { "summary": "FTS5 BM25 archive search (?q=...&limit=15)" } },
+            "/api/v1/analytics": { "get": { "summary": "Privacy-first readership analytics (?days=7)" } },
+            "/api/v1/articles": { "post": { "summary": "Idempotent article/draft creation (supports Idempotency-Key header)" } },
+            "/api/v1/articles/{id}": {
+                "get": { "summary": "Fetch full article JSON with version and taxonomy" },
+                "patch": { "summary": "Optimistic-locked partial update (expected_version) with revision snapshot" }
+            },
+            "/api/v1/articles/{id}/blocks": { "post": { "summary": "Surgical block patch (replace|insert|append|delete)" } },
+            "/api/v1/lint": { "post": { "summary": "Run editorial anti-slop & structural Quality Gate on draft JSON" } },
+            "/api/v1/webhooks": {
+                "get": { "summary": "List configured outgoing HMAC-signed webhooks" },
+                "post": { "summary": "Create or update an outgoing webhook" }
+            }
+        }
+    });
+    axum::Json(spec).into_response()
+}
+
+pub(super) async fn api_v1_context() -> Response {
+    match tokio::task::spawn_blocking(cms::editorial_context_json).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1SearchQuery {
+    q: String,
+    limit: Option<usize>,
+}
+
+pub(super) async fn api_v1_search(Query(q): Query<V1SearchQuery>) -> Response {
+    let lim = q.limit.unwrap_or(15).clamp(1, 50);
+    match tokio::task::spawn_blocking(move || cms::search_articles_json(&q.q, lim)).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1DaysQuery {
+    days: Option<u64>,
+}
+
+pub(super) async fn api_v1_analytics(Query(q): Query<V1DaysQuery>) -> Response {
+    let days = q.days.unwrap_or(7).clamp(1, 90);
+    match tokio::task::spawn_blocking(move || cms::analytics_summary_json(days)).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn api_v1_create_article(
+    headers: axum::http::HeaderMap,
+    axum::Json(mut input): axum::Json<cms::CreateArticleInput>,
+) -> Response {
+    if input.idempotency_key.trim().is_empty()
+        && let Some(k) = headers.get("idempotency-key").and_then(|v| v.to_str().ok())
+    {
+        input.idempotency_key = k.trim().to_owned();
+    }
+    match tokio::task::spawn_blocking(move || cms::create_article_idempotent(input)).await {
+        Ok(Ok(res)) => {
+            let status = if res.created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            };
+            (status, axum::Json(res)).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn api_v1_get_article(Route(id): Route<String>) -> Response {
+    let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+        let (num, _, art) =
+            find_article(&id)?.with_context(|| format!("Статья '{id}' не найдена"))?;
+        let version = cms::article_version(&id)?;
+        let taxonomy = cms::get_article_taxonomy(&id)?;
+        Ok(json!({
+            "issue_num": num,
+            "version": version,
+            "taxonomy": taxonomy,
+            "article": art
+        }))
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn api_v1_patch_article(
+    Route(id): Route<String>,
+    axum::Json(patch): axum::Json<cms::UpdateArticlePatch>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || cms::update_article_versioned(&id, patch)).await {
+        Ok(Ok(res)) => axum::Json(res).into_response(),
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            let code = if msg.contains("Конфликт версий") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, msg).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct V1PatchBlockBody {
+    op: String,
+    #[serde(default)]
+    index: usize,
+    #[serde(default)]
+    block: Option<Block>,
+    #[serde(default)]
+    expected_version: Option<i64>,
+    #[serde(default)]
+    note: String,
+}
+
+pub(super) async fn api_v1_patch_block(
+    Route(id): Route<String>,
+    axum::Json(body): axum::Json<V1PatchBlockBody>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        cms::patch_article_block(
+            &id,
+            &body.op,
+            body.index,
+            body.block,
+            body.expected_version,
+            &body.note,
+        )
+    })
+    .await
+    {
+        Ok(Ok(res)) => axum::Json(res).into_response(),
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            let code = if msg.contains("Конфликт версий") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, msg).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn api_v1_lint(axum::Json(article): axum::Json<Article>) -> Response {
+    match tokio::task::spawn_blocking(move || cms::lint_draft_json(&article)).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn api_v1_list_webhooks() -> Response {
+    match tokio::task::spawn_blocking(cms::list_webhooks).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1WebhookBody {
+    label: String,
+    url: String,
+    events: String,
+    secret: String,
+}
+
+pub(super) async fn api_v1_upsert_webhook(axum::Json(b): axum::Json<V1WebhookBody>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        cms::upsert_webhook(&b.label, &b.url, &b.events, &b.secret)
+    })
+    .await
+    {
+        Ok(Ok(v)) => (StatusCode::CREATED, axum::Json(v)).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}

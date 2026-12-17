@@ -163,6 +163,127 @@ pub fn publish_tool_definitions() -> Value {
             "name": "porf_list_tags",
             "description": "Список всех тегов, серий и авторов издания с числом опубликованных статей.",
             "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "porf_editorial_context",
+            "description": "Полный онбординг-снимок издания для ИИ-агента: голос, правила рубрик, уроки редактора, главная, теги/серии/авторы и последние 25 заголовков.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "porf_search",
+            "description": "Полнотекстовый FTS5 BM25 поиск по архиву статей для проверки дублей и внутренней перелинковки.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "default": 15 }
+                }
+            }
+        },
+        {
+            "name": "porf_create_draft",
+            "description": "Идемпотентное создание новой статьи/черновика (поддерживает idempotency_key, status draft|review|scheduled|published, теги, серию и автора).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["title", "blocks"],
+                "properties": {
+                    "idempotency_key": { "type": "string" },
+                    "title": { "type": "string" },
+                    "lead": { "type": "string" },
+                    "section": { "type": "string" },
+                    "status": { "type": "string", "default": "draft" },
+                    "slug": { "type": "string" },
+                    "publish_at": { "type": "string" },
+                    "hero_media": { "type": "string" },
+                    "tags_csv": { "type": "string" },
+                    "series_slug": { "type": "string" },
+                    "author_slug": { "type": "string" },
+                    "blocks": { "type": "array" },
+                    "sources": { "type": "array" },
+                    "evidence": { "type": "array" }
+                }
+            }
+        },
+        {
+            "name": "porf_update_article",
+            "description": "Обновление полей или блоков статьи с проверкой expected_version (optimistic locking) и сохранением ревизии.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "expected_version": { "type": "integer" },
+                    "title": { "type": "string" },
+                    "lead": { "type": "string" },
+                    "section": { "type": "string" },
+                    "slug": { "type": "string" },
+                    "status": { "type": "string" },
+                    "hero_media": { "type": "string" },
+                    "blocks": { "type": "array" },
+                    "note": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "porf_patch_block",
+            "description": "Точечная правка одного блока статьи (op: replace|insert|append|delete) с проверкой expected_version.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id", "op"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "op": { "type": "string", "enum": ["replace", "insert", "append", "delete"] },
+                    "index": { "type": "integer", "default": 0 },
+                    "block": { "type": "object" },
+                    "expected_version": { "type": "integer" },
+                    "note": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "porf_lint_draft",
+            "description": "Quality Gate CMS: прогон анти-слоп линтера и структурных проверок черновика до публикации.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["article"],
+                "properties": { "article": { "type": "object" } }
+            }
+        },
+        {
+            "name": "porf_upload_media",
+            "description": "Загрузка изображения (PNG/JPEG/WebP/GIF/SVG в base64) в Медиатеку с возвратом /media/{id} и размеров.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["filename", "data_base64"],
+                "properties": {
+                    "filename": { "type": "string" },
+                    "data_base64": { "type": "string" },
+                    "alt": { "type": "string" },
+                    "caption": { "type": "string" },
+                    "credit": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "porf_revert_revision",
+            "description": "Откатить статью к указанной ревизии (rev_id из porf_list_revisions).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id", "rev_id"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "rev_id": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "porf_get_analytics",
+            "description": "Приватная аналитика читаемости за N дней (топ-материалы, просмотры, активные подписчики, открытые сигналы Seismograph).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "days": { "type": "integer", "default": 7 } }
+            }
         }
     ])
 }
@@ -376,6 +497,103 @@ fn dispatch_publish_tool(name: &str, args: &Value) -> Result<Value> {
             "series": crate::cms::list_series()?,
             "authors": crate::cms::list_authors()?
         })),
+        "porf_editorial_context" => crate::cms::editorial_context_json(),
+        "porf_search" => {
+            let q = args["query"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите query"))?;
+            let limit = args["limit"].as_u64().unwrap_or(15).clamp(1, 50) as usize;
+            crate::cms::search_articles_json(q, limit)
+        }
+        "porf_create_draft" => {
+            let input: crate::cms::CreateArticleInput = serde_json::from_value(args.clone())
+                .map_err(|e| anyhow::anyhow!("Некорректные параметры porf_create_draft: {e}"))?;
+            let res = crate::cms::create_article_idempotent(input)?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "porf_update_article" => {
+            let id = args["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите id статьи"))?;
+            let patch: crate::cms::UpdateArticlePatch = serde_json::from_value(args.clone())
+                .map_err(|e| anyhow::anyhow!("Некорректные параметры porf_update_article: {e}"))?;
+            let res = crate::cms::update_article_versioned(id, patch)?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "porf_patch_block" => {
+            let id = args["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите id статьи"))?;
+            let op = args["op"].as_str().unwrap_or("replace");
+            let index = args["index"].as_u64().unwrap_or(0) as usize;
+            let block = if args["block"].is_object() {
+                Some(serde_json::from_value(args["block"].clone())?)
+            } else {
+                None
+            };
+            let exp_ver = args["expected_version"].as_i64();
+            let note = args["note"].as_str().unwrap_or_default();
+            let res = crate::cms::patch_article_block(id, op, index, block, exp_ver, note)?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "porf_lint_draft" => {
+            let art: crate::Article = serde_json::from_value(args["article"].clone())
+                .map_err(|e| anyhow::anyhow!("Некорректный JSON статьи: {e}"))?;
+            crate::cms::lint_draft_json(&art)
+        }
+        "porf_upload_media" => {
+            let filename = args["filename"].as_str().unwrap_or("upload.png");
+            let b64 = args["data_base64"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите data_base64"))?;
+            let bytes = crate::cms::decode_base64(b64)?;
+            let item = crate::cms::store_media(
+                filename,
+                &bytes,
+                args["alt"].as_str().unwrap_or_default(),
+                args["caption"].as_str().unwrap_or_default(),
+                args["credit"].as_str().unwrap_or_default(),
+            )?;
+            Ok(json!({
+                "id": item.id,
+                "url": format!("/media/{}", item.id),
+                "mime": item.mime,
+                "width": item.width,
+                "height": item.height,
+                "bytes": item.bytes
+            }))
+        }
+        "porf_revert_revision" => {
+            let id = args["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите id статьи"))?;
+            let rev_id = args["rev_id"]
+                .as_i64()
+                .ok_or_else(|| anyhow::anyhow!("Укажите rev_id"))?;
+            let (_, old_art) = crate::cms::get_revision_article(rev_id)?
+                .ok_or_else(|| anyhow::anyhow!("Ревизия #{rev_id} не найдена"))?;
+            let res = crate::cms::update_article_versioned(
+                id,
+                crate::cms::UpdateArticlePatch {
+                    title: Some(old_art.story.title),
+                    lead: Some(old_art.story.lead),
+                    section: Some(old_art.section),
+                    blocks: Some(old_art.story.blocks),
+                    note: format!("MCP откат к ревизии #{rev_id}"),
+                    ..Default::default()
+                },
+            )?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "porf_get_analytics" => {
+            let days = args["days"].as_u64().unwrap_or(7);
+            crate::cms::analytics_summary_json(days)
+        }
         _ => anyhow::bail!("Неизвестный инструмент Publishing MCP: {name}"),
     }
 }

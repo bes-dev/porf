@@ -24,7 +24,7 @@ pub(crate) struct Source {
     pub text: String,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub(crate) struct Block {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
@@ -53,7 +53,7 @@ impl Block {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub(crate) struct Evidence {
     pub claim: String,
     pub source: String,

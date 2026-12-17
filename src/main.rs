@@ -119,6 +119,12 @@ async fn main() -> Result<()> {
             }
             mcp::serve_publish_stdio().await?;
         }
+        "acp" => {
+            if let Some(home) = args.get(1) {
+                std::env::set_current_dir(home)?;
+            }
+            mcp::serve_acp_stdio().await?;
+        }
         "graph" => {
             let gid = args.get(1).map(String::as_str).unwrap_or("porf-newsroom");
             let fmt = args.get(2).map(String::as_str).unwrap_or("mermaid");

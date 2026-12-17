@@ -6,44 +6,6 @@
 
 use super::*;
 
-fn decode_base64_std(raw: &str) -> Result<Vec<u8>> {
-    let clean: String = raw
-        .trim()
-        .split(',')
-        .next_back()
-        .unwrap_or(raw)
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .collect();
-    let val = |b: u8| -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' | b'-' => Some(62),
-            b'/' | b'_' => Some(63),
-            _ => None,
-        }
-    };
-    let bytes = clean.as_bytes();
-    ensure!(bytes.len().is_multiple_of(4), "Некорректная длина base64");
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    for chunk in bytes.as_chunks::<4>().0 {
-        let a = val(chunk[0]).context("Некорректный символ base64")?;
-        let b = val(chunk[1]).context("Некорректный символ base64")?;
-        out.push((a << 2) | (b >> 4));
-        if chunk[2] != b'=' {
-            let c = val(chunk[2]).context("Некорректный символ base64")?;
-            out.push((b << 4) | (c >> 2));
-            if chunk[3] != b'=' {
-                let d = val(chunk[3]).context("Некорректный символ base64")?;
-                out.push((c << 6) | d);
-            }
-        }
-    }
-    Ok(out)
-}
-
 pub(super) fn media_page() -> Result<Html<String>> {
     let items = cms::list_media(100)?;
     let mut grid = String::new();
@@ -155,7 +117,7 @@ pub(super) struct UploadMediaBody {
 }
 
 pub(super) async fn media_upload(axum::Json(b): axum::Json<UploadMediaBody>) -> Response {
-    let bytes = match decode_base64_std(&b.data_base64) {
+    let bytes = match cms::decode_base64(&b.data_base64) {
         Ok(v) => v,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
