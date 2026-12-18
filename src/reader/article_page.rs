@@ -48,7 +48,7 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
     let Some((n, i, a)) = find_article(id)? else {
         bail!("Статья не найдена");
     };
-    let j = 0usize;
+    let _ = 0usize;
     {
         let a = &a;
         let i = &i;
@@ -143,7 +143,7 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                 )
             }
         } else {
-            art(j, id)
+            String::new()
         };
         let corr_box = if a.corrections.is_empty() {
             String::new()

@@ -384,6 +384,7 @@ blockquote{border-left:3px solid var(--accent);margin:16px 0;padding-left:20px;f
 
 /* Lead Story Package (Classic FT / NYT Horizontal Split on Paper) */
 .hero-story{display:grid;grid-template-columns:minmax(0,1.18fr) minmax(0,.92fr);gap:28px;padding:16px 0 24px;margin-bottom:4px;border-bottom:2px solid var(--line-strong);background:transparent;align-items:start}
+.hero-story.hero-no-art{grid-template-columns:1fr}
 .hero-body{display:flex;flex-direction:column;gap:11px;min-width:0}
 .hero-meta{display:flex;flex-wrap:wrap;align-items:center;gap:10px;font:500 12px/1.2 var(--mono);color:var(--muted)}
 .hero-title{font:750 clamp(28px,3vw,40px)/1.09 var(--serif);letter-spacing:-.025em;color:var(--ink);text-wrap:balance}
@@ -399,8 +400,11 @@ blockquote{border-left:3px solid var(--accent);margin:16px 0;padding-left:20px;f
 .ed-text-btn:hover{color:var(--accent);border-bottom-color:var(--accent)}
 .ed-read-link{font:700 13.5px/1.2 var(--sans);color:var(--ink)}
 .ed-read-link:hover{color:var(--accent)}
-.hero-art{display:block;min-width:0}
-.hero-art .art{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;border-radius:2px}
+.hero-art{display:block;min-width:0;margin:0}
+.hero-art a{display:block}
+.hero-art .art,.hero-art img{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;border-radius:2px;border:1px solid var(--line)}
+.hero-art figcaption{margin-top:6px;font:500 11px/1.3 var(--mono);color:var(--muted)}
+.card.no-art{grid-template-columns:1fr}
 
 /* Classic Newspaper Underline Section Tabs */
 .feed-toolbar{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:14px 0 0;border-bottom:1px solid var(--line)}

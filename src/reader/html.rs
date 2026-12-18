@@ -33,33 +33,48 @@ pub(super) fn minutes(a: &Article) -> usize {
         .div_ceil(185)
         .max(1)
 }
-pub(super) fn art(_index: usize, id: &str) -> String {
-    let prefix: String = id.chars().take(4).collect();
-    let seed = usize::from_str_radix(&prefix, 16).unwrap_or_default();
-    let mut svg = String::from(
-        r#"<svg class="art art-editorial" viewBox="0 0 760 510" aria-hidden="true" preserveAspectRatio="xMidYMid slice"><rect width="760" height="510" fill="var(--surface-2)"/><rect x="28" y="28" width="704" height="454" fill="none" stroke="var(--ink)" stroke-opacity="0.22" stroke-width="1.2"/><line x1="28" y1="84" x2="732" y2="84" stroke="var(--ink)" stroke-opacity="0.18" stroke-width="1"/><line x1="28" y1="426" x2="732" y2="426" stroke="var(--ink)" stroke-opacity="0.18" stroke-width="1"/><g stroke="var(--ink)" stroke-opacity="0.12" stroke-width="1" fill="none">"#,
-    );
-    for col in 1..6 {
-        let x = 28 + col * 117;
-        let _ = write!(svg, r#"<line x1="{x}" y1="84" x2="{x}" y2="426"/>"#);
+/// Рендерит реальную обложку статьи (если `hero_media` задан), иначе возвращает пустую строку
+/// (Zero Placeholder Policy: никаких геометрических SVG-заглушек).
+pub(super) fn render_hero_media_card(a: &Article, href: &str, eager: bool) -> String {
+    let raw = a.hero_media.trim();
+    if raw.is_empty() {
+        return String::new();
     }
-    for row in 1..4 {
-        let y = 84 + row * 85;
-        let _ = write!(svg, r#"<line x1="28" y1="{y}" x2="732" y2="{y}"/>"#);
-    }
-    svg.push_str("</g>");
-    let cx = 240 + (seed % 280);
-    let cy = 190 + ((seed / 7) % 130);
-    let _ = write!(
-        svg,
-        r#"<g fill="none" stroke="var(--accent)" stroke-width="1.4" stroke-opacity="0.6"><circle cx="{cx}" cy="{cy}" r="118"/><circle cx="{cx}" cy="{cy}" r="74" stroke-dasharray="4 4"/><circle cx="{cx}" cy="{cy}" r="28"/></g><line x1="{}" y1="{cy}" x2="{}" y2="{cy}" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1"/><line x1="{cx}" y1="{}" x2="{cx}" y2="{}" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1"/><text x="48" y="64" fill="var(--ink)" fill-opacity="0.58" font-family="Georgia,serif" font-size="13" letter-spacing="3">ДОСЬЕ · АРХИВ</text><text x="48" y="458" fill="var(--ink)" fill-opacity="0.5" font-family="ui-monospace,monospace" font-size="12">№ {}</text></svg>"#,
-        cx.saturating_sub(150),
-        cx + 150,
-        cy.saturating_sub(150),
-        cy + 150,
-        prefix.to_uppercase(),
-    );
-    svg
+    let loading = if eager { "eager" } else { "lazy" };
+    let (src, alt, credit) = if !raw.starts_with('/')
+        && !raw.starts_with("http")
+        && let Ok(Some(m)) = cms::get_media(raw)
+    {
+        (
+            format!("/media/{}", m.id),
+            if m.alt.trim().is_empty() {
+                a.story.title.clone()
+            } else {
+                m.alt
+            },
+            m.credit,
+        )
+    } else if raw.starts_with('/') || raw.starts_with("http") {
+        (raw.to_owned(), a.story.title.clone(), String::new())
+    } else {
+        (
+            format!("/media/{raw}"),
+            a.story.title.clone(),
+            String::new(),
+        )
+    };
+    let cap = if credit.trim().is_empty() {
+        String::new()
+    } else {
+        format!(r#"<figcaption>Иллюстрация: {}</figcaption>"#, esc(credit.trim()))
+    };
+    format!(
+        r#"<figure class="hero-art"><a href="{}" aria-label="{}"><img class="art" src="{}" alt="{}" loading="{loading}" decoding="async"></a>{cap}</figure>"#,
+        esc(href),
+        esc(&a.story.title),
+        esc(&src),
+        esc(&alt),
+    )
 }
 pub(super) fn css_ver() -> &'static str {
     static VER: OnceLock<String> = OnceLock::new();
@@ -217,7 +232,7 @@ pub(super) fn marks(d: &Connection, id: &str) -> Result<Marks> {
     .optional()?
     .unwrap_or_default())
 }
-pub(super) fn card(d: &Connection, a: &Article, j: usize, hero: bool) -> Result<String> {
+pub(super) fn card(d: &Connection, a: &Article, _j: usize, hero: bool) -> Result<String> {
     let m = marks(d, &a.id)?;
     let status = if m.done {
         " · Прочитано".into()
@@ -226,11 +241,29 @@ pub(super) fn card(d: &Connection, a: &Article, j: usize, hero: bool) -> Result<
     } else {
         String::new()
     };
+    let img_html = if !a.hero_media.trim().is_empty() {
+        let src = if a.hero_media.starts_with('/') || a.hero_media.starts_with("http") {
+            a.hero_media.clone()
+        } else {
+            format!("/media/{}", a.hero_media)
+        };
+        format!(
+            r#"<img class="art" src="{}" alt="{}" loading="lazy" decoding="async">"#,
+            esc(&src),
+            esc(&a.story.title)
+        )
+    } else {
+        String::new()
+    };
+    let cls = match (hero, img_html.is_empty()) {
+        (true, false) => "hero",
+        (true, true) => "hero no-art",
+        (false, true) => "no-art",
+        (false, false) => "",
+    };
     Ok(format!(
-        r#"<a class="card {}" href="{}">{}<div><label>{}{} &nbsp; / &nbsp; {} мин{}</label><h2>{}</h2><p>{}</p><strong>{} &nbsp; ↗</strong></div></a>"#,
-        if hero { "hero" } else { "" },
+        r#"<a class="card {cls}" href="{}">{img_html}<div><label>{}{} &nbsp; / &nbsp; {} мин{}</label><h2>{}</h2><p>{}</p><strong>{} &nbsp; ↗</strong></div></a>"#,
         esc(&a.canonical_path()),
-        art(j, &a.id),
         if m.star { "★ " } else { "" },
         esc(&a.section),
         minutes(a),

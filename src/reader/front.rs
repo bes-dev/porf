@@ -158,10 +158,16 @@ pub(super) fn home() -> Result<Html<String>> {
             })
             .collect();
         let lead_href = lead.canonical_path();
+        let hero_art_html = render_hero_media_card(lead, &lead_href, true);
+        let hero_cls = if hero_art_html.is_empty() {
+            "hero-story hero-no-art"
+        } else {
+            "hero-story"
+        };
 
         write!(
             s,
-            r#"<section class="hero-story">
+            r#"<section class="{hero_cls}">
   <div class="hero-body">
     <div class="hero-meta">
       <span class="fmt-pill fmt-{fmt}">{fmt_lbl}</span>{sig_html}{upd_html}
@@ -179,15 +185,13 @@ pub(super) fn home() -> Result<Html<String>> {
       </div>
     </div>
   </div>
-  <a class="hero-art" href="{href}" aria-label="{}">{}</a>
+  {hero_art_html}
 </section>"#,
             esc(&lead.section),
             minutes(lead),
             i18n::plural(lead.sources.len(), ["источник", "источника", "источников"]),
             esc(&lead.story.title),
             esc(&lead.story.lead),
-            esc(&lead.story.title),
-            art(0, &lead.id),
             href = esc(&lead_href),
         )?;
 

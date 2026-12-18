@@ -505,6 +505,21 @@ fn pitch_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "porf_import_media_from_url",
+            "description": "Скачать реальное изображение или официальную обложку (og:image / twitter:image) со страницы первоисточника в локальную медиатеку var/media/ и вернуть media_id для hero_media.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string", "description": "Прямой HTTPS URL изображения или URL статьи первоисточника (будет извлечён og:image)" },
+                    "alt": { "type": "string" },
+                    "caption": { "type": "string" },
+                    "credit": { "type": "string" },
+                    "article_id": { "type": "string", "description": "Если указан, сразу привязывает скачанное изображение как hero_media этой статьи" }
+                }
+            }
+        }),
     ]
 }
 
@@ -1436,10 +1451,104 @@ pub async fn handle_publish_rpc_as(msg: &Value, caller_role: &str) -> Option<Val
                         }
                     }
                 }
+                "porf_import_media_from_url" => {
+                    let url = args["url"].as_str().unwrap_or_default().to_owned();
+                    let alt = args["alt"].as_str().unwrap_or_default().to_owned();
+                    let cap = args["caption"].as_str().unwrap_or_default().to_owned();
+                    let cred = args["credit"].as_str().unwrap_or_default().to_owned();
+                    let aid = args["article_id"].as_str().unwrap_or_default().to_owned();
+                    match crate::cms::import_media_from_url(&url, &alt, &cap, &cred).await {
+                        Ok(item) => {
+                            if !aid.is_empty() {
+                                let mid = item.id.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    crate::cms::update_article_versioned(
+                                        &aid,
+                                        crate::cms::UpdateArticlePatch {
+                                            hero_media: Some(mid),
+                                            note: "Обложка импортирована из первоисточника".into(),
+                                            ..Default::default()
+                                        },
+                                    )
+                                })
+                                .await;
+                            }
+                            Ok(serde_json::to_value(item).unwrap_or_else(|_| json!({ "ok": true })))
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
                 _ => {
-                    tokio::task::spawn_blocking(move || dispatch_publish_tool(&name, &args, &role))
-                        .await
-                        .unwrap_or_else(|e| Err(anyhow::anyhow!("task failed: {e}")))
+                    let is_create_or_publish =
+                        matches!(name.as_str(), "porf_create_draft" | "porf_publish_article");
+                    let args_for_media = if is_create_or_publish {
+                        Some(args.clone())
+                    } else {
+                        None
+                    };
+                    let tool_res = tokio::task::spawn_blocking(move || {
+                        dispatch_publish_tool(&name, &args, &role)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("task failed: {e}")));
+                    match tool_res {
+                        Ok(mut val) => {
+                            if let Some(a_args) = args_for_media {
+                                let has_hero = a_args["hero_media"]
+                                    .as_str()
+                                    .or_else(|| a_args["article"]["hero_media"].as_str())
+                                    .is_some_and(|s| !s.trim().is_empty());
+                                let aid = val["article_id"]
+                                    .as_str()
+                                    .or_else(|| val["id"].as_str())
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                if !has_hero && !aid.is_empty() {
+                                    let mut urls: Vec<String> = Vec::new();
+                                    for src_arr in [
+                                        a_args["sources"].as_array(),
+                                        a_args["article"]["sources"].as_array(),
+                                    ]
+                                    .into_iter()
+                                    .flatten()
+                                    {
+                                        for s in src_arr {
+                                            if let Some(u) = s["url"].as_str() {
+                                                urls.push(u.to_owned());
+                                            }
+                                        }
+                                    }
+                                    let title = a_args["title"]
+                                        .as_str()
+                                        .or_else(|| a_args["article"]["story"]["title"].as_str())
+                                        .unwrap_or_default()
+                                        .to_owned();
+                                    if !urls.is_empty()
+                                        && let Some(mid) =
+                                            crate::cms::try_auto_hero_media(&urls, &title).await
+                                    {
+                                        let aid_c = aid.clone();
+                                        let mid_c = mid.clone();
+                                        let _ = tokio::task::spawn_blocking(move || {
+                                            crate::cms::update_article_versioned(
+                                                &aid_c,
+                                                crate::cms::UpdateArticlePatch {
+                                                    hero_media: Some(mid_c),
+                                                    note: "Автоподбор официальной обложки (og:image)"
+                                                        .into(),
+                                                    ..Default::default()
+                                                },
+                                            )
+                                        })
+                                        .await;
+                                        val["hero_media"] = json!(mid);
+                                    }
+                                }
+                            }
+                            Ok(val)
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
             };
             match res {

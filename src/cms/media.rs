@@ -286,9 +286,208 @@ pub fn render_media_figure(item: &MediaItem) -> String {
     )
 }
 
+fn is_safe_public_url(raw: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !matches!(u.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = u.host_str() else {
+        return false;
+    };
+    let h = host.to_ascii_lowercase();
+    if h == "localhost"
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+        || h == "metadata.google.internal"
+        || h == "::1"
+        || h == "0.0.0.0"
+        || h.starts_with("127.")
+        || h.starts_with("10.")
+        || h.starts_with("169.254.")
+        || h.starts_with("192.168.")
+    {
+        return false;
+    }
+    if let Some(rest) = h.strip_prefix("172.")
+        && let Some(oct) = rest.split('.').next().and_then(|x| x.parse::<u8>().ok())
+        && (16..=31).contains(&oct)
+    {
+        return false;
+    }
+    true
+}
+
+/// Извлекает `(og_image_url, og_image_alt)` из HTML-страницы первоисточника.
+pub fn extract_og_image_meta(html: &str, base_url: &str) -> Option<(String, String)> {
+    let low = html.to_ascii_lowercase();
+    let mut img_url = String::new();
+    let mut img_alt = String::new();
+    let mut pos = 0usize;
+    while let Some(rel) = low[pos..].find("<meta") {
+        let start = pos + rel;
+        let Some(end_rel) = html[start..].find('>') else {
+            break;
+        };
+        let tag = &html[start..=start + end_rel];
+        let tag_low = &low[start..=start + end_rel];
+        let extract_attr = |attr: &str| -> Option<String> {
+            for quote in ['"', '\''] {
+                let pat = format!("{attr}={quote}");
+                if let Some(i) = tag_low.find(&pat) {
+                    let vstart = i + pat.len();
+                    if let Some(vend) = tag[vstart..].find(quote) {
+                        return Some(
+                            tag[vstart..vstart + vend]
+                                .replace("&amp;", "&")
+                                .trim()
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+            None
+        };
+        let prop = extract_attr("property")
+            .or_else(|| extract_attr("name"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if let Some(content) = extract_attr("content").filter(|s| !s.is_empty()) {
+            if img_url.is_empty() && matches!(prop.as_str(), "og:image" | "og:image:secure_url" | "twitter:image" | "twitter:image:src") {
+                img_url = content;
+            } else if img_alt.is_empty() && matches!(prop.as_str(), "og:image:alt" | "twitter:image:alt") {
+                img_alt = content;
+            }
+        }
+        pos = start + end_rel + 1;
+        if !img_url.is_empty() && !img_alt.is_empty() {
+            break;
+        }
+    }
+    if img_url.is_empty() {
+        return None;
+    }
+    let resolved = reqwest::Url::parse(base_url)
+        .ok()
+        .and_then(|b| b.join(&img_url).ok())
+        .map(|u| u.to_string())
+        .unwrap_or(img_url);
+    Some((resolved, img_alt))
+}
+
+/// Скачивает реальную обложку по прямому URL изображения или извлекает `og:image`/`twitter:image`
+/// со страницы первоисточника, проверяет размеры (≥ 400×200) и сохраняет в локальную медиатеку `var/media/`.
+pub async fn import_media_from_url(
+    raw_url: &str,
+    alt: &str,
+    caption: &str,
+    credit: &str,
+) -> Result<MediaItem> {
+    let url = raw_url.trim();
+    ensure!(is_safe_public_url(url), "Небезопасный или некорректный URL изображения");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent("Mozilla/5.0 (compatible; PorfCMS/1.0)")
+        .build()?;
+    let resp = client.get(url).send().await.context("Не удалось загрузить URL")?;
+    ensure!(resp.status().is_success(), "HTTP {}", resp.status());
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let page_domain = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_owned()))
+        .unwrap_or_default();
+
+    let (img_bytes, img_url, found_alt) = if ct.starts_with("image/") {
+        let b = resp.bytes().await?.to_vec();
+        (b, url.to_owned(), String::new())
+    } else {
+        let html_bytes = resp.bytes().await?;
+        let slice = &html_bytes[..html_bytes.len().min(512 * 1024)];
+        let html = String::from_utf8_lossy(slice);
+        let (og_url, og_alt) = extract_og_image_meta(&html, url)
+            .context("На странице не найдено og:image / twitter:image")?;
+        ensure!(is_safe_public_url(&og_url), "Небезопасный URL og:image");
+        let img_resp = client.get(&og_url).send().await?;
+        ensure!(img_resp.status().is_success(), "og:image HTTP {}", img_resp.status());
+        let b = img_resp.bytes().await?.to_vec();
+        (b, og_url, og_alt)
+    };
+
+    let (mime, ext, w, h) = detect_media_format(&img_bytes)?;
+    if mime != "image/svg+xml" && w > 0 && h > 0 {
+        ensure!(
+            w >= 400 && h >= 200,
+            "Изображение слишком мало для обложки ({w}×{h}, минимум 400×200)"
+        );
+    }
+    let final_alt = if !alt.trim().is_empty() {
+        alt.trim().to_owned()
+    } else if !found_alt.is_empty() {
+        found_alt
+    } else {
+        page_domain.clone()
+    };
+    let final_credit = if !credit.trim().is_empty() {
+        credit.trim().to_owned()
+    } else {
+        page_domain
+    };
+    let filename = reqwest::Url::parse(&img_url)
+        .ok()
+        .and_then(|u| u.path_segments().and_then(|mut s| s.next_back().map(str::to_owned)))
+        .filter(|s| !s.is_empty() && s.len() <= 80)
+        .unwrap_or_else(|| format!("cover.{ext}"));
+    let cap_owned = caption.trim().to_owned();
+    tokio::task::spawn_blocking(move || {
+        store_media(&filename, &img_bytes, &final_alt, &cap_owned, &final_credit)
+    })
+    .await
+    .context("Ошибка сохранения медиа")?
+}
+
+/// Пытается автоматически подобрать официальную обложку (`og:image`) с первых первоисточников статьи.
+pub async fn try_auto_hero_media(urls: &[String], title: &str) -> Option<String> {
+    for raw in urls.iter().take(3) {
+        let u = raw.trim();
+        let low = u.to_ascii_lowercase();
+        if u.is_empty()
+            || low.ends_with(".xml")
+            || low.ends_with(".atom")
+            || low.contains("/rss")
+            || low.contains("/feed")
+        {
+            continue;
+        }
+        if let Ok(item) = import_media_from_url(u, title, "", "").await {
+            return Some(item.id);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_og_image_and_alt_from_primary_html() {
+        let html = r#"<html><head>
+            <meta property="og:image" content="/assets/hero.jpg?a=1&amp;b=2"/>
+            <meta property="og:image:alt" content="Official diagram"/>
+        </head></html>"#;
+        let (url, alt) = extract_og_image_meta(html, "https://anthropic.com/conjectures").unwrap();
+        assert_eq!(url, "https://anthropic.com/assets/hero.jpg?a=1&b=2");
+        assert_eq!(alt, "Official diagram");
+        assert!(is_safe_public_url("https://anthropic.com/conjectures"));
+        assert!(!is_safe_public_url("http://127.0.0.1:47853/secret"));
+        assert!(!is_safe_public_url("http://169.254.169.254/latest/meta-data"));
+    }
 
     #[test]
     fn detects_png_dimensions_and_blocks_script_svg() {
