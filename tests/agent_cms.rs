@@ -232,7 +232,7 @@ async fn agent_cms_rbac_lifecycle_and_hmac_webhooks() {
         .await
         .unwrap();
     let tools = tools_v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 31, "expected 31 pure CMS MCP tools");
+    assert_eq!(tools.len(), 38, "expected 38 AI-Native CMS MCP tools");
 
     // 4. draft_agent CAN create idempotent Living Story draft with Semaform/TLDR/Entities, CANNOT publish
     let create_body = json!({
@@ -496,6 +496,94 @@ async fn agent_cms_rbac_lifecycle_and_hmac_webhooks() {
     );
     assert_eq!(sig, &expected_sig, "HMAC-SHA256 webhook signature mismatch");
     assert!(hooks.iter().any(|(ev, _, _)| ev == "signal.received"));
+
+    // 9. Knowledge Graph & Epistemic Gatekeeper (No Quote -> No Claim), Reader MCP, Charter & Sitemap
+    let bad_claim = cl
+        .post(format!("{base}/api/v1/claims"))
+        .bearer_auth(&api_tok)
+        .json(&json!({"statement": "Unverified claim without quotes", "quote_ids": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_claim.status(), 400, "No Quote -> No Claim must reject");
+
+    let src_v: Value = cl
+        .post(format!("{base}/api/v1/sources"))
+        .bearer_auth(&api_tok)
+        .json(&json!({
+            "url": "https://github.com/bes-dev/porf/releases/tag/v1.0.0",
+            "title": "PorfCMS v1.0 Release",
+            "source_type": "release",
+            "tier": 1,
+            "snapshot_excerpt": "PorfCMS introduces native Claim Graph and Epistemic Gatekeeper."
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let src_id = src_v["id"].as_str().unwrap();
+
+    let qt_v: Value = cl
+        .post(format!("{base}/api/v1/quotes"))
+        .bearer_auth(&api_tok)
+        .json(&json!({
+            "source_id": src_id,
+            "verbatim_text": "PorfCMS introduces native Claim Graph and Epistemic Gatekeeper."
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let qt_id = qt_v["id"].as_str().unwrap();
+
+    let clm_v: Value = cl
+        .post(format!("{base}/api/v1/claims"))
+        .bearer_auth(&api_tok)
+        .json(&json!({
+            "statement": "PorfCMS v1.0 ships a native Claim Graph enforced by an Epistemic Gatekeeper.",
+            "quote_ids": [qt_id],
+            "entity_slugs": ["porfcms"]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(clm_v["epistemic_status"], "verified");
+
+    // Public Read-Only Reader MCP works without bearer auth!
+    let r_mcp: Value = cl
+        .post(format!("{base}/mcp/read"))
+        .json(&json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"porf_read_claims","arguments":{"q":"Claim Graph"}}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let r_txt = r_mcp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(r_txt.contains("Claim Graph"));
+
+    // Public AI-Native site surfaces: /claims, /sources, /s/{slug}, /api/v1/charter, /sitemap.xml
+    for path in [
+        "/claims".to_owned(),
+        "/sources".to_owned(),
+        format!("/s/{slug}"),
+        "/api/v1/charter".to_owned(),
+        "/sitemap.xml".to_owned(),
+    ] {
+        let resp = cl.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(resp.status(), 200, "expected 200 on {path}");
+        if path == "/sitemap.xml" {
+            let xml = resp.text().await.unwrap();
+            assert!(xml.contains("/claims") && xml.contains("/sources"));
+        }
+    }
 }
 
 #[test]

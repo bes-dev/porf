@@ -206,6 +206,17 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         format!("Токен включён ({})", c.server.bind)
     };
 
+    let autonomy = cms::get_autonomy_policy();
+    let auto_sig_chk = if autonomy.auto_publish_signals {
+        " checked"
+    } else {
+        ""
+    };
+    let auto_deep_chk = if autonomy.auto_publish_deep_dives {
+        " checked"
+    } else {
+        ""
+    };
     let obs_html = journal_page::obs_panel()?;
     let porfiry_esc = esc(&porfiry_md);
     let xakep_esc = esc(&xakep_md);
@@ -322,10 +333,22 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         <aside class="mc-col-side">
           <div class="cab-card">
             <div class="cab-card-head">
+              <h3>Политика автономии</h3>
+            </div>
+            <p class="muted-sm" style="margin-bottom:10px">Epistemic Gatekeeper проверяет цитаты на сервере. Управляйте автопубликацией без перезапуска:</p>
+            <form action="/desk/autonomy" method="post" class="cab-form">
+              <label style="display:flex;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font-size:13.5px"><input type="checkbox" name="auto_publish_signals" value="1"{auto_sig_chk}> Автопубликация Сигналов и апдейтов (при 100% подтверждённых цитатах)</label>
+              <label style="display:flex;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font-size:13.5px"><input type="checkbox" name="auto_publish_deep_dives" value="1"{auto_deep_chk}> Автопубликация глубоких Semaform-разборов (опционально)</label>
+              <button class="btn-sm btn-primary" style="align-self:flex-start;margin-top:4px">Сохранить политику</button>
+              <output></output>
+            </form>
+          </div>
+          <div class="cab-card" style="margin-top:16px">
+            <div class="cab-card-head">
               <h3>Службы CMS</h3>
               <button type="button" class="btn-sm" data-control="backup">Бэкап базы</button>
             </div>
-            <p class="muted-sm" style="margin-bottom:10px">Синхронизация Seismograph, отложенные публикации и резервные копии.</p>
+            <p class="muted-sm" style="margin-bottom:10px">Синхронизация Seismograph, отложенные публикации, утренний брифинг и резервные копии.</p>
             <div id="mc-services" class="mc-services"></div>
           </div>
         </aside>
@@ -337,9 +360,10 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
       <section class="cab-card" style="margin-top:16px">
         <div class="cab-card-head"><h3>Agent-Native шлюзы и доставка</h3></div>
         <dl class="sys-dl">
-          <dt>Publishing MCP</dt><dd><code>POST /mcp/publish</code> (31 инструмент, JSON-RPC 2.0) · <code>porf mcp-publish</code> (stdio)</dd>
+          <dt>Publishing MCP</dt><dd><code>POST /mcp/publish</code> (38 инструментов, RBAC + Epistemic Gatekeeper) · <code>porf mcp-publish</code></dd>
+          <dt>Reader MCP (Public)</dt><dd><code>POST /mcp/read</code> (5 read-only инструментов для цитирования Claim Graph внешними ИИ)</dd>
           <dt>Publisher ACP</dt><dd><code>porf acp</code> (Agent Client Protocol v1)</dd>
-          <dt>REST &amp; OpenAPI</dt><dd><a href="/api/v1/openapi.json">/api/v1/openapi.json ↗</a> · <a href="/api/v1/context">/api/v1/context ↗</a></dd>
+          <dt>REST &amp; Charter</dt><dd><a href="/api/v1/openapi.json">/api/v1/openapi.json ↗</a> · <a href="/api/v1/charter">/api/v1/charter ↗</a> · <a href="/api/v1/claims">/api/v1/claims ↗</a></dd>
           <dt>AI-индексы</dt><dd><a href="/llms.txt">/llms.txt ↗</a> · <a href="/llms-full.txt">/llms-full.txt ↗</a> · <code>/a/{{slug}}.md</code></dd>
           <dt>Seismograph</dt><dd>{seismo_status}</dd>
           <dt>Доступ</dt><dd>{auth_status}</dd>
@@ -517,6 +541,35 @@ pub(super) async fn save_config(Form(f): Form<ConfigForm>) -> Response {
 pub(super) async fn delete_feedback(Route(id): Route<i64>) -> Response {
     match memory::delete_feedback(id) {
         Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct AutonomyForm {
+    auto_publish_signals: Option<String>,
+    auto_publish_deep_dives: Option<String>,
+}
+
+pub(super) async fn save_autonomy(Form(f): Form<AutonomyForm>) -> Response {
+    let sig = f.auto_publish_signals.is_some();
+    let deep = f.auto_publish_deep_dives.is_some();
+    match cms::set_autonomy_policy(sig, deep) {
+        Ok(p) => format!(
+            "Сохранено: сигналы = {}, глубокие разборы = {}",
+            if p.auto_publish_signals {
+                "авто"
+            } else {
+                "ревью"
+            },
+            if p.auto_publish_deep_dives {
+                "авто"
+            } else {
+                "ревью"
+            }
+        )
+        .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

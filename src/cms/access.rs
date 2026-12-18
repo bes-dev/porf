@@ -6,6 +6,8 @@ use crate::prelude::*;
 pub const VALID_ROLES: &[&str] = &[
     "admin",
     "editor",
+    "factchecker",
+    "reporter",
     "draft_agent",
     "reviewer",
     "api_agent",
@@ -13,9 +15,14 @@ pub const VALID_ROLES: &[&str] = &[
 ];
 
 /// Определяет, имеет ли роль право переводить статьи в `published`, менять главную и запускать кросспостинг.
-/// Роль `draft_agent` намеренно ограничена статусами `draft`/`review` (строгий HITL на уровне CMS).
+/// Роли `draft_agent`, `reporter` и `factchecker` намеренно ограничены (Separation of Duties на уровне CMS).
 pub fn role_can_publish(role: &str) -> bool {
     matches!(role, "admin" | "editor" | "api_agent")
+}
+
+/// Роли с правом ставить эпистемический статус `verified / disputed / retracted` на `Claim`.
+pub fn role_can_verify_claims(role: &str) -> bool {
+    matches!(role, "admin" | "editor" | "factchecker" | "reviewer")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

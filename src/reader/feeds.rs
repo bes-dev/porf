@@ -17,34 +17,33 @@ pub(super) async fn robots_txt() -> Response {
         .into_response()
 }
 
-/// Google News Sitemap (строгое 48-часовое окно, протокол sitemap-news/0.9).
+/// Google News Sitemap (строгое 48-часовое окно по реальному `updated_ts` живых сюжетов, протокол sitemap-news/0.9).
 pub(super) async fn news_sitemap_xml() -> Response {
     let base = public_base();
     let pub_name = profile::get().name;
     let lang = profile::get().lang;
-    let cutoff = Local::now().date_naive() - chrono::Days::new(2);
+    let cutoff_ts = Local::now().timestamp() - 48 * 3600;
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">"#,
     );
-    if let Ok(issues) = archive() {
-        for (_, i) in issues {
-            let is_recent =
-                chrono::NaiveDate::parse_from_str(&i.date, "%F").is_ok_and(|d| d >= cutoff);
-            if !is_recent {
+    if let Ok(stream) = cms::list_public_stream(80) {
+        for entry in stream {
+            if entry.updated_ts > 0 && entry.updated_ts < cutoff_ts {
                 continue;
             }
-            for a in i.articles.into_iter().filter(Article::is_public) {
-                let _ = write!(
-                    xml,
-                    "<url><loc>{}{}</loc><news:news><news:publication><news:name>{}</news:name><news:language>{}</news:language></news:publication><news:publication_date>{}T08:00:00Z</news:publication_date><news:title>{}</news:title></news:news></url>",
-                    esc(&base),
-                    esc(&a.canonical_path()),
-                    esc(&pub_name),
-                    esc(&lang),
-                    esc(&i.date),
-                    esc(&a.story.title),
-                );
-            }
+            let pub_iso = chrono::DateTime::from_timestamp(entry.updated_ts, 0)
+                .map(|d| d.to_rfc3339())
+                .unwrap_or_else(|| format!("{}T08:00:00Z", Local::now().date_naive()));
+            let _ = write!(
+                xml,
+                "<url><loc>{}{}</loc><news:news><news:publication><news:name>{}</news:name><news:language>{}</news:language></news:publication><news:publication_date>{}</news:publication_date><news:title>{}</news:title></news:news></url>",
+                esc(&base),
+                esc(&entry.article.canonical_path()),
+                esc(&pub_name),
+                esc(&lang),
+                esc(&pub_iso),
+                esc(&entry.article.story.title),
+            );
         }
     }
     xml.push_str("</urlset>");
@@ -63,20 +62,30 @@ pub(super) async fn sitemap_xml() -> Response {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#,
     );
-    for path in ["/", "/digests", "/entities", "/tags", "/authors", "/pulse"] {
+    for path in [
+        "/",
+        "/digests",
+        "/entities",
+        "/claims",
+        "/sources",
+        "/tags",
+        "/authors",
+        "/pulse",
+    ] {
         let _ = write!(xml, "<url><loc>{}{path}</loc></url>", esc(&base));
     }
-    if let Ok(issues) = archive() {
-        for (_, i) in issues {
-            for a in i.articles.into_iter().filter(Article::is_public) {
-                let _ = write!(
-                    xml,
-                    "<url><loc>{}{}</loc><lastmod>{}</lastmod></url>",
-                    esc(&base),
-                    esc(&a.canonical_path()),
-                    esc(&i.date)
-                );
-            }
+    if let Ok(stream) = cms::list_public_stream(200) {
+        for entry in stream {
+            let lastmod = chrono::DateTime::from_timestamp(entry.updated_ts, 0)
+                .map(|d| d.format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| Local::now().date_naive().to_string());
+            let _ = write!(
+                xml,
+                "<url><loc>{}{}</loc><lastmod>{}</lastmod></url>",
+                esc(&base),
+                esc(&entry.article.canonical_path()),
+                esc(&lastmod)
+            );
         }
     }
     if let Ok(entities) = cms::list_entities(200) {

@@ -357,6 +357,19 @@ pub(super) async fn save_article_edit(
     if let Ok(d) = db() {
         let _ = cms::save_revision(&d, num, &prev_art, f.correction.trim());
     }
+    let prev_body_text = prev_art
+        .story
+        .blocks
+        .iter()
+        .map(|b| b.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let new_body_text = blocks
+        .iter()
+        .map(|b| b.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let prev_title = prev_art.story.title.clone();
     if let Some(a) = issue.articles.iter_mut().find(|a| a.id == id) {
         a.story.title = title.to_owned();
         a.story.lead = lead.to_owned();
@@ -379,6 +392,9 @@ pub(super) async fn save_article_edit(
     }
     match replace_issue(num, &old_raw, &issue) {
         Ok(()) => {
+            let before_snap = format!("{prev_title}\n\n{prev_body_text}");
+            let after_snap = format!("{title}\n\n{new_body_text}");
+            let _ = cms::record_taste_diff(&id, &before_snap, &after_snap, "");
             let _ = cms::set_article_taxonomy(
                 &id,
                 &f.series_slug,

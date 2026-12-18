@@ -126,6 +126,8 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
             | "/authors"
             | "/entities"
             | "/digests"
+            | "/claims"
+            | "/sources"
             | "/feed.xml"
             | "/feed.json"
             | "/opml.xml"
@@ -134,12 +136,16 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
             | "/llms.txt"
             | "/llms-full.txt"
             | "/api/v1/openapi.json"
+            | "/api/v1/charter"
+            | "/api/v1/claims"
+            | "/api/v1/sources"
             | "/robots.txt"
             | "/favicon.svg"
             | "/manifest.webmanifest"
             | "/healthz"
     ) || path.starts_with("/read/")
         || path.starts_with("/a/")
+        || path.starts_with("/s/")
         || path.starts_with("/p/")
         || path.starts_with("/media/")
         || path.starts_with("/preview/")
@@ -204,7 +210,14 @@ pub(super) fn role_allows_path(role: &str, path: &str, method: &axum::http::Meth
         "seismograph" => {
             path == "/api/seismograph/signal"
                 || path == "/api/v1/breaking"
+                || path == "/api/v1/charter"
                 || path == "/api/pulse"
+                || path == "/health"
+                || path == "/healthz"
+        }
+        "factchecker" | "reporter" => {
+            path == "/mcp/publish"
+                || path.starts_with("/api/v1/")
                 || path == "/health"
                 || path == "/healthz"
         }
@@ -298,7 +311,10 @@ pub(super) async fn access_guard(
         .map(str::to_owned);
     let is_login = path == "/login";
     let is_subscribe = path == "/subscribe" && method == "POST";
-    let is_story_ask = path.starts_with("/a/") && path.ends_with("/ask") && method == "POST";
+    let is_reader_mcp = path == "/mcp/read" && method == "POST";
+    let is_story_ask = (path.starts_with("/a/") || path.starts_with("/s/"))
+        && path.ends_with("/ask")
+        && method == "POST";
     let is_unsub_post = path.starts_with("/unsubscribe/") && method == "POST";
     let is_public_get = srv.public && method == "GET" && is_public_read_path(&path);
     let auth_identity = resolve_auth(req.headers(), &srv);
@@ -324,7 +340,10 @@ pub(super) async fn access_guard(
         )
             .into_response();
     }
-    if is_public_get && !path.starts_with("/assets/") && !rate_limit_ok(&format!("pub:{ip}"), 240) {
+    if (is_public_get || is_reader_mcp)
+        && !path.starts_with("/assets/")
+        && !rate_limit_ok(&format!("pub:{ip}"), 240)
+    {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             [("retry-after", "60")],
@@ -340,11 +359,14 @@ pub(super) async fn access_guard(
 
     if srv.token.trim().is_empty() {
         let host = req.headers().get("host").and_then(|v| v.to_str().ok());
-        if host != Some(srv.bind.as_str()) || (method == "POST" && !origin_matches_host(&req)) {
+        if host != Some(srv.bind.as_str())
+            || (method == "POST" && !is_reader_mcp && !origin_matches_host(&req))
+        {
             return StatusCode::FORBIDDEN.into_response();
         }
     } else if !is_login
         && !is_public_get
+        && !is_reader_mcp
         && !(srv.public && (is_subscribe || is_story_ask || is_unsub_post))
     {
         let Some((_, ref role, is_bearer)) = auth_identity else {

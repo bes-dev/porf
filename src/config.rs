@@ -72,8 +72,12 @@ fn default_breaking_threshold() -> f64 {
     8.5
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Доменная хартия специализированного микро-СМИ (`[domain]` в `magazine.toml`).
-/// Определяет узкую нишу, границы отсечения шума и пороги маршрутизации для Seismograph и Millwright.
+/// Определяет узкую нишу, границы отсечения шума, пороги маршрутизации и политику автономии публикаций.
 #[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct DomainCharter {
@@ -88,6 +92,12 @@ pub struct DomainCharter {
     pub deep_threshold: f64,
     #[serde(default = "default_breaking_threshold")]
     pub breaking_threshold: f64,
+    /// Автоматическая публикация быстрых сигналов и обновлений с 100% подтверждёнными цитатами (по умолчанию true).
+    #[serde(default = "default_true")]
+    pub auto_publish_signals: bool,
+    /// Опциональная автопубликация глубоких Semaform-разборов без ручного утверждения главредом (по умолчанию false).
+    #[serde(default)]
+    pub auto_publish_deep_dives: bool,
 }
 
 impl Default for DomainCharter {
@@ -101,6 +111,8 @@ impl Default for DomainCharter {
             signal_threshold: default_signal_threshold(),
             deep_threshold: default_deep_threshold(),
             breaking_threshold: default_breaking_threshold(),
+            auto_publish_signals: true,
+            auto_publish_deep_dives: false,
         }
     }
 }

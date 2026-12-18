@@ -193,7 +193,7 @@ pub(super) fn shell_meta(meta: PageMeta<'_>, body: String) -> Html<String> {
     let cv = css_ver();
     let jv = js_ver();
     Html(i18n::page(format!(
-        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta property="og:image" content="{og_img_esc}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{og_img_esc}">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/">Сюжеты</a><a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav">{sub_form}{page_links}<a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/tags">Теги</a><a href="/authors">Авторы</a><a href="/pulse">Пульс</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/news-sitemap.xml">News Sitemap</a><a href="/opml.xml">OPML</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
+        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta property="og:image" content="{og_img_esc}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{og_img_esc}">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/">Сюжеты</a><a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/claims">Факты</a><a href="/pulse">Пульс</a><a href="/saved">Полка</a></nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button><a class="cab-link" href="/desk">Кабинет</a></div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav">{sub_form}{page_links}<a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/claims">Факты</a><a href="/sources">Источники</a><a href="/tags">Теги</a><a href="/authors">Авторы</a><a href="/pulse">Пульс</a><a href="/llms.txt">llms.txt</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/sitemap.xml">Sitemap</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
         title_esc = esc(meta.title),
         desc_esc = esc(&desc),
         og_type = esc(meta.og_type),
@@ -565,7 +565,32 @@ pub(super) fn render_liquid_article(a: &Article) -> String {
     full_html.push_str("</div>");
 
     let mut src_html = String::from(r#"<div class="liquid-pane" data-depth="sources" hidden>"#);
-    if !a.evidence.is_empty() {
+    let kg_claims = cms::get_story_claims(&a.id);
+    if !kg_claims.is_empty() {
+        src_html.push_str(r#"<h3>Верифицированный граф фактов (Claim Graph)</h3>"#);
+        for c in &kg_claims {
+            let st_lbl = cms::claim_status_label_ru(&c.epistemic_status);
+            let mut q_html = String::new();
+            for q in &c.quotes {
+                let _ = write!(
+                    q_html,
+                    r#"<blockquote>«{}» — <a href="{}" target="_blank" rel="noreferrer">{} (Tier {}) ↗</a></blockquote>"#,
+                    esc(&q.verbatim_text),
+                    esc(&q.source_url),
+                    esc(&q.source_title),
+                    q.source_tier,
+                );
+            }
+            let _ = write!(
+                src_html,
+                r#"<div class="claim-row claim-{}"><div class="claim-meta"><span class="fmt-pill claim-st-{}">{st_lbl}</span><span>{}</span></div><p><b>{}</b></p>{q_html}</div>"#,
+                esc(&c.epistemic_status),
+                esc(&c.epistemic_status),
+                esc(&c.id),
+                esc(&c.statement),
+            );
+        }
+    } else if !a.evidence.is_empty() {
         src_html.push_str("<h3>Подтверждённые цитаты</h3>");
         for (j, e) in a.evidence.iter().enumerate() {
             let src_link = a

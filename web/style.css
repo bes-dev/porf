@@ -641,6 +641,19 @@ a.sc-ent:hover{color:var(--accent);border-bottom-color:var(--accent)}
 .sb-sig-item:hover b{color:var(--accent)}
 .sb-sig-item small{font:13px/1.42 var(--sans);color:var(--muted)}
 
+/* Claim Graph / Epistemic Ledger */
+.claims-ledger,.sources-ledger{margin-top:12px;border-top:2px solid var(--line-strong)}
+.claim-row{padding:16px 0;border-bottom:1px solid var(--line)}
+.claim-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font:500 11.5px/1 var(--mono);color:var(--muted);margin-bottom:6px}
+.claim-row h3{font:700 19px/1.28 var(--serif);color:var(--ink);margin-bottom:8px}
+.claim-row blockquote{margin:6px 0 0;padding:4px 0 4px 14px;border-left:2px solid var(--line);font:italic 14.5px/1.5 var(--serif);color:var(--ink-2)}
+.claim-st-verified{color:var(--ok)}
+.claim-st-single_source{color:#b45309}
+.claim-st-disputed{color:#c2410c}
+.claim-st-retracted{color:var(--live);text-decoration:line-through}
+.claim-corr{margin-top:8px;padding:6px 0 6px 12px;border-left:2px solid var(--live);font-size:13.5px;color:var(--ink-2)}
+.ent-claims{margin-top:24px;padding-top:14px;border-top:2px solid var(--line-strong)}
+
 /* 2-Column Editorial Story Reading Layout (Main Column + Hairline Margin Rail) */
 .story-shell{display:grid;grid-template-columns:minmax(0,720px) 270px;justify-content:center;gap:42px;align-items:start;margin:18px auto 32px}
 .story-main{min-width:0}

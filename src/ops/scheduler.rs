@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::prelude::*;
+use chrono::Timelike;
 use rusqlite::OptionalExtension;
 use std::collections::HashSet;
 
@@ -67,6 +68,32 @@ async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
                 }
                 Ok(())
             }
+            "Брифинг" => {
+                let base = {
+                    let u = c.server.public_url.trim().trim_end_matches('/');
+                    if u.is_empty() {
+                        format!("http://{}", c.server.bind)
+                    } else {
+                        u.to_owned()
+                    }
+                };
+                let is_weekly = date.starts_with("weekly-");
+                let kind_arg = if is_weekly { "weekly" } else { "daily" };
+                let hours = if is_weekly { 24 * 7 } else { 24 };
+                tokio::task::spawn_blocking(move || {
+                    if cms::list_public_stream(1)?.is_empty() {
+                        return Ok(());
+                    }
+                    let d = cms::build_digest(kind_arg, hours, 0.0, "", "", &base)?;
+                    info!(
+                        "cms",
+                        "Собран авто-дайджест: {} (/digest/{})", d.title, d.slug
+                    );
+                    Ok(())
+                })
+                .await
+                .context("Сбой задачи дайджеста")?
+            }
             "Копия" => {
                 let c_clone = c.clone();
                 tokio::task::spawn_blocking(move || backup(&c_clone))
@@ -101,15 +128,22 @@ async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
 
 /// Что расписание CMS считает нужным на этот момент: (задача, слот).
 pub fn plan(c: &Config) -> Result<Vec<(&'static str, String)>> {
-    let today = Local::now().naive_local().date().to_string();
+    let now = Local::now().naive_local();
+    let today = now.date().to_string();
     let mut jobs = vec![];
+    if now.hour() >= 8 {
+        jobs.push(("Брифинг", format!("daily-{today}")));
+    }
+    if now.weekday() == chrono::Weekday::Sun && now.hour() >= 20 {
+        jobs.push(("Брифинг", format!("weekly-{today}")));
+    }
     if c.backup_days > 0 {
         jobs.push(("Копия", today));
     }
     Ok(jobs)
 }
 
-pub const MANUAL: [&str; 3] = ["Пульс", "Отложенные", "Копия"];
+pub const MANUAL: [&str; 4] = ["Пульс", "Брифинг", "Отложенные", "Копия"];
 
 /// Ручной запуск задачи CMS в обход паузы и отсрочки после ошибок.
 pub async fn run_now(name: &str) -> Result<()> {

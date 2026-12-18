@@ -120,8 +120,19 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/health", get(health))
         .route("/metrics", get(prometheus_metrics))
         .route("/mcp/publish", post(api_mcp_publish))
+        .route("/mcp/read", post(agent_api::api_mcp_read))
         .route("/api/seismograph/signal", post(api_seismograph_signal))
         .route("/api/v1/breaking", post(agent_api::api_v1_set_breaking))
+        .route("/api/v1/charter", get(agent_api::api_v1_charter))
+        .route(
+            "/api/v1/claims",
+            get(agent_api::api_v1_list_claims).post(agent_api::api_v1_upsert_claim),
+        )
+        .route(
+            "/api/v1/sources",
+            get(agent_api::api_v1_list_sources).post(agent_api::api_v1_upsert_source),
+        )
+        .route("/api/v1/quotes", post(agent_api::api_v1_upsert_quote))
         .route("/llms.txt", get(agent_api::llms_txt))
         .route("/llms-full.txt", get(agent_api::llms_full_txt))
         .route("/api/v1/openapi.json", get(agent_api::api_v1_openapi))
@@ -206,6 +217,41 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             ),
         )
         .route("/a/{slug}/ask", post(ask_story_question))
+        .route(
+            "/s/{slug}",
+            get(
+                |Route(slug): Route<String>, headers: axum::http::HeaderMap| async move {
+                    let srv = config().map(|c| c.server).unwrap_or_default();
+                    let admin = has_admin_auth(&headers, &srv);
+                    let wants_md = slug.ends_with(".md")
+                        || headers
+                            .get("accept")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.contains("text/markdown"));
+                    if wants_md {
+                        return match tokio::task::spawn_blocking(move || {
+                            agent_api::article_markdown_by_slug(&slug, admin)
+                        })
+                        .await
+                        {
+                            Ok(Ok(r)) => r,
+                            _ => (StatusCode::NOT_FOUND, "Not found").into_response(),
+                        };
+                    }
+                    blocking_render(move || reading_by_slug(&slug, admin)).await
+                },
+            ),
+        )
+        .route("/s/{slug}/ask", post(ask_story_question))
+        .route(
+            "/claims",
+            get(|| async { blocking_render(claims_index_page).await }),
+        )
+        .route(
+            "/sources",
+            get(|| async { blocking_render(sources_index_page).await }),
+        )
+        .route("/desk/autonomy", post(desk_page::save_autonomy))
         .route(
             "/entities",
             get(|| async { blocking_render(entities_index_page).await }),

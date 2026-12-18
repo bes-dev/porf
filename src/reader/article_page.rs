@@ -183,6 +183,20 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
         let liquid_body = render_liquid_article(a);
         let src_cnt = a.sources.len().max(a.evidence.len());
         let ver = cms::article_version(id).unwrap_or(1);
+        let passport = cms::story_epistemic_passport(id);
+        let story_claims = cms::get_story_claims(id);
+        let passport_rows = if passport.total_claims > 0 {
+            format!(
+                r#"<span>Статус проверки</span><b>{}</b><span>Фактов</span><b>{} / {}</b><span>Tier-1 ист.</span><b>{}</b><span>Доменов</span><b>{}</b>"#,
+                esc(&passport.overall_status),
+                passport.verified_claims,
+                passport.total_claims,
+                passport.tier1_sources,
+                passport.unique_domains,
+            )
+        } else {
+            String::new()
+        };
         let sig_row = if a.significance > 0.0 {
             let pct = (a.significance * 10.0).clamp(5.0, 100.0);
             format!(
@@ -253,10 +267,11 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
     </div>
   </div>
   <div class="rail-card">
-    <label>Паспорт материала</label>
+    <label>Паспорт достоверности</label>
     {sig_row}
     <div class="rail-kv">
       <span>Формат</span><b>{}</b>
+      {passport_rows}
       <span>Первоисточники</span><b>{}</b>
       <span>Цитаты</span><b>{}</b>
       {upd_row}
@@ -376,8 +391,23 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
         } else {
             json!({ "@type": "Person", "name": profile::get().persona })
         };
-        let ld = json!({
-            "@context": "https://schema.org",
+        let claim_reviews: Vec<serde_json::Value> = story_claims
+            .iter()
+            .take(5)
+            .map(|c| {
+                json!({
+                    "@type": "ClaimReview",
+                    "url": format!("{base}{canonical}"),
+                    "claimReviewed": c.statement,
+                    "author": { "@type": "Organization", "name": profile::get().name },
+                    "reviewRating": {
+                        "@type": "Rating",
+                        "alternateName": cms::claim_status_label_ru(&c.epistemic_status),
+                    }
+                })
+            })
+            .collect();
+        let news_ld = json!({
             "@type": "NewsArticle",
             "headline": seo_t,
             "description": seo_d,
@@ -393,8 +423,16 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                 "logo": { "@type": "ImageObject", "url": format!("{base}/og/site.png") }
             },
             "mainEntityOfPage": format!("{base}{canonical}"),
-        })
-        .to_string();
+        });
+        let ld = if claim_reviews.is_empty() {
+            let mut obj = news_ld;
+            obj["@context"] = json!("https://schema.org");
+            obj.to_string()
+        } else {
+            let mut graph = vec![news_ld];
+            graph.extend(claim_reviews);
+            json!({ "@context": "https://schema.org", "@graph": graph }).to_string()
+        };
         return Ok(shell_meta(
             PageMeta {
                 title: seo_t,

@@ -27,7 +27,7 @@ document.addEventListener('keydown',e=>{
  if(e.key==='3')$('[data-depth-btn=sources]')?.click();
 });
 const page=location.pathname;
-const active=page.startsWith('/a/')||page.startsWith('/read/')?'/':page.startsWith('/entity/')?'/entities':page.startsWith('/digest/')?'/digests':page;
+const active=page.startsWith('/a/')||page.startsWith('/s/')||page.startsWith('/read/')?'/':page.startsWith('/entity/')?'/entities':page.startsWith('/digest/')?'/digests':page==='/sources'?'/claims':page;
 document.querySelectorAll('header .main-nav a, header .cab-link').forEach(a=>{if(a.pathname===active)a.setAttribute('aria-current','page')});
 
 function reveal(){
@@ -671,6 +671,17 @@ document.querySelectorAll('[data-copy-text]').forEach(b=>b.onclick=async()=>{
  }catch{b.textContent='Ошибка'}
  setTimeout(()=>{b.textContent=orig},2000);
 });
+
+const claimLedger=$('#claims-ledger');
+if(claimLedger){
+ const rows=[...claimLedger.querySelectorAll('[data-claim-status]')];
+ const tabs=[...document.querySelectorAll('[data-claim-filter]')];
+ tabs.forEach(t=>t.onclick=()=>{
+  const f=t.dataset.claimFilter;
+  tabs.forEach(x=>x.setAttribute('aria-pressed',String(x===t)));
+  for(const r of rows)r.hidden=!(f==='all'||r.dataset.claimStatus===f);
+ });
+}
 
 const askForm=$('#story-ask-form');
 if(askForm){

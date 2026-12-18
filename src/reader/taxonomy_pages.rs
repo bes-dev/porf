@@ -291,16 +291,47 @@ pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
             esc(&ent.summary)
         )
     };
+    let entity_claims = cms::list_claims("", &ent.slug, "", 20).unwrap_or_default();
+    let claims_html = if entity_claims.is_empty() {
+        String::new()
+    } else {
+        let mut ch =
+            String::from(r#"<section class="ent-claims"><h2>Хронология проверенных фактов</h2>"#);
+        for c in &entity_claims {
+            let st_lbl = cms::claim_status_label_ru(&c.epistemic_status);
+            let src_ref = c
+                .quotes
+                .first()
+                .map(|q| {
+                    format!(
+                        r#"<a href="{}" target="_blank" rel="noreferrer">{} (Tier {}) ↗</a>"#,
+                        esc(&q.source_url),
+                        esc(&q.source_domain),
+                        q.source_tier
+                    )
+                })
+                .unwrap_or_default();
+            let _ = write!(
+                ch,
+                r#"<div class="claim-row claim-{}"><div class="claim-meta"><span class="fmt-pill claim-st-{}">{st_lbl}</span><span>{src_ref}</span></div><p>{}</p></div>"#,
+                esc(&c.epistemic_status),
+                esc(&c.epistemic_status),
+                esc(&c.statement),
+            );
+        }
+        ch.push_str("</section>");
+        ch
+    };
     let s = format!(
         r#"<div class="line"><a class="back" href="/entities">← Все сущности</a></div>
 <section class="ent-hero">
   <span class="fmt-pill fmt-deep">{}</span>
   <h1 style="margin:6px 0 4px">{}</h1>
   {summary_html}
-  <div class="dr-stats" style="margin-top:10px"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> упоминаний в Пульсе</span></div>
+  <div class="dr-stats" style="margin-top:10px"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> фактов</span><span>·</span><span><b>{}</b> упоминаний в Пульсе</span></div>
 </section>
 <div class="ent-dossier">
-  <div><h2>Живые сюжеты и разборы</h2>{}</div>
+  <div><h2>Живые сюжеты и разборы</h2>{}{claims_html}</div>
   <aside class="ent-wire-col"><div class="ed-kicker"><label>Радар Пульса · 30 дней</label></div><div class="sig-list">{wire_html}</div></aside>
 </div>"#,
         entity_kind_ru(&ent.kind),
@@ -310,6 +341,7 @@ pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
             .split_whitespace()
             .last()
             .unwrap_or("сюжетов"),
+        entity_claims.len(),
         wire_hits.len(),
         render_summary_list(&items),
     );
@@ -386,4 +418,105 @@ pub(super) fn digest_page(slug: &str) -> Result<Html<String>> {
         },
         s,
     ))
+}
+
+// =============================== CLAIM GRAPH & SOURCE VAULT PAGES ===============================
+
+pub(super) fn claims_index_page() -> Result<Html<String>> {
+    let claims = cms::list_claims("", "", "", 100)?;
+    let mut s = String::from(
+        r#"<div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/sources">Реестр первоисточников →</a></div><h1>Реестр фактов (Claim Graph)</h1><p class="lead">Каждое утверждение редакции привязано к дословной цитате в Source Vault и имеет проверяемый эпистемический статус.</p>"#,
+    );
+    if claims.is_empty() {
+        s.push_str(r#"<div class="ed-empty-lead"><label>Epistemic Ledger</label><p>Реестр фактов заполняется автоматически по мере публикации сюжетов и вызовов <code>porf_upsert_claim</code>. Внешние ИИ-системы могут запрашивать этот граф через <code>POST /mcp/read</code> или <code>GET /api/v1/claims</code>.</p></div>"#);
+    } else {
+        let verified_cnt = claims
+            .iter()
+            .filter(|c| c.epistemic_status == "verified")
+            .count();
+        let single_cnt = claims
+            .iter()
+            .filter(|c| c.epistemic_status == "single_source")
+            .count();
+        let disputed_cnt = claims
+            .iter()
+            .filter(|c| c.epistemic_status == "disputed")
+            .count();
+        let retracted_cnt = claims
+            .iter()
+            .filter(|c| c.epistemic_status == "retracted")
+            .count();
+        let _ = write!(
+            s,
+            r#"<div class="feed-toolbar"><div class="feed-tabs" id="claim-status-tabs">
+  <button type="button" class="feed-tab" data-claim-filter="all" aria-pressed="true">Все ({})</button>
+  <button type="button" class="feed-tab" data-claim-filter="verified" aria-pressed="false">Подтверждено ({verified_cnt})</button>
+  <button type="button" class="feed-tab" data-claim-filter="single_source" aria-pressed="false">1 источник ({single_cnt})</button>
+  <button type="button" class="feed-tab" data-claim-filter="disputed" aria-pressed="false">Оспорено ({disputed_cnt})</button>
+  <button type="button" class="feed-tab" data-claim-filter="retracted" aria-pressed="false">Опровергнуто ({retracted_cnt})</button>
+</div></div><div class="claims-ledger" id="claims-ledger">"#,
+            claims.len()
+        );
+        for c in &claims {
+            let st_lbl = cms::claim_status_label_ru(&c.epistemic_status);
+            let mut quotes_html = String::new();
+            for q in c.quotes.iter().take(3) {
+                let _ = write!(
+                    quotes_html,
+                    r#"<blockquote>«{}» — <a href="{}" target="_blank" rel="noreferrer">{} (Tier {}) ↗</a></blockquote>"#,
+                    esc(&cut(&q.verbatim_text, 240)),
+                    esc(&q.source_url),
+                    esc(&q.source_title),
+                    q.source_tier,
+                );
+            }
+            let corr = if c.correction_note.trim().is_empty() {
+                String::new()
+            } else {
+                format!(
+                    r#"<div class="claim-corr"><b>Уточнение:</b> {}</div>"#,
+                    esc(&c.correction_note)
+                )
+            };
+            let _ = write!(
+                s,
+                r#"<article class="claim-row claim-{}" data-claim-status="{}"><div class="claim-meta"><span class="fmt-pill claim-st-{}">{st_lbl}</span><span>{} · {}</span></div><h3>{}</h3>{quotes_html}{corr}</article>"#,
+                esc(&c.epistemic_status),
+                esc(&c.epistemic_status),
+                esc(&c.epistemic_status),
+                esc(&c.id),
+                esc(&pulse::datetime(c.last_checked_at)),
+                esc(&c.statement),
+            );
+        }
+        s.push_str("</div>");
+    }
+    Ok(shell("Реестр фактов", s))
+}
+
+pub(super) fn sources_index_page() -> Result<Html<String>> {
+    let sources = cms::list_sources(None, 150)?;
+    let mut s = String::from(
+        r#"<div class="line"><a class="back" href="/claims">← Реестр фактов</a></div><h1>Source Vault · Первоисточники</h1><p class="lead">Прозрачный каталог всех проверенных первоисточников, сгруппированных по уровню достоверности (Tier 1 — официальные релизы, препринты, постмортемы и документы).</p>"#,
+    );
+    if sources.is_empty() {
+        s.push_str(r#"<div class="ed-empty-lead"><label>Source Vault</label><p>Первоисточники сохраняются сюда с каноническим URL и SHA-256 снапшота при публикации сюжетов и вызовах <code>porf_upsert_source</code>.</p></div>"#);
+    } else {
+        s.push_str(r#"<div class="sources-ledger">"#);
+        for src in &sources {
+            let _ = write!(
+                s,
+                r#"<a class="row" href="{}" target="_blank" rel="noreferrer"><time>Tier {}</time><div><span>{} · {} · {}</span><h3>{}</h3></div><small>SHA {} ↗</small></a>"#,
+                esc(&src.canonical_url),
+                src.tier,
+                esc(&src.source_type),
+                esc(&src.domain),
+                i18n::plural(src.quote_count, ["цитата", "цитаты", "цитат"]),
+                esc(&src.title),
+                esc(&cut(&src.content_sha256, 8)),
+            );
+        }
+        s.push_str("</div>");
+    }
+    Ok(shell("Первоисточники", s))
 }

@@ -407,15 +407,114 @@ pub fn publish_tool_definitions() -> Value {
     ]);
     if let Some(arr) = base.as_array_mut() {
         arr.extend(living_tool_definitions());
+        arr.extend(knowledge_tool_definitions());
     }
     base
 }
 
+fn knowledge_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "porf_upsert_source",
+            "description": "Зарегистрировать первоисточник в Source Vault (canonical HTTPS URL, tier 1..4, тип release|paper|postmortem|filing|official_blog|media, выдержка-снапшот).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string" },
+                    "title": { "type": "string" },
+                    "source_type": { "type": "string", "enum": ["release", "paper", "postmortem", "filing", "official_blog", "media"] },
+                    "tier": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 },
+                    "published_at": { "type": "string" },
+                    "snapshot_excerpt": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_upsert_quote",
+            "description": "Сохранить дословную цитату (Quote) с привязкой к source_id из Source Vault.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["source_id", "verbatim_text"],
+                "properties": {
+                    "source_id": { "type": "string" },
+                    "verbatim_text": { "type": "string" },
+                    "context_locator": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_upsert_claim",
+            "description": "Создать или обновить атомарное утверждение (Claim) в Claim Graph. Epistemic Gatekeeper требует минимум 1 валидный quote_id (No Quote — No Claim).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["statement", "quote_ids"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "statement": { "type": "string" },
+                    "quote_ids": { "type": "array", "items": { "type": "string" } },
+                    "entity_slugs": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_verify_claim",
+            "description": "Изменить эпистемический статус Claim (verified|single_source|disputed|retracted). При disputed/retracted автоматически добавляет прозрачное исправление во все связанные сюжеты и шлёт webhook claim.disputed.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["claim_id", "status"],
+                "properties": {
+                    "claim_id": { "type": "string" },
+                    "status": { "type": "string", "enum": ["verified", "single_source", "disputed", "retracted"] },
+                    "correction_note": { "type": "string" },
+                    "disputed_by_claim_id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_link_story_claims",
+            "description": "Привязать верифицированные claim_ids к живому сюжету (story_id).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["story_id", "claim_ids"],
+                "properties": {
+                    "story_id": { "type": "string" },
+                    "claim_ids": { "type": "array", "items": { "type": "string" } },
+                    "role": { "type": "string", "enum": ["fact", "tldr", "update", "dispute"], "default": "fact" }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_query_claims",
+            "description": "Поиск по Claim Graph (по сущности, статусу verified|single_source|disputed|retracted или тексту) для фактчекинга и аудита опровержений.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string" },
+                    "entity": { "type": "string" },
+                    "q": { "type": "string" },
+                    "limit": { "type": "integer", "default": 30 }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_get_charter",
+            "description": "Получить машиночитаемую Доменную Хартию ([domain]), политику автономии публикаций и последние Taste Diffs правок главреда.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+    ]
+}
+
 fn check_mcp_rbac(role: &str, name: &str, args: &Value) -> Result<()> {
+    if name == "porf_verify_claim" && !crate::cms::role_can_verify_claims(role) {
+        anyhow::bail!(
+            "Роль '{role}' не имеет права менять эпистемический статус Claim (требуется factchecker/editor/admin)"
+        );
+    }
     if crate::cms::role_can_publish(role) {
         return Ok(());
     }
-    if role == "draft_agent" {
+    if matches!(role, "draft_agent" | "reporter" | "factchecker") {
         match name {
             "porf_publish_article"
             | "porf_set_frontpage"
@@ -424,7 +523,7 @@ fn check_mcp_rbac(role: &str, name: &str, args: &Value) -> Result<()> {
             | "porf_build_digest"
             | "porf_upsert_page" => {
                 anyhow::bail!(
-                    "Роль 'draft_agent' не имеет прав на инструмент '{name}' (требуется editor/admin)"
+                    "Роль '{role}' не имеет прав на инструмент '{name}' (требуется editor/admin)"
                 );
             }
             "porf_create_draft" | "porf_update_article" | "porf_set_article_status" => {
@@ -432,7 +531,7 @@ fn check_mcp_rbac(role: &str, name: &str, args: &Value) -> Result<()> {
                     let norm = crate::cms::normalize_status(st);
                     if !matches!(norm, "draft" | "review") {
                         anyhow::bail!(
-                            "Роль 'draft_agent' может устанавливать только статус 'draft' или 'review' (получено '{norm}')"
+                            "Роль '{role}' может устанавливать только статус 'draft' или 'review' (получено '{norm}')"
                         );
                     }
                 }
@@ -486,6 +585,21 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
                 .unwrap_or_else(|| chrono::Local::now().date_naive().to_string());
             let article: crate::Article = serde_json::from_value(args["article"].clone())
                 .map_err(|e| anyhow::anyhow!("Некорректный JSON статьи: {e}"))?;
+            let requested_status = if article.status.is_empty() {
+                "published".to_owned()
+            } else {
+                article.status.clone()
+            };
+            let hold_reason = if crate::cms::normalize_status(&requested_status) == "published" {
+                crate::cms::evaluate_publish_autonomy(&article, role, false)
+            } else {
+                None
+            };
+            let effective_status = if hold_reason.is_some() {
+                "review".to_owned()
+            } else {
+                requested_status
+            };
             let res = crate::cms::create_article_idempotent(crate::cms::CreateArticleInput {
                 idempotency_key: args["idempotency_key"]
                     .as_str()
@@ -496,11 +610,7 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
                 title: article.story.title,
                 lead: article.story.lead,
                 blocks: article.story.blocks,
-                status: if article.status.is_empty() {
-                    "published".into()
-                } else {
-                    article.status
-                },
+                status: effective_status,
                 slug: article.slug,
                 publish_at: article.publish_at,
                 hero_media: article.hero_media,
@@ -509,9 +619,19 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
                 thread: article.thread,
                 evidence: article.evidence,
                 sources: article.sources,
+                format: article.format,
+                significance: article.significance,
+                tldr: article.tldr,
+                perspectives: article.perspectives,
+                blindspot: article.blindspot,
                 ..Default::default()
             })?;
-            Ok(serde_json::to_value(res)?)
+            let mut out = serde_json::to_value(res)?;
+            if let Some(reason) = hold_reason {
+                out["held_for_review"] = json!(true);
+                out["gatekeeper_reason"] = json!(reason);
+            }
+            Ok(out)
         }
         "porf_add_correction" => {
             let id = args["id"]
@@ -876,6 +996,99 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
                 "markdown": dig.markdown,
             }))
         }
+        "porf_upsert_source" => {
+            let rec = crate::cms::upsert_source(
+                args["url"].as_str().unwrap_or_default(),
+                args["title"].as_str().unwrap_or_default(),
+                args["source_type"].as_str().unwrap_or("media"),
+                args["tier"].as_u64().unwrap_or(2) as u8,
+                args["published_at"].as_str().unwrap_or_default(),
+                args["snapshot_excerpt"].as_str().unwrap_or_default(),
+            )?;
+            Ok(serde_json::to_value(rec)?)
+        }
+        "porf_upsert_quote" => {
+            let rec = crate::cms::upsert_quote(
+                args["source_id"].as_str().unwrap_or_default(),
+                args["verbatim_text"].as_str().unwrap_or_default(),
+                args["context_locator"].as_str().unwrap_or_default(),
+            )?;
+            Ok(serde_json::to_value(rec)?)
+        }
+        "porf_upsert_claim" => {
+            let qids: Vec<String> = args["quote_ids"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let ents: Vec<String> = args["entity_slugs"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let rec = crate::cms::upsert_claim(
+                args["id"].as_str().unwrap_or_default(),
+                args["statement"].as_str().unwrap_or_default(),
+                &qids,
+                role,
+                &ents,
+            )?;
+            Ok(serde_json::to_value(rec)?)
+        }
+        "porf_verify_claim" => {
+            let rec = crate::cms::verify_claim(
+                args["claim_id"].as_str().unwrap_or_default(),
+                args["status"].as_str().unwrap_or("verified"),
+                role,
+                args["correction_note"].as_str().unwrap_or_default(),
+                args["disputed_by_claim_id"].as_str().unwrap_or_default(),
+            )?;
+            Ok(serde_json::to_value(rec)?)
+        }
+        "porf_link_story_claims" => {
+            let sid = args["story_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите story_id"))?;
+            let cids: Vec<String> = args["claim_ids"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let linked =
+                crate::cms::link_story_claims(sid, &cids, args["role"].as_str().unwrap_or("fact"))?;
+            Ok(
+                json!({ "story_id": sid, "linked": linked, "passport": crate::cms::story_epistemic_passport(sid) }),
+            )
+        }
+        "porf_query_claims" => {
+            let list = crate::cms::list_claims(
+                args["status"].as_str().unwrap_or_default(),
+                args["entity"].as_str().unwrap_or_default(),
+                args["q"].as_str().unwrap_or_default(),
+                args["limit"].as_u64().unwrap_or(30) as usize,
+            )?;
+            Ok(json!({ "count": list.len(), "claims": list }))
+        }
+        "porf_get_charter" => {
+            let c = crate::config()?;
+            Ok(json!({
+                "publication": { "name": c.publication.name, "lang": c.publication.lang },
+                "domain": c.domain,
+                "autonomy": crate::cms::get_autonomy_policy(),
+                "sections": c.sections,
+                "taste_diffs": crate::cms::list_taste_diffs(10).unwrap_or_default(),
+            }))
+        }
         _ => anyhow::bail!("Неизвестный инструмент Publishing MCP: {name}"),
     }
 }
@@ -954,6 +1167,162 @@ pub async fn handle_publish_rpc_as(msg: &Value, caller_role: &str) -> Option<Val
         }),
     };
     Some(reply)
+}
+
+/// Публичный Read-Only **Reader MCP** (`POST /mcp/read`) для внешних ИИ-агентов и поисковиков
+/// (Perplexity, Claude, ChatGPT): отдаёт только опубликованные сюжеты, верифицированные Claims,
+/// досье сущностей и дайджесты со ссылками на первоисточники.
+pub async fn handle_read_rpc(msg: &Value) -> Option<Value> {
+    let id = msg.get("id")?.clone();
+    let method = msg
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let reply = match method {
+        "initialize" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "porf-reader-mcp", "version": env!("CARGO_PKG_VERSION") }
+            }
+        }),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "tools": [
+                    {
+                        "name": "porf_read_stories",
+                        "description": "Получить список опубликованных Живых сюжетов и Сигналов с эпистемическими паспортами.",
+                        "inputSchema": { "type": "object", "properties": { "limit": { "type": "integer", "default": 20 }, "format": { "type": "string" } } }
+                    },
+                    {
+                        "name": "porf_read_story",
+                        "description": "Прочитать полный опубликованный сюжет по slug вместе с Claims, цитатами и паспортом достоверности.",
+                        "inputSchema": { "type": "object", "required": ["slug"], "properties": { "slug": { "type": "string" } } }
+                    },
+                    {
+                        "name": "porf_read_claims",
+                        "description": "Поиск по публичному реестру верифицированных фактов (Claim Graph) со ссылками на первоисточники.",
+                        "inputSchema": { "type": "object", "properties": { "q": { "type": "string" }, "entity": { "type": "string" }, "status": { "type": "string" }, "limit": { "type": "integer", "default": 30 } } }
+                    },
+                    {
+                        "name": "porf_read_entity",
+                        "description": "Получить досье сущности: описание, связанные сюжеты и хронологию верифицированных фактов.",
+                        "inputSchema": { "type": "object", "required": ["slug"], "properties": { "slug": { "type": "string" } } }
+                    },
+                    {
+                        "name": "porf_read_briefings",
+                        "description": "Получить последние утренние и недельные дайджесты в чистом Markdown.",
+                        "inputSchema": { "type": "object", "properties": { "limit": { "type": "integer", "default": 5 } } }
+                    }
+                ]
+            }
+        }),
+        "tools/call" => {
+            let name = msg["params"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let args = msg["params"]["arguments"].clone();
+            let res = tokio::task::spawn_blocking(move || dispatch_read_tool(&name, &args))
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("task failed: {e}")));
+            match res {
+                Ok(val) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "content": [{ "type": "text", "text": val.to_string() }] }
+                }),
+                Err(e) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "isError": true, "content": [{ "type": "text", "text": format!("Ошибка: {e:#}") }] }
+                }),
+            }
+        }
+        _ => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": format!("Method not supported: {method}") }
+        }),
+    };
+    Some(reply)
+}
+
+fn dispatch_read_tool(name: &str, args: &Value) -> Result<Value> {
+    match name {
+        "porf_read_stories" => {
+            let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 50) as usize;
+            let fmt = args["format"].as_str().unwrap_or_default().trim();
+            let items: Vec<Value> = crate::cms::list_public_stream(limit * 2)?
+                .into_iter()
+                .filter(|e| fmt.is_empty() || e.article.effective_format() == fmt)
+                .take(limit)
+                .map(|e| {
+                    let a = e.article;
+                    json!({
+                        "slug": a.effective_slug(),
+                        "path": a.canonical_path(),
+                        "format": a.effective_format(),
+                        "significance": a.significance,
+                        "section": a.section,
+                        "title": a.story.title,
+                        "lead": a.story.lead,
+                        "tldr": a.tldr,
+                        "updates": a.updates.len(),
+                        "passport": crate::cms::story_epistemic_passport(&a.id),
+                    })
+                })
+                .collect();
+            Ok(json!({ "count": items.len(), "stories": items }))
+        }
+        "porf_read_story" => {
+            let slug = args["slug"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите slug сюжета"))?;
+            let (_, issue, art) = crate::store::find_article_by_slug(slug)?
+                .filter(|(_, _, a)| a.is_public())
+                .ok_or_else(|| anyhow::anyhow!("Опубликованный сюжет '{slug}' не найден"))?;
+            let claims = crate::cms::get_story_claims(&art.id);
+            let passport = crate::cms::story_epistemic_passport(&art.id);
+            Ok(json!({
+                "date": issue.date,
+                "story": art,
+                "claims": claims,
+                "passport": passport,
+            }))
+        }
+        "porf_read_claims" => {
+            let list = crate::cms::list_claims(
+                args["status"].as_str().unwrap_or_default(),
+                args["entity"].as_str().unwrap_or_default(),
+                args["q"].as_str().unwrap_or_default(),
+                args["limit"].as_u64().unwrap_or(30) as usize,
+            )?;
+            Ok(json!({ "count": list.len(), "claims": list }))
+        }
+        "porf_read_entity" => {
+            let slug = args["slug"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите slug сущности"))?;
+            let ent = crate::cms::get_entity(slug)?
+                .ok_or_else(|| anyhow::anyhow!("Сущность '{slug}' не найдена"))?;
+            let stories = crate::cms::articles_by_entity(&ent.slug, 30)?;
+            let claims = crate::cms::list_claims("", &ent.slug, "", 30)?;
+            Ok(json!({ "entity": ent, "stories": stories, "claims": claims }))
+        }
+        "porf_read_briefings" => {
+            let limit = args["limit"].as_u64().unwrap_or(5).clamp(1, 20) as usize;
+            let list = crate::cms::list_digests(limit)?;
+            Ok(json!({ "count": list.len(), "briefings": list }))
+        }
+        _ => anyhow::bail!("Неизвестный инструмент Reader MCP: {name}"),
+    }
 }
 
 /// Запускает Publishing MCP JSON-RPC 2.0 сервер over stdin/stdout (`porf mcp-publish`).

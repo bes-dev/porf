@@ -249,6 +249,7 @@ pub fn create_article_idempotent(input: CreateArticleInput) -> Result<ArticleMut
     if !input.entities.is_empty() {
         let _ = link_article_entities(&id, &input.entities);
     }
+    let _ = sync_article_evidence_to_kg(&article);
     record_audit("agent", "api_agent", "article.created", &id, status);
     let res = ArticleMutationResult {
         created: true,
@@ -721,6 +722,7 @@ pub fn editorial_context_json() -> Result<serde_json::Value> {
             "policy": p.policy,
         },
         "domain": c.domain,
+        "autonomy": get_autonomy_policy(),
         "formats": VALID_FORMATS,
         "semaform_block_kinds": ["news", "view", "opposite", "doubt", "update", "prose", "info", "warning", "tldr", "code", "table", "chart", "image"],
         "voice": c.voice,
@@ -729,9 +731,11 @@ pub fn editorial_context_json() -> Result<serde_json::Value> {
         "sections": c.sections,
         "section_rules": c.section_rules,
         "editorial_lessons": lessons,
+        "taste_diffs": list_taste_diffs(10).unwrap_or_default(),
         "storylines": storylines,
         "frontpage": get_frontpage_config()?,
         "entities": list_entities(50)?,
+        "recent_claims": list_claims("", "", "", 20).unwrap_or_default(),
         "tags": list_tags_with_counts()?,
         "series": list_series()?,
         "authors": list_authors()?,
@@ -938,10 +942,16 @@ pub fn render_article_markdown(base_url: &str, date: &str, a: &Article) -> Strin
 /// Генерирует стандартный `/llms.txt` (или расширенный `/llms-full.txt`) для AI-агентов и краулеров.
 pub fn render_llms_txt(base_url: &str, full: bool) -> Result<String> {
     let p = profile::get();
+    let niche = config().map(|c| c.domain.niche).unwrap_or_default();
     let mut out = format!(
-        "# {}\n\n> {}\n\n- Canonical site: {base_url}/\n- RSS Feed: {base_url}/feed.xml\n- JSON Feed: {base_url}/feed.json\n- Google News Sitemap: {base_url}/news-sitemap.xml\n- OpenAPI (Agent REST API): {base_url}/api/v1/openapi.json\n- Publishing MCP endpoint: {base_url}/mcp/publish\n\n",
+        "# {}\n\n> {}{}\n\n## AI-Native Discovery & Machine Interfaces\n\n- Canonical site: {base_url}/\n- Living Stories (Markdown): {base_url}/a/{{slug}}.md (alias: /s/{{slug}}.md)\n- Verified Claim Graph (Fact Ledger): {base_url}/claims · REST: {base_url}/api/v1/claims\n- Primary Source Vault: {base_url}/sources\n- Domain Entities Dossiers: {base_url}/entities\n- Zero-LLM Briefings & Digests: {base_url}/digests\n- Machine-Readable Domain Charter: {base_url}/api/v1/charter\n- Public Read-Only Reader MCP (JSON-RPC 2.0): {base_url}/mcp/read\n- Publishing MCP (RBAC): {base_url}/mcp/publish\n- OpenAPI 3.1 Spec: {base_url}/api/v1/openapi.json\n- RSS Feed: {base_url}/feed.xml\n- JSON Feed 1.1: {base_url}/feed.json\n- Sitemap: {base_url}/sitemap.xml · Google News Sitemap: {base_url}/news-sitemap.xml\n\n",
         p.name,
         p.tagline.join(" "),
+        if niche.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", niche.trim())
+        },
     );
     if let Ok(pages) = list_pages()
         && !pages.is_empty()

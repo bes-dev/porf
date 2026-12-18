@@ -70,8 +70,19 @@ pub(super) async fn api_v1_openapi() -> Response {
         "paths": {
             "/llms.txt": { "get": { "summary": "AI-readable publication directory (Markdown)" } },
             "/llms-full.txt": { "get": { "summary": "AI-readable full text of recent published articles" } },
-            "/a/{slug}.md": { "get": { "summary": "Pure Markdown article with YAML frontmatter and verbatim sources" } },
-            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (31 tools, RBAC enforced)" } },
+            "/a/{slug}.md": { "get": { "summary": "Pure Markdown story with YAML frontmatter and verbatim sources (alias /s/{slug}.md)" } },
+            "/mcp/read": { "post": { "summary": "Public read-only Reader MCP (JSON-RPC 2.0) for external AI citation of verified Claims & Stories" } },
+            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (38 tools, RBAC & Epistemic Gatekeeper enforced)" } },
+            "/api/v1/charter": { "get": { "summary": "Machine-readable vertical Domain Charter, autonomy policy & Taste Loop lessons" } },
+            "/api/v1/claims": {
+                "get": { "summary": "Query the verified Claim Graph (?status=&entity=&q=&limit=30)" },
+                "post": { "summary": "Upsert an atomic Claim anchored to Source Vault quote_ids (No Quote — No Claim)" }
+            },
+            "/api/v1/sources": {
+                "get": { "summary": "List primary sources registered in Source Vault (?tier=1..4)" },
+                "post": { "summary": "Register a canonical primary source with tier and SHA-256 snapshot" }
+            },
+            "/api/v1/quotes": { "post": { "summary": "Register a verbatim quote anchored to a Source Vault entry" } },
             "/api/seismograph/signal": { "post": { "summary": "Ingest cross-domain signal from Seismograph" } },
             "/api/v1/breaking": { "post": { "summary": "Update or clear breaking news banner (seismograph/editor/admin)" } },
             "/api/v1/articles/{id}/updates": { "post": { "summary": "Append chronological update to a Living Story in place" } },
@@ -436,6 +447,156 @@ pub(super) async fn api_v1_build_digest(
     .await
     {
         Ok(Ok(v)) => (StatusCode::CREATED, axum::Json(v)).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// Публичный Read-Only Reader MCP (`POST /mcp/read`) для внешних ИИ-систем и цитирования фактов.
+pub(super) async fn api_mcp_read(axum::Json(msg): axum::Json<serde_json::Value>) -> Response {
+    match crate::mcp::handle_read_rpc(&msg).await {
+        Some(v) => axum::Json(v).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+/// Машиночитаемая Доменная Хартия (`GET /api/v1/charter`) — единый источник правды для Seismograph & Millwright.
+pub(super) async fn api_v1_charter() -> Response {
+    let res = tokio::task::spawn_blocking(|| -> Result<serde_json::Value> {
+        let c = config()?;
+        Ok(json!({
+            "publication": {
+                "name": c.publication.name,
+                "lang": c.publication.lang,
+                "tagline": c.publication.tagline,
+            },
+            "domain": c.domain,
+            "autonomy": cms::get_autonomy_policy(),
+            "sections": c.sections,
+            "taste_diffs_count": cms::list_taste_diffs(50).map(|v| v.len()).unwrap_or(0),
+            "reader_mcp": format!("{}/mcp/read", public_base()),
+        }))
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1ClaimsQuery {
+    status: String,
+    entity: String,
+    q: String,
+    limit: Option<usize>,
+}
+
+pub(super) async fn api_v1_list_claims(Query(q): Query<V1ClaimsQuery>) -> Response {
+    let lim = q.limit.unwrap_or(30).clamp(1, 200);
+    match tokio::task::spawn_blocking(move || cms::list_claims(&q.status, &q.entity, &q.q, lim))
+        .await
+    {
+        Ok(Ok(list)) => axum::Json(json!({ "count": list.len(), "claims": list })).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1UpsertClaimBody {
+    id: String,
+    statement: String,
+    quote_ids: Vec<String>,
+    entity_slugs: Vec<String>,
+}
+
+pub(super) async fn api_v1_upsert_claim(
+    headers: axum::http::HeaderMap,
+    axum::Json(b): axum::Json<V1UpsertClaimBody>,
+) -> Response {
+    let role = caller_role(&headers);
+    match tokio::task::spawn_blocking(move || {
+        cms::upsert_claim(&b.id, &b.statement, &b.quote_ids, &role, &b.entity_slugs)
+    })
+    .await
+    {
+        Ok(Ok(c)) => (StatusCode::CREATED, axum::Json(c)).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1SourcesQuery {
+    tier: Option<u8>,
+    limit: Option<usize>,
+}
+
+pub(super) async fn api_v1_list_sources(Query(q): Query<V1SourcesQuery>) -> Response {
+    let lim = q.limit.unwrap_or(60).clamp(1, 200);
+    match tokio::task::spawn_blocking(move || cms::list_sources(q.tier, lim)).await {
+        Ok(Ok(list)) => axum::Json(json!({ "count": list.len(), "sources": list })).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1UpsertSourceBody {
+    url: String,
+    title: String,
+    source_type: String,
+    tier: Option<u8>,
+    published_at: String,
+    snapshot_excerpt: String,
+}
+
+pub(super) async fn api_v1_upsert_source(
+    axum::Json(b): axum::Json<V1UpsertSourceBody>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        cms::upsert_source(
+            &b.url,
+            &b.title,
+            if b.source_type.is_empty() {
+                "media"
+            } else {
+                &b.source_type
+            },
+            b.tier.unwrap_or(2),
+            &b.published_at,
+            &b.snapshot_excerpt,
+        )
+    })
+    .await
+    {
+        Ok(Ok(s)) => (StatusCode::CREATED, axum::Json(s)).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1UpsertQuoteBody {
+    source_id: String,
+    verbatim_text: String,
+    context_locator: String,
+}
+
+pub(super) async fn api_v1_upsert_quote(axum::Json(b): axum::Json<V1UpsertQuoteBody>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        cms::upsert_quote(&b.source_id, &b.verbatim_text, &b.context_locator)
+    })
+    .await
+    {
+        Ok(Ok(q)) => (StatusCode::CREATED, axum::Json(q)).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }

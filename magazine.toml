@@ -36,6 +36,8 @@ primary_sources = ["GitHub Releases", "arXiv cs.AI/cs.MA/cs.SE", "Engineering Po
 signal_threshold = 6.5
 deep_threshold = 8.0
 breaking_threshold = 8.5
+auto_publish_signals = true
+auto_publish_deep_dives = false
 
 # Правила постоянных рубрик (отдаются внешним агентам через porf_editorial_context)
 [section_rules."Агенты и харнесс"]
