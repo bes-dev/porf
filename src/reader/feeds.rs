@@ -68,9 +68,9 @@ pub(super) async fn sitemap_xml() -> Response {
         "/entities",
         "/claims",
         "/sources",
+        "/charter",
         "/tags",
         "/authors",
-        "/pulse",
     ] {
         let _ = write!(xml, "<url><loc>{}{path}</loc></url>", esc(&base));
     }

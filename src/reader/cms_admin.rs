@@ -9,6 +9,8 @@ use super::*;
 pub(super) fn cms_nav_bar(active: &str) -> String {
     let links = [
         ("/desk", "Центр"),
+        ("/desk/pitches", "Планёрка"),
+        ("/desk/radar", "Радар"),
         ("/desk/frontpage", "Главная"),
         ("/desk/taxonomy", "Таксономия"),
         ("/desk/media", "Медиатека"),
@@ -619,4 +621,199 @@ pub(super) async fn webhook_save(Form(f): Form<WebhookForm>) -> Response {
 pub(super) async fn webhook_delete(Route(id): Route<String>) -> Response {
     let _ = cms::delete_webhook(&id);
     axum::response::Redirect::to("/desk/webhooks").into_response()
+}
+
+// =============================== /desk/pitches (Assignment Desk & Kill Log) ===============================
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct PitchesPageQuery {
+    pub(super) view: String,
+    pub(super) msg: String,
+}
+
+pub(super) fn pitches_page(view: &str, msg: &str) -> Result<Html<String>> {
+    let all = cms::list_pitches("", "", 120)?;
+    let accepted_cnt = all
+        .iter()
+        .filter(|p| matches!(p.decision.as_str(), "deep_semaform" | "fast_signal" | "update_story"))
+        .count();
+    let watch_cnt = all.iter().filter(|p| p.decision == "watch").count();
+    let kill_cnt = all.iter().filter(|p| p.decision == "reject" || p.status == "rejected_by_human").count();
+
+    let filtered: Vec<&cms::PitchRecord> = all
+        .iter()
+        .filter(|p| match view {
+            "accepted" => matches!(p.decision.as_str(), "deep_semaform" | "fast_signal" | "update_story") && p.status != "rejected_by_human",
+            "watch" => p.decision == "watch",
+            "kill" => p.decision == "reject" || p.status == "rejected_by_human",
+            _ => true,
+        })
+        .collect();
+
+    let banner = if msg.trim().is_empty() {
+        String::new()
+    } else {
+        format!(r#"<div class="cab-card" style="border-left:3px solid var(--accent)"><b>{}</b></div>"#, esc(msg))
+    };
+
+    let mut rows = String::new();
+    for p in &filtered {
+        let dec_lbl = cms::decision_label_ru(&p.decision);
+        let arch_lbl = cms::archetype_label_ru(&p.archetype);
+        let dec_cls = match p.decision.as_str() {
+            "deep_semaform" => "fmt-deep",
+            "fast_signal" | "update_story" => "fmt-signal",
+            "watch" => "fmt-living",
+            _ => "",
+        };
+        let url_link = if p.lead_url.starts_with("http") {
+            format!(
+                r#"<a href="{}" target="_blank" rel="noreferrer" class="muted-sm">Первоисточник ↗</a>"#,
+                esc(&p.lead_url)
+            )
+        } else {
+            String::new()
+        };
+        let angle_html = if p.angle.trim().is_empty() {
+            String::new()
+        } else {
+            format!(r#"<p style="margin:6px 0 0;font-size:.92rem"><b>Угол:</b> {}</p>"#, esc(&p.angle))
+        };
+        let order_html = if p.millwright_order_id.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<span class="muted-sm">Заказ: <code>{}</code></span>"#, esc(&p.millwright_order_id))
+        };
+        let actions = if matches!(p.status.as_str(), "proposed" | "approved" | "watching") {
+            format!(
+                r#"<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
+  <form method="post" action="/desk/pitches/{id}/dispatch" style="margin:0"><button class="btn-primary">Запустить репортёра</button></form>
+  <form method="post" action="/desk/pitches/{id}/reject" style="display:flex;gap:6px;margin:0;flex:1;min-width:240px">
+    <input name="reason" placeholder="Причина отказа (уйдёт в правила вкуса)" required style="flex:1">
+    <button class="btn-sm">Отклонить</button>
+  </form>
+</div>"#,
+                id = esc(&p.id)
+            )
+        } else if p.status == "dispatched" {
+            format!(r#"<div style="margin-top:6px"><span class="fmt-pill fmt-signal">В работе у репортёра</span> {order_html}</div>"#)
+        } else if p.status == "published" {
+            r#"<div style="margin-top:6px"><span class="fmt-pill fmt-living">Опубликовано</span></div>"#.to_owned()
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            rows,
+            r#"<article class="cab-card" style="padding:14px 16px">
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+    <span class="fmt-pill {dec_cls}">{dec_lbl}</span>
+    <span class="fmt-pill">{arch_lbl}</span>
+    <b>M {:.1}</b>
+    <span class="muted-sm">Impact {:.1} · Evidence {:.1} · Novelty {:.1} · Статус: {}</span>
+    <span style="margin-left:auto">{url_link}</span>
+  </div>
+  <h3 style="margin:0 0 4px;font-size:1.05rem">{}</h3>
+  <p class="muted-sm" style="margin:0">{}</p>
+  {angle_html}
+  {actions}
+</article>"#,
+            p.significance,
+            p.impact_score,
+            p.evidence_score,
+            p.novelty_score,
+            esc(&p.status),
+            esc(&p.title),
+            esc(&p.reason),
+        );
+    }
+    if rows.is_empty() {
+        rows = r#"<div class="cab-card"><p class="muted-sm">Решений планёрки пока нет. Нажмите «Провести планёрку сейчас», чтобы Выпускающий стол разобрал свежий пул кандидатов из Seismograph.</p></div>"#.to_owned();
+    }
+
+    let nav = cms_nav_bar("/desk/pitches");
+    let tab = |k: &str, label: &str, cnt: usize| {
+        let cls = if view == k { "cab-jump is-active" } else { "cab-jump" };
+        let href = if k.is_empty() {
+            "/desk/pitches".to_owned()
+        } else {
+            format!("/desk/pitches?view={k}")
+        };
+        format!(r#"<a class="{cls}" href="{href}">{label} ({cnt})</a>"#)
+    };
+    let tabs = format!(
+        "{}{}{}{}",
+        tab("", "Все", all.len()),
+        tab("accepted", "Принятые", accepted_cnt),
+        tab("watch", "Наблюдение", watch_cnt),
+        tab("kill", "Kill Log", kill_cnt),
+    );
+    let body = format!(
+        r#"<div class="mc-page">
+  <header class="mc-head">
+    <div><span class="mc-kicker">ASSIGNMENT DESK · PITCH BOARD &amp; KILL LOG</span><h1>Редакционная планёрка</h1></div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <form method="post" action="/desk/pitches/run" style="margin:0"><button class="btn-primary">Провести планёрку сейчас</button></form>
+    </div>
+  </header>
+  {nav}
+  {banner}
+  <div class="mc-head-actions" style="margin:12px 0">{tabs}</div>
+  <div style="display:grid;gap:12px">{rows}</div>
+</div>"#
+    );
+    Ok(shell("Редакционная планёрка", body))
+}
+
+pub(super) async fn pitches_run_now() -> Response {
+    match cms::trigger_editorial_desk("manual", "").await {
+        Ok(oid) => axum::response::Redirect::to(&format!(
+            "/desk/pitches?msg=Планёрка%20поставлена%20в%20очередь%20Millwright:%20{oid}"
+        ))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("Не удалось запустить планёрку: {e:#}")).into_response(),
+    }
+}
+
+pub(super) async fn pitch_dispatch_now(Route(id): Route<String>) -> Response {
+    let pitch = match tokio::task::spawn_blocking(move || cms::get_pitch(&id)).await {
+        Ok(Ok(Some(p))) => p,
+        Ok(Ok(None)) => return (StatusCode::NOT_FOUND, "Питч не найден").into_response(),
+        _ => return (StatusCode::INTERNAL_SERVER_ERROR, "Ошибка БД").into_response(),
+    };
+    let mut dispatchable = pitch;
+    if dispatchable.decision == "watch" {
+        dispatchable.decision = "fast_signal".into();
+    }
+    match cms::dispatch_pitch_to_millwright(&dispatchable).await {
+        Ok(oid) => axum::response::Redirect::to(&format!(
+            "/desk/pitches?msg=Питч%20отправлен%20репортёру:%20{oid}"
+        ))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("Ошибка запуска репортёра: {e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct PitchRejectForm {
+    reason: String,
+}
+
+pub(super) async fn pitch_reject_now(
+    Route(id): Route<String>,
+    Form(f): Form<PitchRejectForm>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        cms::update_pitch_status(&id, "rejected_by_human", "", &f.reason)
+    })
+    .await
+    {
+        Ok(Ok(_)) => axum::response::Redirect::to(
+            "/desk/pitches?msg=Питч%20отклонён,%20правило%20вкуса%20сохранено%20для%20следующих%20планёрок",
+        )
+        .into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }

@@ -7,6 +7,7 @@ mod lifecycle;
 mod living;
 mod media;
 mod pages;
+mod pitches;
 mod taxonomy;
 
 pub use access::*;
@@ -16,6 +17,7 @@ pub use lifecycle::*;
 pub use living::*;
 pub use media::*;
 pub use pages::*;
+pub use pitches::*;
 pub use taxonomy::*;
 
 use crate::prelude::*;
@@ -192,6 +194,7 @@ pub fn ensure_schema(d: &Connection) -> Result<()> {
     agent::ensure_agent_schema(d)?;
     living::ensure_living_schema(d)?;
     knowledge::ensure_knowledge_schema(d)?;
+    pitches::ensure_pitches_schema(d)?;
     Ok(())
 }
 

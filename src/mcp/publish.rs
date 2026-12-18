@@ -417,8 +417,95 @@ pub fn publish_tool_definitions() -> Value {
     if let Some(arr) = base.as_array_mut() {
         arr.extend(living_tool_definitions());
         arr.extend(knowledge_tool_definitions());
+        arr.extend(pitch_tool_definitions());
     }
     base
+}
+
+fn pitch_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "porf_get_editorial_context",
+            "description": "Получить полный контекст для Редакционной планёрки (Assignment Desk): хартию, дневной бюджет, якорную шкалу значимости, статьи за 14 дней, активные сюжетные ветки (storylines), решения планёрок за 72ч, правила вкуса (kg_taste_diffs) и свежий пул кандидатов из Seismograph.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window_hours": { "type": "integer", "minimum": 1, "maximum": 168, "default": 48 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 80, "default": 45 }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_record_pitch",
+            "description": "Зафиксировать решение Редакционной планёрки по кандидату (deep_semaform | fast_signal | update_story | watch | reject) в Pitch Board / Kill Log. Если решение прошло авто-политику и auto_dispatch=true, сразу ставит заказ репортёру в Millwright.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["title", "archetype", "decision", "significance", "reason"],
+                "properties": {
+                    "session_id": { "type": "string" },
+                    "candidate_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "lead_url": { "type": "string" },
+                    "archetype": {
+                        "type": "string",
+                        "enum": [
+                            "model_or_product_release",
+                            "research_breakthrough",
+                            "security_incident",
+                            "ecosystem_shift",
+                            "primary_essay",
+                            "minor_patch",
+                            "pr_case_study",
+                            "unverified_rumor",
+                            "secondary_rehash",
+                            "duplicate",
+                            "out_of_scope"
+                        ]
+                    },
+                    "decision": {
+                        "type": "string",
+                        "enum": ["deep_semaform", "fast_signal", "update_story", "watch", "reject"]
+                    },
+                    "significance": { "type": "number", "description": "Откалиброванная по якорной шкале значимость 0.0..10.0" },
+                    "impact_score": { "type": "number" },
+                    "evidence_score": { "type": "number" },
+                    "novelty_score": { "type": "number" },
+                    "angle": { "type": "string", "description": "Точный редакционный угол подачи для репортёра" },
+                    "reason": { "type": "string", "description": "Краткое обоснование решения (для Pitch Board / Kill Log)" },
+                    "target_story_id": { "type": "string", "description": "ID существующего Живого Сюжета при decision=update_story" },
+                    "storyline_slug": { "type": "string" },
+                    "primary_urls": { "type": "array", "items": { "type": "string" } },
+                    "entities": { "type": "array", "items": { "type": "string" } },
+                    "auto_dispatch": { "type": "boolean", "default": true }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_list_pitches",
+            "description": "Показать журнал питчей и Kill Log редакции.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "decision": { "type": "string" },
+                    "status": { "type": "string" },
+                    "limit": { "type": "integer", "default": 40 }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_update_pitch_status",
+            "description": "Обновить статус питча (published после выхода статьи, killed при kill-switch репортёра, watching или rejected_by_human).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["pitch_id", "status"],
+                "properties": {
+                    "pitch_id": { "type": "string" },
+                    "status": { "type": "string", "enum": ["proposed", "approved", "dispatched", "published", "watching", "rejected_by_human", "killed"] },
+                    "reason": { "type": "string" }
+                }
+            }
+        }),
+    ]
 }
 
 fn knowledge_tool_definitions() -> Vec<Value> {
@@ -542,7 +629,8 @@ fn check_mcp_rbac(role: &str, name: &str, args: &Value) -> Result<()> {
             | "porf_add_redirect"
             | "porf_crosspost"
             | "porf_build_digest"
-            | "porf_upsert_page" => {
+            | "porf_upsert_page"
+            | "porf_record_pitch" => {
                 anyhow::bail!(
                     "Роль '{role}' не имеет прав на инструмент '{name}' (требуется editor/admin)"
                 );
@@ -1220,6 +1308,23 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
             let id = crate::cms::save_taste_rule(story_id, rule)?;
             Ok(json!({ "id": id, "story_id": story_id, "rule": rule }))
         }
+        "porf_list_pitches" => {
+            let dec = args["decision"].as_str().unwrap_or_default();
+            let st = args["status"].as_str().unwrap_or_default();
+            let lim = args["limit"].as_u64().unwrap_or(40) as usize;
+            let list = crate::cms::list_pitches(dec, st, lim)?;
+            Ok(json!({ "count": list.len(), "pitches": list }))
+        }
+        "porf_update_pitch_status" => {
+            let pid = args["pitch_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите pitch_id"))?;
+            let st = args["status"].as_str().unwrap_or_default();
+            let reason = args["reason"].as_str().unwrap_or_default();
+            let rec = crate::cms::update_pitch_status(pid, st, "", reason)?;
+            Ok(serde_json::to_value(rec)?)
+        }
         _ => anyhow::bail!("Неизвестный инструмент Publishing MCP: {name}"),
     }
 }
@@ -1264,16 +1369,78 @@ pub async fn handle_publish_rpc_as(msg: &Value, caller_role: &str) -> Option<Val
                     "error": { "code": -32003, "message": format!("{e:#}") }
                 }));
             }
-            let res = if name == "porf_crosspost" {
-                let aid = args["article_id"].as_str().unwrap_or_default();
-                let ch = args["channel"].as_str().unwrap_or_default();
-                crate::cms::crosspost_article(aid, ch)
-                    .await
-                    .and_then(|v| Ok(serde_json::to_value(v)?))
-            } else {
-                tokio::task::spawn_blocking(move || dispatch_publish_tool(&name, &args, &role))
+            let res = match name.as_str() {
+                "porf_crosspost" => {
+                    let aid = args["article_id"].as_str().unwrap_or_default();
+                    let ch = args["channel"].as_str().unwrap_or_default();
+                    crate::cms::crosspost_article(aid, ch)
+                        .await
+                        .and_then(|v| Ok(serde_json::to_value(v)?))
+                }
+                "porf_get_editorial_context" => {
+                    let wh = args["window_hours"].as_i64().unwrap_or(48).clamp(1, 168);
+                    let lim = args["limit"].as_u64().unwrap_or(45).clamp(1, 80) as usize;
+                    let cands = crate::cms::fetch_seismograph_candidates(wh, lim).await;
+                    tokio::task::spawn_blocking(move || {
+                        crate::cms::build_editorial_context(wh, cands)
+                    })
                     .await
                     .unwrap_or_else(|e| Err(anyhow::anyhow!("task failed: {e}")))
+                }
+                "porf_record_pitch" => {
+                    let auto_dispatch = args["auto_dispatch"].as_bool().unwrap_or(true);
+                    let parsed: Result<crate::cms::PitchInput> =
+                        serde_json::from_value(args.clone())
+                            .map_err(|e| anyhow::anyhow!("Некорректные параметры питча: {e}"));
+                    match parsed {
+                        Err(e) => Err(e),
+                        Ok(input) => {
+                            let rec =
+                                tokio::task::spawn_blocking(move || crate::cms::record_pitch(input))
+                                    .await
+                                    .unwrap_or_else(|e| Err(anyhow::anyhow!("task failed: {e}")));
+                            match rec {
+                                Err(e) => Err(e),
+                                Ok(pitch) => {
+                                    let mut dispatched_order = None;
+                                    let mut dispatch_err = None;
+                                    let mut final_pitch = pitch;
+                                    if auto_dispatch && final_pitch.status == "approved" {
+                                        match crate::cms::dispatch_pitch_to_millwright(&final_pitch)
+                                            .await
+                                        {
+                                            Ok(oid) => {
+                                                dispatched_order = Some(oid);
+                                                if let Ok(Some(updated)) =
+                                                    crate::cms::get_pitch(&final_pitch.id)
+                                                {
+                                                    final_pitch = updated;
+                                                }
+                                            }
+                                            Err(e) => {
+                                                dispatch_err = Some(e.to_string());
+                                            }
+                                        }
+                                    }
+                                    let mut out = serde_json::to_value(&final_pitch)
+                                        .unwrap_or_else(|_| json!({ "id": final_pitch.id }));
+                                    if let Some(oid) = dispatched_order {
+                                        out["dispatched_order_id"] = json!(oid);
+                                    }
+                                    if let Some(err) = dispatch_err {
+                                        out["dispatch_error"] = json!(err);
+                                    }
+                                    Ok(out)
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    tokio::task::spawn_blocking(move || dispatch_publish_tool(&name, &args, &role))
+                        .await
+                        .unwrap_or_else(|e| Err(anyhow::anyhow!("task failed: {e}")))
+                }
             };
             match res {
                 Ok(val) => json!({

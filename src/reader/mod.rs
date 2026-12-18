@@ -92,6 +92,19 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/desk/millwright-status", get(desk_page::millwright_status))
         .route("/desk/style-files", post(desk_page::save_style_files))
         .route(
+            "/desk/pitches",
+            get(|Query(q): Query<cms_admin::PitchesPageQuery>| async move {
+                blocking_render(move || cms_admin::pitches_page(&q.view, &q.msg)).await
+            }),
+        )
+        .route("/desk/pitches/run", post(cms_admin::pitches_run_now))
+        .route("/desk/pitches/{id}/dispatch", post(cms_admin::pitch_dispatch_now))
+        .route("/desk/pitches/{id}/reject", post(cms_admin::pitch_reject_now))
+        .route(
+            "/desk/radar",
+            get(|| async move { blocking_render(|| pulse_page::page(true)).await }),
+        )
+        .route(
             "/desk/edit/{id}",
             get(|Route(id): Route<String>| async move {
                 blocking_render(move || editor_page::edit_article_page(&id)).await
@@ -108,11 +121,7 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/investigate", post(order_investigation))
         .route(
             "/pulse",
-            get(|headers: axum::http::HeaderMap| async move {
-                let srv = config().map(|c| c.server).unwrap_or_default();
-                let is_admin = !srv.public || srv.token.trim().is_empty() || has_admin_auth(&headers, &srv);
-                blocking_render(move || pulse_page::page(is_admin)).await
-            }),
+            get(|| async { axum::response::Redirect::permanent("/desk/radar") }),
         )
         .route("/pulse/like/{id}", post(pulse_page::heart_update))
         .route("/pulse/refresh", post(pulse_page::refresh))
@@ -133,6 +142,14 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             get(agent_api::api_v1_list_sources).post(agent_api::api_v1_upsert_source),
         )
         .route("/api/v1/quotes", post(agent_api::api_v1_upsert_quote))
+        .route(
+            "/api/v1/pitches",
+            get(agent_api::api_v1_list_pitches).post(agent_api::api_v1_record_pitch),
+        )
+        .route(
+            "/api/v1/editorial-context",
+            get(agent_api::api_v1_editorial_context),
+        )
         .route("/llms.txt", get(agent_api::llms_txt))
         .route("/llms-full.txt", get(agent_api::llms_full_txt))
         .route("/api/v1/openapi.json", get(agent_api::api_v1_openapi))
@@ -531,6 +548,9 @@ mod tests {
         assert!(!is_public_read_path("/essays"));
         assert!(!is_public_read_path("/essay/123"));
         assert!(!is_public_read_path("/desk"));
+        assert!(!is_public_read_path("/desk/pitches"));
+        assert!(!is_public_read_path("/desk/radar"));
+        assert!(!is_public_read_path("/pulse"));
         assert!(!is_public_read_path("/desk/media"));
         assert!(!is_public_read_path("/desk/pages"));
         assert!(!is_public_read_path("/desk/redirects"));

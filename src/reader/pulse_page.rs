@@ -96,9 +96,18 @@ pub(super) fn page(is_admin: bool) -> Result<Html<String>> {
         r#"<span class="muted-sm">Мониторинг первоисточников в реальном времени</span>"#.to_owned()
     };
 
+    let nav = cms_admin::cms_nav_bar("/desk/radar");
     let mut s = format!(
-        r##"<div class="pulsebar">
-  <a href="/pulse"><b>Пульс</b></a>
+        r##"<div class="mc-page">
+  <header class="mc-head">
+    <div><span class="mc-kicker">ВНУТРЕННИЙ РАДАР · СЫРОЙ ПОТОК (НЕ ПУБЛИКУЕТСЯ НА САЙТЕ)</span><h1>Радар источников</h1></div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <form method="post" action="/desk/pitches/run" style="margin:0"><button class="btn-primary">Провести планёрку</button></form>
+    </div>
+  </header>
+  {nav}
+<div class="pulsebar">
+  <a href="/desk/radar"><b>Сырой радар</b></a>
   {admin_bar}
 </div>
 <output id="message" aria-live="polite"></output>"##,
@@ -255,7 +264,8 @@ pub(super) fn page(is_admin: bool) -> Result<Html<String>> {
         }
         s.push_str("</div></section>");
     }
-    Ok(shell("Пульс", s))
+    s.push_str("</div>");
+    Ok(shell("Радар источников", s))
 }
 
 pub(super) async fn heart_update(Route(id): Route<String>, Form(a): Form<Action>) -> Response {

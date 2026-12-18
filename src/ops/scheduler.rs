@@ -72,6 +72,11 @@ async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
     let result = traced(kind, async {
         match kind {
             "Пульс" => pulse::sync_seismograph(c).await.map(|_| ()),
+            "Планёрка" => {
+                let oid = cms::trigger_editorial_desk("scheduled", "").await?;
+                info!("cms", "Запущена плановая Редакционная планёрка: {oid}");
+                Ok(())
+            }
             "Отложенные" => {
                 let n = cms::publish_due_scheduled()?;
                 if n > 0 {
@@ -139,6 +144,10 @@ pub fn plan(c: &Config) -> Result<Vec<(&'static str, String)>> {
     let now = Local::now().naive_local();
     let today = now.date().to_string();
     let mut jobs = vec![];
+    if cms::resolve_millwright_url().is_some() {
+        let bucket = (now.hour() / 3) * 3;
+        jobs.push(("Планёрка", format!("desk-{today}-{bucket:02}")));
+    }
     if now.hour() >= 8 {
         jobs.push(("Брифинг", format!("daily-{today}")));
     }
@@ -151,7 +160,7 @@ pub fn plan(c: &Config) -> Result<Vec<(&'static str, String)>> {
     Ok(jobs)
 }
 
-pub const MANUAL: [&str; 4] = ["Пульс", "Брифинг", "Отложенные", "Копия"];
+pub const MANUAL: [&str; 5] = ["Планёрка", "Пульс", "Брифинг", "Отложенные", "Копия"];
 
 /// Ручной запуск задачи CMS в обход паузы и отсрочки после ошибок.
 pub async fn run_now(name: &str) -> Result<()> {

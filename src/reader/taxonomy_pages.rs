@@ -265,39 +265,6 @@ pub(super) fn entities_index_page() -> Result<Html<String>> {
 pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
     let ent = cms::get_entity(slug)?.with_context(|| format!("Сущность '{slug}' не найдена"))?;
     let items = cms::articles_by_entity(&ent.slug, 50)?;
-    let now = pulse::now();
-    let name_low = ent.name.to_lowercase();
-    let wire_hits: Vec<_> = pulse::items(now - 30 * 86400, now + 60)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|w| {
-            let hay = format!("{} {}", w.title, w.text).to_lowercase();
-            if name_low.len() <= 4 {
-                hay.split(|c: char| !c.is_alphanumeric())
-                    .any(|word| word == name_low)
-            } else {
-                hay.contains(&name_low)
-            }
-        })
-        .take(12)
-        .collect();
-    let mut wire_html = String::new();
-    if wire_hits.is_empty() {
-        wire_html.push_str(
-            r#"<p class="muted-sm">Свежих упоминаний в Пульсе за 30 дней не найдено.</p>"#,
-        );
-    } else {
-        for w in &wire_hits {
-            let _ = write!(
-                wire_html,
-                r#"<a class="sig-row" href="{}" target="_blank" rel="noreferrer"><div><b>{}</b><small>{} · {}</small></div></a>"#,
-                esc(&w.url),
-                esc(&w.title),
-                esc(&w.source),
-                esc(&pulse::datetime(w.at)),
-            );
-        }
-    }
     let summary_html = if ent.summary.trim().is_empty() {
         String::new()
     } else {
@@ -343,11 +310,10 @@ pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
   <span class="fmt-pill fmt-deep">{}</span>
   <h1 style="margin:6px 0 4px">{}</h1>
   {summary_html}
-  <div class="dr-stats" style="margin-top:10px"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> фактов</span><span>·</span><span><b>{}</b> упоминаний в Пульсе</span></div>
+  <div class="dr-stats" style="margin-top:10px"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> проверенных фактов</span></div>
 </section>
-<div class="ent-dossier">
+<div class="ent-dossier-single">
   <div><h2>Живые сюжеты и разборы</h2>{}{claims_html}</div>
-  <aside class="ent-wire-col"><div class="ed-kicker"><label>Радар Пульса · 30 дней</label></div><div class="sig-list">{wire_html}</div></aside>
 </div>"#,
         entity_kind_ru(&ent.kind),
         esc(&ent.name),
@@ -357,7 +323,6 @@ pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
             .last()
             .unwrap_or("сюжетов"),
         entity_claims.len(),
-        wire_hits.len(),
         render_summary_list(&items),
     );
     Ok(shell_meta(

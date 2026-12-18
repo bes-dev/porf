@@ -31,78 +31,13 @@ fn snippet(raw: &str, n: usize) -> String {
     )
 }
 
-fn relative_time(at: i64, now: i64) -> String {
-    let diff = (now - at).max(0);
-    if diff < 60 {
-        "сейчас".into()
-    } else if diff < 3600 {
-        format!("{}м", diff / 60)
-    } else if diff < 86400 {
-        format!("{}ч", diff / 3600)
-    } else if diff < 7 * 86400 {
-        format!("{}д", diff / 86400)
-    } else {
-        datetime(at)
-    }
-}
-
-fn kind_label(kind: &str) -> &'static str {
-    match kind {
-        "release" => "Релиз",
-        "paper" => "Наука",
-        "note" => "Заметка",
-        "seismo" => "Seismograph",
-        _ => "Новость",
-    }
-}
-
 pub(super) fn home() -> Result<Html<String>> {
     let c = config()?;
-    let now = pulse::now();
     let today = Local::now().date_naive().to_string();
-    let domain_terms: Vec<String> = {
-        let mut t: Vec<String> = c
-            .domain
-            .tracked_entities
-            .iter()
-            .map(|x| x.trim().to_ascii_lowercase())
-            .filter(|x| !x.is_empty())
-            .collect();
-        for kw in [
-            "ai", "llm", "agent", "codex", "claude", "gemini", "gpt", "mcp", "acp", "vllm",
-            "llama", "qwen", "deepseek", "anthropic", "openai", "deepmind", "huggingface",
-            "arxiv", "transformer", "reasoning", "benchmark", "inference", "sandbox", "prompt",
-            "ии", "агент", "модел",
-        ] {
-            t.push(kw.into());
-        }
-        t
-    };
-    let seismo_signals: Vec<_> = pulse::recent_signals(25, false)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|sig| {
-            let hay = format!("{} {}", sig.title, sig.detail).to_ascii_lowercase();
-            let out_excluded = c.domain.out_of_scope.iter().any(|o| {
-                let k = o.trim().to_ascii_lowercase();
-                !k.is_empty() && hay.contains(&k)
-            });
-            !out_excluded
-                && domain_terms.iter().any(|term| {
-                    if term.len() <= 3 {
-                        hay.split(|ch: char| !ch.is_alphanumeric())
-                            .any(|w| w == term)
-                    } else {
-                        hay.contains(term)
-                    }
-                })
-        })
-        .take(5)
-        .collect();
-
     let stream = cms::list_public_stream(36).unwrap_or_default();
     let all_entities = cms::list_entities(12).unwrap_or_default();
     let latest_digest = cms::list_digests(1).ok().and_then(|mut v| v.pop());
+    let verified_claims = cms::list_claims("verified", "", "", 5).unwrap_or_default();
     let niche_label = if !c.domain.niche.trim().is_empty() {
         c.domain.niche.trim().to_owned()
     } else {
@@ -140,7 +75,7 @@ pub(super) fn home() -> Result<Html<String>> {
     let fp = cms::get_frontpage_config().unwrap_or_default();
     if fp.breaking_active && !fp.breaking_text.trim().is_empty() {
         let href = if fp.breaking_url.trim().is_empty() {
-            "/pulse"
+            "/"
         } else {
             fp.breaking_url.trim()
         };
@@ -425,7 +360,7 @@ pub(super) fn home() -> Result<Html<String>> {
   </div>
   <div class="ed-empty-acts">
     <a class="ed-read-link" href="/entities">Досье ключевых сущностей ({}) →</a>
-    <a class="ed-text-btn" href="/pulse">Сигналы в реальном времени</a>
+    <a class="ed-text-btn" href="/sources">Реестр первоисточников</a>
     <a class="ed-text-btn" href="/charter">Хартия редакции</a>
   </div>
 </section>"#,
@@ -457,20 +392,23 @@ pub(super) fn home() -> Result<Html<String>> {
     }
     s.push_str("</section>");
 
-    // 2. High-Signal Industry Radar (max 5 curated anomalies, full wire lives on /pulse)
-    let _ = write!(
-        s,
-        r#"<section class="sb-block"><div class="ed-kicker"><label>Сигналы отрасли</label><a href="/pulse">Весь Пульс ↗</a></div>"#
-    );
-    if seismo_signals.is_empty() {
-        s.push_str(r#"<p class="sb-note">Критичных аномалий за последние сутки не зафиксировано. Полная лента источников доступна в Пульсе.</p>"#);
+    // 2. Verified Claims Ledger (100% editorially verified facts, zero raw radar noise)
+    s.push_str(r#"<section class="sb-block"><div class="ed-kicker"><label>Проверенные факты</label><a href="/claims">Весь реестр ↗</a></div>"#);
+    if verified_claims.is_empty() {
+        s.push_str(r#"<p class="sb-note">Редакция отбирает только подтверждённые первоисточниками события. Если значимых новостей выше порога нет — лента остаётся чистой.</p>"#);
     } else {
-        for x in &seismo_signals {
-            let href = if x.url.trim().is_empty() {
-                "/pulse#headlines"
-            } else {
-                x.url.trim()
-            };
+        for cl in &verified_claims {
+            let src = cl
+                .quotes
+                .first()
+                .map(|q| format!("{} · Уровень {}", q.source_domain, q.source_tier))
+                .unwrap_or_else(|| "Подтверждённый тезис".into());
+            let href = cl
+                .quotes
+                .first()
+                .map(|q| q.source_url.as_str())
+                .filter(|u| !u.is_empty())
+                .unwrap_or("/claims");
             let target = if href.starts_with("http") {
                 r#" target="_blank" rel="noreferrer""#
             } else {
@@ -478,11 +416,10 @@ pub(super) fn home() -> Result<Html<String>> {
             };
             let _ = write!(
                 s,
-                r#"<a class="sb-sig-item" href="{}"{target}><time>{}</time><b>{}</b><small>{}</small></a>"#,
+                r#"<a class="sb-sig-item" href="{}"{target}><b>{}</b><small>{}</small></a>"#,
                 esc(href),
-                relative_time(x.at, now),
-                esc(&x.title),
-                esc(&cut(&x.detail, 110)),
+                esc(&cut(&cl.statement, 125)),
+                esc(&src),
             );
         }
     }
@@ -567,32 +504,6 @@ pub(super) fn find_more(q: &str, s: &mut String) -> Result<bool> {
             found = true;
         }
     }
-    let now = pulse::now();
-    let mut wire_hits = Vec::new();
-    for item in pulse::items(now - 30 * 86400, now + 60).unwrap_or_default() {
-        let hay = format!("{} {} {}", item.title, item.text, item.source).to_lowercase();
-        if terms.iter().all(|w| hay.contains(w)) {
-            wire_hits.push(item);
-            if wire_hits.len() >= 20 {
-                break;
-            }
-        }
-    }
-    if !wire_hits.is_empty() {
-        s.push_str("<h2>В ленте Пульса</h2>");
-        for item in wire_hits {
-            let _ = write!(
-                s,
-                r#"<a class="row" href="{}" target="_blank" rel="noreferrer"><time>{}</time><div><span>{}</span><h3>{}</h3></div><small>{}</small></a>"#,
-                esc(&item.url),
-                datetime(item.at),
-                esc(&item.source),
-                esc(&item.title),
-                kind_label(&item.kind)
-            );
-        }
-        found = true;
-    }
     Ok(found)
 }
 
@@ -614,7 +525,7 @@ pub(super) fn saved_wire(d: &Connection, s: &mut String) -> Result<bool> {
                 datetime(item.at),
                 esc(&item.source),
                 esc(&item.title),
-                kind_label(&item.kind)
+                esc(&item.kind)
             );
         }
     }

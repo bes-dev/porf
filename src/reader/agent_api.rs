@@ -58,7 +58,7 @@ pub(super) async fn api_v1_openapi() -> Response {
         "info": {
             "title": format!("{} · PorfCMS Agent Publishing API", profile::get().name),
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "Agent-Native Publishing API (mirroring the 39-tool Publishing MCP at POST /mcp/publish). Authenticate with Authorization: Bearer <scoped_token>."
+            "description": "Agent-Native Publishing API (mirroring the 43-tool Publishing MCP at POST /mcp/publish). Authenticate with Authorization: Bearer <scoped_token>."
         },
         "servers": [{ "url": base }],
         "components": {
@@ -72,7 +72,7 @@ pub(super) async fn api_v1_openapi() -> Response {
             "/llms-full.txt": { "get": { "summary": "AI-readable full text of recent published articles" } },
             "/a/{slug}.md": { "get": { "summary": "Pure Markdown story with YAML frontmatter and verbatim sources (alias /s/{slug}.md)" } },
             "/mcp/read": { "post": { "summary": "Public read-only Reader MCP (JSON-RPC 2.0) for external AI citation of verified Claims & Stories" } },
-            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (39 tools, RBAC & Epistemic Gatekeeper enforced)" } },
+            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (43 tools, RBAC, Assignment Desk & Epistemic Gatekeeper enforced)" } },
             "/api/v1/charter": { "get": { "summary": "Machine-readable vertical Domain Charter, autonomy policy & Taste Loop lessons" } },
             "/api/v1/claims": {
                 "get": { "summary": "Query the verified Claim Graph (?status=&entity=&q=&limit=30)" },
@@ -720,6 +720,67 @@ pub(super) async fn api_v1_upsert_quote(axum::Json(b): axum::Json<V1UpsertQuoteB
     {
         Ok(Ok(q)) => (StatusCode::CREATED, axum::Json(q)).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1PitchesQuery {
+    decision: String,
+    status: String,
+    limit: Option<usize>,
+}
+
+pub(super) async fn api_v1_list_pitches(
+    Query(q): Query<V1PitchesQuery>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        cms::list_pitches(&q.decision, &q.status, q.limit.unwrap_or(60))
+    })
+    .await
+    {
+        Ok(Ok(list)) => axum::Json(list).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn api_v1_record_pitch(
+    headers: axum::http::HeaderMap,
+    axum::Json(input): axum::Json<cms::PitchInput>,
+) -> Response {
+    let role = caller_role(&headers);
+    if !cms::role_can_publish(&role) {
+        return (
+            StatusCode::FORBIDDEN,
+            format!("Роль '{role}' не может фиксировать решения Планёрки"),
+        )
+            .into_response();
+    }
+    match tokio::task::spawn_blocking(move || cms::record_pitch(input)).await {
+        Ok(Ok(p)) => (StatusCode::CREATED, axum::Json(p)).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct V1EditorialContextQuery {
+    window_hours: Option<i64>,
+    limit: Option<usize>,
+}
+
+pub(super) async fn api_v1_editorial_context(
+    Query(q): Query<V1EditorialContextQuery>,
+) -> Response {
+    let wh = q.window_hours.unwrap_or(48).clamp(1, 168);
+    let lim = q.limit.unwrap_or(45).clamp(1, 80);
+    let cands = cms::fetch_seismograph_candidates(wh, lim).await;
+    match tokio::task::spawn_blocking(move || cms::build_editorial_context(wh, cands)).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

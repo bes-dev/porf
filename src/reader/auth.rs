@@ -120,7 +120,6 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
     matches!(
         path,
         "/" | "/section"
-            | "/pulse"
             | "/search"
             | "/tags"
             | "/authors"
