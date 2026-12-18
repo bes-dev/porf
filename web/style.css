@@ -514,13 +514,18 @@ a.sc-ent:hover{color:var(--accent);border-bottom-color:var(--accent)}
 .block-editor-bar{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
 .block-editor-bar select{padding:5px 8px;font-size:13px;border-radius:4px}
 .block-editor-bar input{flex:1 1 200px;padding:5px 9px;font-size:13.5px;border-radius:4px}
-.mw-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px}
+.mw-summary{font:500 13px/1.4 var(--sans);padding:8px 12px;border:1px solid var(--line);border-left:3px solid var(--line-strong);margin-bottom:10px;background:var(--surface-2)}
+.mw-summary.is-running{border-left-color:var(--accent)}
+.mw-summary.is-done{border-left-color:var(--ok)}
+.mw-summary.is-error{border-left-color:var(--live)}
+.mw-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:8px}
 .mw-card{border:1px solid var(--line);border-left:3px solid var(--line-strong);padding:10px 12px;background:var(--surface)}
 .mw-card.is-running{border-left-color:var(--accent)}
 .mw-card.is-done{border-left-color:var(--ok)}
 .mw-card.is-error{border-left-color:var(--live)}
 .mw-card b{display:block;font-size:13.5px;margin-bottom:3px}
 .mw-card small{display:block;font:500 11.5px/1.35 var(--mono);color:var(--muted)}
+.mw-err{margin-top:5px;font:500 12px/1.35 var(--mono);color:var(--live)}
 
 /* 2-Column Editorial Story Reading Layout (Main Column + Hairline Margin Rail) */
 .story-shell{display:grid;grid-template-columns:minmax(0,720px) 270px;justify-content:center;gap:42px;align-items:start;margin:18px auto 32px}

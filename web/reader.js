@@ -125,8 +125,8 @@ document.querySelectorAll('form[data-ajax-sub]').forEach(f=>{
  };
 });
 
-// 6. PorfCMS Editorial Command Center (/desk)
-if($('.cabinet')){
+// 6. PorfCMS Editorial Command Center (/desk, /desk/content, /desk/settings)
+if($('.cabinet')||$('.mc-page')){
  const fmtAgo=ts=>{if(!ts)return 'ещё не запускалась';const d=Math.max(0,Math.floor(Date.now()/1000-ts));if(d<60)return 'только что';if(d<3600)return Math.floor(d/60)+' мин назад';if(d<86400)return Math.floor(d/3600)+' ч назад';return Math.floor(d/86400)+' дн назад'};
  const cleanErr=raw=>{
   if(!raw)return '';
@@ -308,37 +308,64 @@ if($('.cabinet')){
   const box=$('#mc-millwright-box');
   if(!box)return;
   const escHtml=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const stageRu={
+   ingest:'Подготовка',
+   assignment_meeting:'Планёрка (отбор тем)',
+   domain_triage:'Проверка первоисточника',
+   triage_gate:'Фильтр качества',
+   publish_or_update:'Написание и публикация колонки',
+   field_report:'Сбор досье и цитат',
+   opposite_sides:'Дистилляция тезиса',
+   draft_semaform:'Написание эссе',
+   reality_check:'Фактчекинг и линтер',
+   revise_draft:'Доработка текста',
+   editor_signoff:'Ждёт утверждения редактора',
+   publish:'Публикация',
+   done:'Завершено'
+  };
+  const statusRu={running:'В работе',in_progress:'В работе',queued:'В очереди',done:'Готово',completed:'Готово',error:'Ошибка',failed:'Ошибка',waiting:'Ждёт решения'};
   try{
    const d=await (await fetch('/desk/millwright-status')).json();
    const mwLink=$('#mc-mw-link');
    if(mwLink&&d.base){mwLink.href=d.base;mwLink.target='_blank';mwLink.rel='noreferrer'}
    if(!d.connected){
-    box.innerHTML='<p class="muted-sm">Millwright не отвечает ('+escHtml(d.base||'http://127.0.0.1:7420')+'). Проверьте службу <code>mill serve</code>.</p>';
+    box.innerHTML='<p class="mw-err">Millwright не отвечает ('+escHtml(d.base||'http://127.0.0.1:7420')+'). Проверьте службу <code>mill serve</code>.</p>';
     return;
    }
-   const orders=(d.orders||[]).slice(0,6);
-   const runs=(d.runs||[]).slice(0,6);
+   const orders=(d.orders||[]).slice(0,8);
+   const runs=d.runs||[];
+   const runById=Object.fromEntries(runs.map(r=>[r.run_id,r]));
    if(!orders.length&&!runs.length){
-    box.innerHTML='<p class="muted-sm">Millwright подключён и ожидает сигналы или заявки редакции.</p>';
+    box.innerHTML='<p class="muted-sm">Millwright подключён и свободен — ожидает следующую планёрку или заказ.</p>';
     return;
+   }
+   const activeCnt=orders.filter(o=>o.status==='running'||o.status==='in_progress'||o.status==='queued').length;
+   const lastErr=orders.find(o=>o.status==='error'||o.status==='failed');
+   let summary='';
+   if(activeCnt>0){
+    summary='<div class="mw-summary is-running"><b>● В работе сейчас: '+activeCnt+'</b> · обновляется каждые 10 сек</div>';
+   }else if(lastErr&&orders[0]===lastErr){
+    summary='<div class="mw-summary is-error"><b>▲ Последний запуск завершился ошибкой</b> ('+fmtAgo(lastErr.updated_at)+')</div>';
+   }else{
+    summary='<div class="mw-summary is-done"><b>✓ Редакция свободна</b> · ждёт следующую плановую планёрку (раз в 3 ч) или ручной запуск</div>';
    }
    const statusCls=st=>st==='running'||st==='in_progress'?'is-running':st==='done'||st==='completed'?'is-done':st==='error'||st==='failed'?'is-error':'';
-   let html='<div class="mw-strip">';
-   for(const o of orders){
-    const st=o.status||'queued';
-    const detail=o.note||o.error||'';
-    html+='<div class="mw-card '+statusCls(st)+'"><b>'+escHtml(o.title||o.graph_id)+'</b><small>'+escHtml(o.graph_id)+' · '+escHtml(st)+(detail?' · '+escHtml(cleanErr(detail)):'')+'</small></div>';
-   }
-   if(!orders.length){
-    for(const r of runs){
-     const st=r.status||'running';
-     html+='<div class="mw-card '+statusCls(st)+'"><b>'+escHtml(r.title||r.graph_id)+'</b><small>'+escHtml(r.state||'')+' · '+escHtml(st)+(r.tokens?' · '+r.tokens+' tok':'')+'</small></div>';
-    }
+   let html=summary+'<div class="mw-strip">';
+   for(const o of orders.slice(0,6)){
+    const run=o.assigned_run_id?runById[o.assigned_run_id]:null;
+    const st=(run&&run.status)||o.status||'queued';
+    const stageKey=run&&run.state?run.state:'';
+    const stageLbl=stageRu[stageKey]||stageKey;
+    const ts=(run&&run.updated_at)||o.updated_at||o.created_at;
+    const steps=run&&run.requests?run.requests+' шагов':'';
+    const errText=(st==='error'||st==='failed')?(o.note||o.error||(run&&run.note)||''):'';
+    const meta=[statusRu[st]||st,stageLbl,steps,ts?fmtAgo(ts):''].filter(Boolean).join(' · ');
+    html+='<div class="mw-card '+statusCls(st)+'"><b>'+escHtml(o.title||o.graph_id)+'</b><small>'+escHtml(meta)+'</small>'+(errText?'<div class="mw-err">'+escHtml(cleanErr(errText))+'</div>':'')+'</div>';
    }
    html+='</div>';
    box.innerHTML=html;
   }catch{
-   box.innerHTML='<p class="muted-sm">Не удалось получить статус Millwright.</p>';
+   box.innerHTML='<p class="mw-err">Не удалось получить диагностику Millwright.</p>';
   }
  }
 
