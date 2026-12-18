@@ -92,6 +92,14 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/desk/millwright-status", get(desk_page::millwright_status))
         .route("/desk/style-files", post(desk_page::save_style_files))
         .route(
+            "/desk/content",
+            get(|| async { blocking_render(cms_admin::content_page).await }),
+        )
+        .route(
+            "/desk/settings",
+            get(|| async { blocking_render(cms_admin::settings_page).await }),
+        )
+        .route(
             "/desk/pitches",
             get(|Query(q): Query<cms_admin::PitchesPageQuery>| async move {
                 blocking_render(move || cms_admin::pitches_page(&q.view, &q.msg)).await
@@ -548,6 +556,8 @@ mod tests {
         assert!(!is_public_read_path("/essays"));
         assert!(!is_public_read_path("/essay/123"));
         assert!(!is_public_read_path("/desk"));
+        assert!(!is_public_read_path("/desk/content"));
+        assert!(!is_public_read_path("/desk/settings"));
         assert!(!is_public_read_path("/desk/pitches"));
         assert!(!is_public_read_path("/desk/radar"));
         assert!(!is_public_read_path("/pulse"));

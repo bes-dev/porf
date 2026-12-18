@@ -7,24 +7,22 @@
 use super::*;
 
 pub(super) fn cms_nav_bar(active: &str) -> String {
+    let section = match active {
+        "/desk" => "/desk",
+        "/desk/pitches" => "/desk/pitches",
+        "/desk/content" | "/desk/frontpage" | "/desk/media" | "/desk/pages" => "/desk/content",
+        _ => "/desk/settings",
+    };
     let links = [
-        ("/desk", "Центр"),
+        ("/desk", "Пульт"),
         ("/desk/pitches", "Планёрка"),
-        ("/desk/radar", "Радар"),
-        ("/desk/frontpage", "Главная"),
-        ("/desk/taxonomy", "Таксономия"),
-        ("/desk/media", "Медиатека"),
-        ("/desk/pages", "Страницы"),
-        ("/desk/redirects", "Редиректы"),
-        ("/desk/newsletters", "Рассылки"),
-        ("/desk/webhooks", "Вебхуки"),
-        ("/desk/access", "Доступ и аудит"),
-        ("/journal", "Логи"),
+        ("/desk/content", "Материалы"),
+        ("/desk/settings", "Настройки"),
     ];
     let items: String = links
         .iter()
         .map(|(href, label)| {
-            let cls = if *href == active {
+            let cls = if *href == section {
                 "cab-jump is-active"
             } else {
                 "cab-jump"
@@ -33,6 +31,277 @@ pub(super) fn cms_nav_bar(active: &str) -> String {
         })
         .collect();
     format!(r#"<nav class="mc-head-actions cms-subnav" aria-label="Разделы кабинета">{items}</nav>"#)
+}
+
+// =============================== /desk/content (Unified Content Hub) ===============================
+
+pub(super) fn content_page() -> Result<Html<String>> {
+    let d = db()?;
+    let fp = cms::get_frontpage_config().unwrap_or_default();
+    let mut st = d.prepare(
+        "SELECT id, slug, section, title, status, format, significance, hero_media, updated_ts
+         FROM articles
+         ORDER BY CASE status WHEN 'review' THEN 0 WHEN 'draft' THEN 1 WHEN 'scheduled' THEN 2 WHEN 'published' THEN 3 ELSE 4 END, updated_ts DESC
+         LIMIT 80",
+    )?;
+    struct ContentRow {
+        id: String,
+        slug: String,
+        section: String,
+        title: String,
+        status: String,
+        format: String,
+        sig: f64,
+        hero_media: String,
+        updated_ts: i64,
+    }
+    let rows_data: Vec<ContentRow> = st
+        .query_map([], |r| {
+            Ok(ContentRow {
+                id: r.get(0)?,
+                slug: r.get(1)?,
+                section: r.get(2)?,
+                title: r.get(3)?,
+                status: r.get(4)?,
+                format: r.get(5)?,
+                sig: r.get(6)?,
+                hero_media: r.get(7)?,
+                updated_ts: r.get(8)?,
+            })
+        })?
+        .flatten()
+        .collect();
+
+    let mut rows = String::new();
+    for row in &rows_data {
+        let ContentRow {
+            id,
+            slug,
+            section,
+            title,
+            status,
+            format,
+            sig,
+            hero_media,
+            updated_ts,
+        } = row;
+        let st_badge = match status.as_str() {
+            "published" => r#"<span class="fmt-pill fmt-living">На сайте</span>"#,
+            "review" => r#"<span class="fmt-pill fmt-deep">На ревью</span>"#,
+            "scheduled" => r#"<span class="fmt-pill fmt-signal">Отложен</span>"#,
+            "archived" => r#"<span class="fmt-pill">Архив</span>"#,
+            _ => r#"<span class="fmt-pill">Черновик</span>"#,
+        };
+        let is_hero = if fp.hero_article_id == *id {
+            r#" <span class="fmt-pill fmt-signal">Главный</span>"#
+        } else {
+            ""
+        };
+        let thumb = if hero_media.trim().is_empty() {
+            r#"<span class="muted-sm">—</span>"#.to_owned()
+        } else {
+            let src = if hero_media.starts_with('/') || hero_media.starts_with("http") {
+                hero_media.clone()
+            } else {
+                format!("/media/{hero_media}")
+            };
+            format!(
+                r#"<img src="{}" alt="" style="width:56px;height:36px;object-fit:cover;border-radius:3px;border:1px solid var(--line)">"#,
+                esc(&src)
+            )
+        };
+        let fmt_lbl = cms::format_label_ru(format);
+        let norm_sig = cms::normalize_significance(*sig);
+        let sig_txt = if norm_sig > 0.0 {
+            format!("M {norm_sig:.1}")
+        } else {
+            "—".into()
+        };
+        let when = if *updated_ts > 0 {
+            pulse::datetime(*updated_ts)
+        } else {
+            "—".into()
+        };
+        let view_href = if !slug.is_empty() {
+            format!("/a/{slug}")
+        } else {
+            format!("/read/{id}")
+        };
+        let pub_btn = if status != "published" {
+            format!(
+                r#"<form method="post" action="/desk/approve/{id}" style="display:inline;margin:0"><button class="btn-sm btn-primary">Опубликовать</button></form> "#,
+                id = esc(id)
+            )
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            rows,
+            r#"<tr>
+  <td>{thumb}</td>
+  <td>{st_badge}{is_hero}</td>
+  <td><a href="/desk/edit/{id}"><b>{}</b></a><br><span class="muted-sm">{} · {fmt_lbl} · {sig_txt} · {when}</span></td>
+  <td class="jn-acts">{pub_btn}<a class="btn-sm" href="/desk/edit/{id}">Редактор</a> <a class="btn-sm" href="{view}" target="_blank">Открыть ↗</a></td>
+</tr>"#,
+            esc(title),
+            esc(section),
+            id = esc(id),
+            view = esc(&view_href),
+        );
+    }
+    if rows.is_empty() {
+        rows = r#"<tr><td colspan="4" class="muted-sm">Материалов пока нет. Перейдите в «Планёрку», чтобы выбрать первые темы.</td></tr>"#.to_owned();
+    }
+
+    let digests = cms::list_digests(5).unwrap_or_default();
+    let dig_info = if let Some(d) = digests.first() {
+        format!(
+            r#"Последний брифинг: <a href="/digest/{}" target="_blank">{}</a> ({})"#,
+            esc(&d.slug),
+            esc(&d.title),
+            i18n::plural(d.article_ids.len(), ["сюжет", "сюжета", "сюжетов"])
+        )
+    } else {
+        "Утренний брифинг ещё не собирался.".into()
+    };
+
+    let nav = cms_nav_bar("/desk/content");
+    let body = format!(
+        r#"<div class="mc-page">
+  <header class="mc-head">
+    <div><span class="mc-kicker">МАТЕРИАЛЫ И ВИТРИНА</span><h1>Материалы ({})</h1></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button type="button" class="btn-primary" id="mc-build-btn">Собрать брифинг</button>
+      <a class="btn-sm" href="/desk/frontpage">Витрина главной</a>
+      <a class="btn-sm" href="/desk/media">Медиатека</a>
+      <a class="btn-sm" href="/desk/pages">Страницы</a>
+    </div>
+  </header>
+  {nav}
+  <output id="signal" class="mc-toast" role="status"></output>
+  <p class="muted-sm" style="margin:6px 0 12px">{dig_info}</p>
+  <section class="cab-card">
+    <div class="jn-scroll"><table class="jn-table"><thead><tr><th>Обложка</th><th>Статус</th><th>Материал</th><th>Действия</th></tr></thead><tbody>{rows}</tbody></table></div>
+  </section>
+</div>"#,
+        rows_data.len()
+    );
+    Ok(shell("Материалы", body))
+}
+
+// =============================== /desk/settings (Unified Settings & Tools) ===============================
+
+pub(super) fn settings_page() -> Result<Html<String>> {
+    let c = config()?;
+    let (voice_md, examples_md) = voice::style_files();
+    let voice_esc = esc(&voice_md);
+    let examples_esc = esc(&examples_md);
+    let config_esc = esc(&fs::read_to_string("magazine.toml").unwrap_or_default());
+
+    let taste_diffs = cms::list_taste_diffs(12).unwrap_or_default();
+    let feedback_rows = memory::list_feedback(20).unwrap_or_default();
+    let mut fb_html = String::new();
+    for td in &taste_diffs {
+        let text = if !td.extracted_rule.trim().is_empty() {
+            td.extracted_rule.clone()
+        } else {
+            format!("Правка сюжета {} ({})", td.story_id, pulse::datetime(td.created_at))
+        };
+        let _ = write!(
+            fb_html,
+            r#"<div class="fb-row"><div><span class="fb-tag">Правило вкуса</span><p>{}</p></div></div>"#,
+            esc(&text),
+        );
+    }
+    for item in feedback_rows {
+        let badge = if item.kind == "exemplar" { "Эталон" } else { "Урок" };
+        let body = if item.kind == "exemplar" {
+            cut(&item.excerpt, 180)
+        } else {
+            item.note.clone()
+        };
+        let _ = write!(
+            fb_html,
+            r#"<div class="fb-row"><div><span class="fb-tag">{badge}</span><p>{}</p></div><button type="button" class="btn-sm" data-del-fb="{}">Удалить</button></div>"#,
+            esc(&body),
+            item.id
+        );
+    }
+    if fb_html.is_empty() {
+        fb_html = r#"<p class="muted-sm">Пока пусто. Отклоняйте ненужные питчи в «Планёрке» с причиной — правила вкуса накопятся здесь автоматически.</p>"#.to_owned();
+    }
+
+    let seismo_status = match c.pulse.as_ref().map(|p| p.seismograph_url.trim()) {
+        Some(u) if !u.is_empty() => format!("Подключён ({u})"),
+        _ => "Не задан".into(),
+    };
+    let sub_cnt = delivery::subscriber_count();
+    let nav = cms_nav_bar("/desk/settings");
+    let body = format!(
+        r#"<div class="mc-page">
+  <header class="mc-head">
+    <div><span class="mc-kicker">НАСТРОЙКИ И ИНСТРУМЕНТЫ</span><h1>Настройки издания</h1></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn-sm" data-control="backup">Сделать бэкап БД</button>
+    </div>
+  </header>
+  {nav}
+  <output id="signal" class="mc-toast" role="status"></output>
+
+  <section class="cab-card">
+    <h3 style="margin-top:0">Инструменты редакции и интеграции</h3>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin-top:10px">
+      <a class="cab-card" href="/desk/radar" style="padding:12px;text-decoration:none;display:block"><b>Радар источников ↗</b><br><span class="muted-sm">Сырой поток Seismograph</span></a>
+      <a class="cab-card" href="/desk/taxonomy" style="padding:12px;text-decoration:none;display:block"><b>Таксономия ↗</b><br><span class="muted-sm">Авторы, серии, теги</span></a>
+      <a class="cab-card" href="/desk/newsletters" style="padding:12px;text-decoration:none;display:block"><b>Рассылки ↗</b><br><span class="muted-sm">Подписчиков: {sub_cnt}</span></a>
+      <a class="cab-card" href="/desk/webhooks" style="padding:12px;text-decoration:none;display:block"><b>Вебхуки ↗</b><br><span class="muted-sm">Связь с Millwright</span></a>
+      <a class="cab-card" href="/desk/access" style="padding:12px;text-decoration:none;display:block"><b>Доступ и аудит ↗</b><br><span class="muted-sm">API-токены и журнал</span></a>
+      <a class="cab-card" href="/desk/redirects" style="padding:12px;text-decoration:none;display:block"><b>Редиректы ↗</b><br><span class="muted-sm">301/302 правила</span></a>
+      <a class="cab-card" href="/journal" style="padding:12px;text-decoration:none;display:block"><b>Логи и метрики ↗</b><br><span class="muted-sm">Системный журнал</span></a>
+    </div>
+  </section>
+
+  <div class="cab-two-col" style="margin-top:16px">
+    <section class="cab-card">
+      <div class="cab-card-head"><h3>Голос редакции</h3><small>Передаётся агентам через MCP</small></div>
+      <form id="style-files-form" action="/desk/style-files" class="cab-form">
+        <label>Памятка стиля (docs/voice.md)</label>
+        <textarea name="voice" class="code-ta" rows="9">{voice_esc}</textarea>
+        <label>Эталонные примеры (docs/examples.md)</label>
+        <textarea name="examples" class="code-ta" rows="9">{examples_esc}</textarea>
+        <button class="btn-primary">Сохранить стиль</button>
+        <output id="style-files-out"></output>
+      </form>
+    </section>
+
+    <section class="cab-card">
+      <div class="cab-card-head"><h3>Память вкуса редакции</h3></div>
+      <div id="feedback-list">{fb_html}</div>
+    </section>
+  </div>
+
+  <details class="cab-card" style="margin-top:16px">
+    <summary style="cursor:pointer;font-weight:600">Конфигурация magazine.toml (продвинутое)</summary>
+    <p class="mono-sm" style="margin-top:8px">Проверяется перед сохранением; резервная копия пишется в var/backups.</p>
+    <form action="/desk/config" class="cab-form">
+      <textarea name="toml" class="code-ta" rows="24" spellcheck="false">{config_esc}</textarea>
+      <button class="btn-primary">Проверить и сохранить</button>
+      <output></output>
+    </form>
+  </details>
+
+  <details class="cab-card" style="margin-top:12px">
+    <summary style="cursor:pointer;font-weight:600">API, MCP и внешние шлюзы</summary>
+    <dl class="sys-dl" style="margin-top:10px">
+      <dt>Publishing MCP</dt><dd><code>POST /mcp/publish</code> (44 инструмента, RBAC + Epistemic Gatekeeper)</dd>
+      <dt>Reader MCP</dt><dd><code>POST /mcp/read</code> (5 read-only инструментов для внешних ИИ)</dd>
+      <dt>Seismograph</dt><dd>{seismo_status}</dd>
+      <dt>OpenAPI и индексы</dt><dd><a href="/api/v1/openapi.json">OpenAPI ↗</a> · <a href="/llms.txt">llms.txt ↗</a> · <a href="/feed.xml">RSS ↗</a> · <a href="/sitemap.xml">Sitemap ↗</a></dd>
+    </dl>
+  </details>
+</div>"#
+    );
+    Ok(shell("Настройки", body))
 }
 
 // =============================== /desk/frontpage ===============================
