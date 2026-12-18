@@ -182,10 +182,77 @@ pub fn get_article_entities(article_id: &str) -> Result<Vec<EntityRecord>> {
     Ok(rows)
 }
 
+pub fn ensure_tracked_entities_seeded() {
+    let Ok(c) = config() else {
+        return;
+    };
+    if c.domain.tracked_entities.is_empty() {
+        return;
+    }
+    let Ok(d) = db() else {
+        return;
+    };
+    let existing: i64 = d
+        .query_row("SELECT COUNT(*) FROM entities", [], |r| r.get(0))
+        .unwrap_or(0);
+    if existing > 0 {
+        return;
+    }
+    drop(d);
+    for raw in &c.domain.tracked_entities {
+        let name = raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let low = name.to_ascii_lowercase();
+        let (kind, summary) = match low.as_str() {
+            "openai" => (
+                "company",
+                "Исследовательская лаборатория и разработчик моделей семейства GPT/Codex и агентных API.",
+            ),
+            "anthropic" => (
+                "company",
+                "Исследовательская компания, создатель моделей Claude, протокола MCP и инструментов Claude Code.",
+            ),
+            "google deepmind" | "deepmind" => (
+                "company",
+                "Исследовательское подразделение Google: модели Gemini, рассуждения, безопасность и мультиагентные системы.",
+            ),
+            "vllm" => (
+                "repo",
+                "Высокопроизводительный движок инференса открытых LLM с PagedAttention и непрерывным батчингом.",
+            ),
+            "llama.cpp" => (
+                "repo",
+                "Локальный рантайм инференса квантованных LLM на CPU/GPU на C/C++.",
+            ),
+            "mcp" => (
+                "protocol",
+                "Model Context Protocol — открытый стандарт подключения инструментов и источников данных к ИИ-агентам.",
+            ),
+            "acp" => (
+                "protocol",
+                "Agent Client Protocol — открытый протокол взаимодействия редакторов и оркестраторов с агентными рантаймами.",
+            ),
+            "qwen" => (
+                "model",
+                "Семейство открытых языковых и кодовых моделей Alibaba Qwen.",
+            ),
+            "deepseek" => (
+                "model",
+                "Семейство открытых моделей рассуждения и MoE-архитектур DeepSeek.",
+            ),
+            _ => ("concept", "Ключевая сущность в фокусе мониторинга редакции."),
+        };
+        let _ = upsert_entity(&slugify(name), name, kind, summary);
+    }
+}
+
 pub fn list_entities(limit: usize) -> Result<Vec<EntityRecord>> {
+    ensure_tracked_entities_seeded();
     let d = db()?;
     let mut st = d.prepare(
-        "SELECT e.slug, e.name, e.kind, e.summary, e.updated_at, COUNT(ae.article_id) AS cnt
+        "SELECT e.slug, e.name, e.kind, e.summary, e.updated_at, COUNT(a.id) AS cnt
          FROM entities e
          LEFT JOIN article_entities ae ON ae.entity_slug = e.slug
          LEFT JOIN articles a ON a.id = ae.article_id AND a.status = 'published'
@@ -313,7 +380,7 @@ pub fn append_story_update(
         !hl.is_empty() && !bd.is_empty(),
         "Укажите headline и body обновления"
     );
-    let (num, mut issue, prev) =
+    let (num, issue, mut a) =
         find_article(article_id)?.with_context(|| format!("Сюжет '{article_id}' не найден"))?;
     let cur_ver = article_version(article_id)?;
     if let Some(exp) = expected_version {
@@ -322,9 +389,8 @@ pub fn append_story_update(
             "Конфликт версий: ожидалась v{exp}, актуальная v{cur_ver}"
         );
     }
-    let old_raw = serde_json::to_string(&issue)?;
     let d = db()?;
-    let _ = save_revision(&d, num, &prev, &format!("Апдейт сюжета: {}", cut(hl, 80)));
+    let _ = save_revision(&d, num, &a, &format!("Апдейт сюжета: {}", cut(hl, 80)));
     drop(d);
 
     let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
@@ -335,38 +401,34 @@ pub fn append_story_update(
         body: cut(bd, 2000),
         source_url: source_url.trim().to_owned(),
     };
-    let mut final_slug = prev.effective_slug();
-    let mut final_status = crate::cms::normalize_status(&prev.status).to_owned();
-    if let Some(a) = issue.articles.iter_mut().find(|a| a.id == article_id) {
-        a.updates.insert(0, upd);
-        if a.updates.len() > 40 {
-            a.updates.truncate(40);
-        }
-        if a.format.is_empty() || a.format == "signal" {
-            a.format = "story".into();
-        }
-        if let Some(sig) = new_significance {
-            a.significance = sig.clamp(0.0, 10.0);
-        }
-        if let Some(bullets) = new_tldr
-            && !bullets.is_empty()
-        {
-            a.tldr = bullets;
-        }
-        if !source_url.trim().is_empty() && !a.sources.iter().any(|s| s.url == source_url.trim()) {
-            a.sources.push(Source {
-                id: digest(source_url.trim()),
-                title: cut(hl, 120),
-                url: source_url.trim().to_owned(),
-                date: Local::now().date_naive().to_string(),
-                text: cut(bd, 400),
-            });
-        }
-        a.updated_at = now_str;
-        final_slug = a.effective_slug();
-        final_status = crate::cms::normalize_status(&a.status).to_owned();
+    a.updates.insert(0, upd);
+    if a.updates.len() > 40 {
+        a.updates.truncate(40);
     }
-    super::agent::save_issue_for_cms(num, Some(&old_raw), &issue)?;
+    if a.format.is_empty() || a.format == "signal" {
+        a.format = "story".into();
+    }
+    if let Some(sig) = new_significance {
+        a.significance = sig.clamp(0.0, 10.0);
+    }
+    if let Some(bullets) = new_tldr
+        && !bullets.is_empty()
+    {
+        a.tldr = bullets;
+    }
+    if !source_url.trim().is_empty() && !a.sources.iter().any(|s| s.url == source_url.trim()) {
+        a.sources.push(Source {
+            id: digest(source_url.trim()),
+            title: cut(hl, 120),
+            url: source_url.trim().to_owned(),
+            date: Local::now().date_naive().to_string(),
+            text: cut(bd, 400),
+        });
+    }
+    a.updated_at = now_str;
+    let final_slug = a.effective_slug();
+    let final_status = crate::cms::normalize_status(&a.status).to_owned();
+    crate::store::save_single_article(&issue.date, &a)?;
     let next_ver = cur_ver + 1;
     let _ = db()?.execute(
         "UPDATE articles SET version=?1, updated_ts=?2 WHERE id=?3",

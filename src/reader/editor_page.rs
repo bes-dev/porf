@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
-    let Some((num, _issue, article)) = find_article(id)? else {
+    let Some((_num, _issue, article)) = find_article(id)? else {
         bail!("Статья '{id}' не найдена");
     };
     let blocks_json = serde_json::to_string_pretty(&article.story.blocks)?;
@@ -159,8 +159,8 @@ pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
         r###"<div class="cabinet">
   <header class="mc-head">
     <div class="mc-head-left">
-      <h1>Редактор статьи</h1>
-      <span class="mc-badge is-muted">Выпуск № {num:03} · {cur_status}</span>
+      <h1>Редактор сюжета</h1>
+      <span class="mc-badge is-muted">{cur_status}</span>
     </div>
     <div class="mc-head-actions">
       <a class="cab-jump" href="/a/{slug_esc}">← К статье (/a/{slug_esc})</a>
@@ -201,10 +201,19 @@ pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
         <div><label>SEO Title</label><input name="seo_title" maxlength="240" value="{seo_t_esc}"></div>
         <div><label>SEO Description</label><input name="seo_description" maxlength="320" value="{seo_d_esc}"></div>
       </div>
-      <label>Блоки статьи (JSON) и живой предпросмотр</label>
-      <div style="display:grid;grid-template-columns:1.15fr 0.85fr;gap:12px;align-items:start">
-        <textarea id="blocks-ta" name="blocks_json" class="code-ta" rows="22" spellcheck="false" required>{blocks_esc}</textarea>
-        <div id="live-preview" class="box" style="margin:0;max-height:460px;overflow:auto;font-size:14px"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
+        <label>Секции сюжета (визуальный редактор — правки обучают стиль редакции)</label>
+        <button type="button" class="btn-sm" id="add-block-btn">+ Добавить секцию</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1.15fr 0.85fr;gap:14px;align-items:start">
+        <div>
+          <div id="visual-blocks" class="block-editor-list"></div>
+          <details style="margin-top:10px">
+            <summary style="cursor:pointer;font-size:12.5px;color:var(--muted)">Расширенный режим (сырой JSON блоков)</summary>
+            <textarea id="blocks-ta" name="blocks_json" class="code-ta" rows="16" spellcheck="false" required style="margin-top:6px">{blocks_esc}</textarea>
+          </details>
+        </div>
+        <div id="live-preview" class="box" style="margin:0;max-height:560px;overflow:auto;font-size:14px"></div>
       </div>
       <label>Пометка об исправлении (необязательно — будет видна читателям как прозрачный changelog)</label>
       <input name="correction" maxlength="400" placeholder="Например: Уточнена формулировка в абзаце 3 по данным первоисточника">
@@ -248,15 +257,80 @@ const EDIT_PREVIEW_JS: &str = r###"<script>
   const ta = document.getElementById('blocks-ta');
   const pv = document.getElementById('live-preview');
   const esc = s => String(s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const vb = document.getElementById('visual-blocks');
+  const KINDS = [
+    ['news','Факты (news)'],
+    ['view','Анализ (view)'],
+    ['opposite','Другой ракурс (opposite)'],
+    ['doubt','Сомнения (doubt)'],
+    ['update','Обновление (update)'],
+    ['text','Текст (text)'],
+    ['quote','Цитата (quote)'],
+    ['code','Код (code)'],
+    ['image','Картинка (image)']
+  ];
+  let blocks = [];
+  try { blocks = JSON.parse(ta.value); } catch { blocks = []; }
+  function syncToTextarea(){
+    ta.value = JSON.stringify(blocks, null, 2);
+    renderPreview();
+  }
+  function renderVisual(){
+    if(!vb) return;
+    vb.innerHTML = '';
+    blocks.forEach((b, idx) => {
+      const card = document.createElement('div');
+      card.className = 'block-editor-card';
+      const bar = document.createElement('div');
+      bar.className = 'block-editor-bar';
+      const sel = document.createElement('select');
+      for(const [k, lbl] of KINDS){
+        const o = document.createElement('option');
+        o.value = k; o.textContent = lbl;
+        if((b.kind||'text') === k) o.selected = true;
+        sel.appendChild(o);
+      }
+      sel.onchange = () => { b.kind = sel.value; syncToTextarea(); };
+      const hd = document.createElement('input');
+      hd.placeholder = 'Подзаголовок секции (необязательно)';
+      hd.value = b.heading || '';
+      hd.oninput = () => { b.heading = hd.value; syncToTextarea(); };
+      const up = document.createElement('button');
+      up.type = 'button'; up.className = 'btn-sm'; up.textContent = '↑';
+      up.disabled = idx === 0;
+      up.onclick = () => { [blocks[idx-1], blocks[idx]] = [blocks[idx], blocks[idx-1]]; syncToTextarea(); renderVisual(); };
+      const dn = document.createElement('button');
+      dn.type = 'button'; dn.className = 'btn-sm'; dn.textContent = '↓';
+      dn.disabled = idx === blocks.length - 1;
+      dn.onclick = () => { [blocks[idx+1], blocks[idx]] = [blocks[idx], blocks[idx+1]]; syncToTextarea(); renderVisual(); };
+      const rm = document.createElement('button');
+      rm.type = 'button'; rm.className = 'btn-sm'; rm.textContent = '×';
+      rm.disabled = blocks.length <= 1;
+      rm.onclick = () => { blocks.splice(idx, 1); syncToTextarea(); renderVisual(); };
+      bar.append(sel, hd, up, dn, rm);
+      const txt = document.createElement('textarea');
+      txt.rows = Math.max(3, Math.min(10, Math.ceil((b.text||'').length / 72)));
+      txt.value = b.text || '';
+      txt.placeholder = 'Текст секции…';
+      txt.oninput = () => { b.text = txt.value; syncToTextarea(); };
+      card.append(bar, txt);
+      vb.appendChild(card);
+    });
+  }
+  document.getElementById('add-block-btn')?.addEventListener('click', () => {
+    blocks.push({kind:'view', heading:'', text:'', lang:'', rows:[], refs:[]});
+    syncToTextarea();
+    renderVisual();
+  });
   function renderPreview(){
     try {
-      const blocks = JSON.parse(ta.value);
+      const parsed = JSON.parse(ta.value);
       const t = document.querySelector('[name=title]').value;
       const l = document.querySelector('[name=lead]').value;
       let h = '<h3 style="margin-top:0">' + esc(t) + '</h3><p><em>' + esc(l) + '</em></p>';
-      for (const b of blocks) {
+      for (const b of parsed) {
         if (b.heading) h += '<h4>' + esc(b.heading) + '</h4>';
-        if (b.kind === 'image') h += '<figure><img src="' + esc(b.text) + '" style="max-width:100%;border-radius:6px"/></figure>';
+        if (b.kind === 'image') h += '<figure><img src="' + esc(b.text) + '" style="max-width:100%;border-radius:4px"/></figure>';
         else if (b.kind === 'code') h += '<pre><code>' + esc(b.text) + '</code></pre>';
         else h += '<p>' + esc(b.text).replace(/\n/g,'<br>') + '</p>';
       }
@@ -266,16 +340,17 @@ const EDIT_PREVIEW_JS: &str = r###"<script>
     }
   }
   window.insertMediaBlock = function(id, alt){
-    try {
-      const arr = JSON.parse(ta.value);
-      arr.push({kind:'image', heading: alt||'Иллюстрация', text:'/media/'+id, lang:'', rows:[], refs:[]});
-      ta.value = JSON.stringify(arr, null, 2);
-      renderPreview();
-    } catch(e) { alert('Сначала исправьте JSON блоков'); }
+    blocks.push({kind:'image', heading: alt||'Иллюстрация', text:'/media/'+id, lang:'', rows:[], refs:[]});
+    syncToTextarea();
+    renderVisual();
   };
-  ta.addEventListener('input', renderPreview);
+  ta.addEventListener('input', () => {
+    try { blocks = JSON.parse(ta.value); renderVisual(); } catch {}
+    renderPreview();
+  });
   document.querySelector('[name=title]').addEventListener('input', renderPreview);
   document.querySelector('[name=lead]').addEventListener('input', renderPreview);
+  renderVisual();
   renderPreview();
 })();
 </script>"###;
@@ -422,40 +497,12 @@ pub(super) async fn save_article_edit(
 }
 
 pub(super) async fn unpublish_article(Route(id): Route<String>) -> Response {
-    let Ok(Some((num, mut issue, art))) = find_article(&id) else {
+    let Ok(Some((_, _, art))) = find_article(&id) else {
         return (StatusCode::NOT_FOUND, "Статья не найдена").into_response();
     };
-    let Ok(old_raw) = serde_json::to_string(&issue) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    issue.articles.retain(|a| a.id != id);
-    let Ok(mut d) = db() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let res: Result<()> = (|| {
-        let tx = d.transaction()?;
-        tx.execute("DELETE FROM search WHERE id=?", [&id])?;
-        tx.execute("DELETE FROM articles WHERE id=?", [&id])?;
-        if issue.articles.is_empty() {
-            tx.execute("DELETE FROM issues WHERE num=?", [num])?;
-        } else {
-            ensure!(
-                tx.execute(
-                    "UPDATE issues SET doc=? WHERE num=? AND doc=?",
-                    params![serde_json::to_string(&issue)?, num, old_raw]
-                )? == 1,
-                "Выпуск изменился во время обновления"
-            );
-        }
-        tx.commit()?;
-        Ok(())
-    })();
-    match res {
+    match crate::store::delete_article(&id) {
         Ok(()) => {
-            info!(
-                "desk",
-                "Снята с публикации статья «{}» ({id}) из выпуска №{num}", art.story.title
-            );
+            info!("desk", "Удалена статья «{}» ({id})", art.story.title);
             "Статья снята с публикации".into_response()
         }
         Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),

@@ -89,6 +89,7 @@ pub async fn serve(scheduled: bool) -> Result<()> {
             "/desk/obs-panel",
             get(|| async { blocking_fragment(journal_page::obs_panel).await }),
         )
+        .route("/desk/millwright-status", get(desk_page::millwright_status))
         .route("/desk/style-files", post(desk_page::save_style_files))
         .route(
             "/desk/edit/{id}",
@@ -105,14 +106,13 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         )
         .route("/stream/events", get(sse_events))
         .route("/investigate", post(order_investigation))
-        .route("/stream/post", post(stream_post))
-        .route("/stream/investigate/{id}", post(stream_investigate))
-        .route("/stream/save/{id}", post(stream_save))
-        .route("/stream/delete/{id}", post(stream_delete))
-        .route("/stream/check", get(stream_check))
         .route(
             "/pulse",
-            get(|| async { blocking_render(pulse_page::page).await }),
+            get(|headers: axum::http::HeaderMap| async move {
+                let srv = config().map(|c| c.server).unwrap_or_default();
+                let is_admin = !srv.public || srv.token.trim().is_empty() || has_admin_auth(&headers, &srv);
+                blocking_render(move || pulse_page::page(is_admin)).await
+            }),
         )
         .route("/pulse/like/{id}", post(pulse_page::heart_update))
         .route("/pulse/refresh", post(pulse_page::refresh))
@@ -250,6 +250,10 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route(
             "/sources",
             get(|| async { blocking_render(sources_index_page).await }),
+        )
+        .route(
+            "/charter",
+            get(|| async { blocking_render(charter_page).await }),
         )
         .route("/desk/autonomy", post(desk_page::save_autonomy))
         .route(
@@ -401,18 +405,14 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         )
         .route(
             "/read/{id}",
-            get(
-                |Route(id): Route<String>, headers: axum::http::HeaderMap| async move {
-                    let srv = config().map(|c| c.server).unwrap_or_default();
-                    let is_admin = !srv.public || has_admin_auth(&headers, &srv);
-                    match tokio::task::spawn_blocking(move || reading(&id, is_admin)).await {
-                        Ok(r) => render(r),
-                        Err(e) => {
-                            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
-                        }
+            get(|Route(id): Route<String>| async move {
+                match tokio::task::spawn_blocking(move || find_article(&id)).await {
+                    Ok(Ok(Some((_, _, a)))) => {
+                        axum::response::Redirect::permanent(&a.canonical_path()).into_response()
                     }
-                },
-            ),
+                    _ => (StatusCode::NOT_FOUND, "Материал не найден").into_response(),
+                }
+            }),
         )
         .route(
             "/section",

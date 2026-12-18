@@ -7,7 +7,11 @@ use rusqlite::OptionalExtension;
 use std::collections::HashSet;
 
 fn last_published() -> Result<Option<String>> {
-    Ok(db()?.query_row("SELECT max(day) FROM issues", [], |r| r.get(0))?)
+    Ok(db()?.query_row(
+        "SELECT max(issue_day) FROM articles WHERE status='published'",
+        [],
+        |r| r.get(0),
+    )?)
 }
 
 fn claim(job: &str, slot: &str) -> Result<bool> {
@@ -230,7 +234,9 @@ pub fn status() -> Result<serde_json::Value> {
     let d = db()?;
     let c = config()?;
     let latest_issue = last_published()?;
-    let issues_count: i64 = d.query_row("SELECT COUNT(*) FROM issues", [], |r| r.get(0))?;
+    let issues_count: i64 = d
+        .query_row("SELECT COUNT(DISTINCT issue_day) FROM articles", [], |r| r.get(0))
+        .unwrap_or(0);
     let drafts_count: i64 = d
         .query_row(
             "SELECT COUNT(*) FROM articles WHERE status='draft'",

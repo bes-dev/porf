@@ -131,20 +131,14 @@ pub fn publish_due_scheduled() -> Result<usize> {
     drop(st);
     let mut count = 0usize;
     for (id, num) in due {
-        let Some(mut issue) = get_issue(num)? else {
-            continue;
-        };
-        let old = serde_json::to_string(&issue)?;
-        if let Some(a) = issue.articles.iter_mut().find(|a| a.id == id) {
+        let updated = crate::store::update_article(&id, |_, a| {
             let _ = save_revision(&d, num, a, "Автопубликация по расписанию");
             a.status = "published".into();
             a.updated_at = Local::now().format("%Y-%m-%d %H:%M").to_string();
-        }
-        if replace_issue(num, &old, &issue).is_ok() {
-            info!(
-                "cms",
-                "Опубликована по расписанию статья {id} (выпуск №{num})"
-            );
+            Ok(())
+        });
+        if updated.is_ok() {
+            info!("cms", "Опубликована по расписанию статья {id}");
             count += 1;
         }
     }

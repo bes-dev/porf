@@ -65,9 +65,9 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     // Build editorial approval queue (review / draft / scheduled)
     let mut queue_rows = String::new();
     let mut stmt = d.prepare(
-        "SELECT id, section, title, status, updated_at, publish_at FROM articles WHERE status != 'published' ORDER BY CASE status WHEN 'review' THEN 0 WHEN 'scheduled' THEN 1 ELSE 2 END, updated_at DESC LIMIT 30",
+        "SELECT id, section, title, status, updated_ts, publish_at, doc FROM articles WHERE status != 'published' ORDER BY CASE status WHEN 'review' THEN 0 WHEN 'scheduled' THEN 1 ELSE 2 END, updated_ts DESC LIMIT 30",
     )?;
-    let pending: Vec<(String, String, String, String, i64, String)> = stmt
+    let pending: Vec<(String, String, String, String, i64, String, String)> = stmt
         .query_map([], |r| {
             Ok((
                 r.get(0)?,
@@ -76,34 +76,63 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })?
         .flatten()
         .collect();
     if pending.is_empty() {
         queue_rows.push_str(
-            r#"<p class="muted-sm">Очередь пуста — все материалы опубликованы. Внешние агенты (Millwright / Claude / Codex) могут присылать черновики через <code>POST /mcp/publish</code> или <code>POST /api/v1/articles</code>.</p>"#,
+            r#"<p class="muted-sm">Очередь пуста — все материалы опубликованы. Новые черновики из редакции появятся здесь автоматически.</p>"#,
         );
     } else {
         queue_rows.push_str(
-            r#"<div class="jn-scroll"><table class="jn-table"><thead><tr><th>Статус</th><th>Рубрика</th><th>Материал</th><th>Обновлён</th><th>Действия</th></tr></thead><tbody>"#,
+            r#"<div class="jn-scroll"><table class="jn-table"><thead><tr><th>Статус</th><th>Формат</th><th>Материал</th><th>Факты</th><th>Обновлён</th><th>Действия</th></tr></thead><tbody>"#,
         );
-        for (id, section, title, status, updated_at, publish_at) in &pending {
+        for (id, section, title, status, updated_ts, publish_at, doc_json) in &pending {
             let badge = match status.as_str() {
                 "review" => "На ревью",
                 "scheduled" => "Отложен",
                 _ => "Черновик",
             };
+            let art_opt = serde_json::from_str::<Article>(doc_json).ok();
+            let fmt_label = art_opt
+                .as_ref()
+                .map(|a| match a.effective_format() {
+                    "signal" => "Сигнал",
+                    "story" => "Сюжет",
+                    _ => "Разбор",
+                })
+                .unwrap_or("Материал");
+            let sig_str = art_opt
+                .as_ref()
+                .filter(|a| a.significance > 0.0)
+                .map(|a| format!(" · {:.1}", a.significance))
+                .unwrap_or_default();
+            let passport = cms::story_epistemic_passport(id);
+            let ev_count = art_opt.as_ref().map(|a| a.evidence.len()).unwrap_or(0);
+            let fact_cell = if passport.total_claims > 0 {
+                format!(
+                    "{}/{} · {}",
+                    passport.verified_claims,
+                    passport.total_claims,
+                    esc(&passport.overall_status)
+                )
+            } else if ev_count > 0 {
+                format!("цитат: {ev_count}")
+            } else {
+                "нет цитат".into()
+            };
             let when = if status == "scheduled" && !publish_at.is_empty() {
                 format!("выход: {publish_at}")
-            } else if *updated_at > 0 {
-                pulse::datetime(*updated_at)
+            } else if *updated_ts > 0 {
+                pulse::datetime(*updated_ts)
             } else {
                 "—".into()
             };
             let _ = write!(
                 queue_rows,
-                r#"<tr><td><b>{badge}</b></td><td>{}</td><td><a href="/desk/edit/{id}">{}</a></td><td>{}</td><td class="jn-acts"><form method="post" action="/desk/approve/{id}" style="display:inline"><button class="btn-sm btn-primary">Опубликовать</button></form> <a class="btn-sm" href="/desk/edit/{id}">Редактор ↗</a></td></tr>"#,
+                r#"<tr><td><b>{badge}</b></td><td>{fmt_label}{sig_str}<br><span class="muted-sm">{}</span></td><td><a href="/desk/edit/{id}">{}</a></td><td>{fact_cell}</td><td>{}</td><td class="jn-acts"><form method="post" action="/desk/approve/{id}" style="display:inline"><button class="btn-sm btn-primary">Опубликовать</button></form> <a class="btn-sm" href="/desk/edit/{id}">Редактор</a></td></tr>"#,
                 esc(section),
                 esc(title),
                 esc(&when),
@@ -136,7 +165,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         audit_rows.push_str("</tbody></table></div>");
     }
 
-    let (porfiry_md, xakep_md) = voice::style_files();
+    let (voice_md, examples_md) = voice::style_files();
     let feedback_rows = memory::list_feedback(20).unwrap_or_default();
     let mut fb_html = String::new();
     if feedback_rows.is_empty() {
@@ -218,8 +247,8 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
         ""
     };
     let obs_html = journal_page::obs_panel()?;
-    let porfiry_esc = esc(&porfiry_md);
-    let xakep_esc = esc(&xakep_md);
+    let voice_esc = esc(&voice_md);
+    let examples_esc = esc(&examples_md);
     let config_esc = esc(&fs::read_to_string("magazine.toml").unwrap_or_default());
     let queue_total = review_cnt + draft_cnt + sched_cnt;
 
@@ -310,6 +339,14 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
 
           <div class="cab-card" style="margin-top:16px">
             <div class="cab-card-head">
+              <h3>Редакция Millwright (живые заказы и запуски)</h3>
+              <a class="btn-sm" href="http://127.0.0.1:7420" target="_blank" rel="noreferrer">Mission Control ↗</a>
+            </div>
+            <div id="mc-millwright-box" class="muted-sm">Подключаемся к Millwright…</div>
+          </div>
+
+          <div class="cab-card" style="margin-top:16px">
+            <div class="cab-card-head">
               <h3>Последняя активность редакции и агентов</h3>
               <a class="btn-sm" href="/desk/access">Полный аудит ↗</a>
             </div>
@@ -381,9 +418,9 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
           <div class="cab-card-head"><h3>Голос издания (Style Guide для агентов)</h3><small>Отдаётся внешним агентам через <code>porf_editorial_context</code></small></div>
           <form id="style-files-form" action="/desk/style-files" class="cab-form">
             <label>Памятка голоса</label>
-            <textarea name="porfiry" class="code-ta" rows="10">{porfiry_esc}</textarea>
+            <textarea name="voice" class="code-ta" rows="10">{voice_esc}</textarea>
             <label>Эталонные примеры</label>
-            <textarea name="examples" class="code-ta" rows="12">{xakep_esc}</textarea>
+            <textarea name="examples" class="code-ta" rows="12">{examples_esc}</textarea>
             <button class="btn-primary">Сохранить файлы стиля</button>
             <output id="style-files-out"></output>
           </form>
@@ -445,8 +482,56 @@ pub(super) async fn approve_article(Route(id): Route<String>) -> Response {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(super) struct StyleFilesForm {
+    voice: String,
     porfiry: String,
     examples: String,
+}
+
+/// Проксирует живой статус заказов и прогонов Millwright (`GET /desk/millwright-status`) для `/desk`.
+pub(super) async fn millwright_status() -> Response {
+    let base = std::env::var("MILLWRIGHT_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            cms::list_webhooks().ok().and_then(|list| {
+                list.into_iter().find_map(|w| {
+                    let u = w.url.trim();
+                    u.find("/api/").map(|idx| u[..idx].to_owned())
+                })
+            })
+        })
+        .unwrap_or_else(|| "http://127.0.0.1:7420".into());
+    let cl = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(1500))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => {
+            return axum::Json(json!({ "connected": false, "orders": [], "runs": [] }))
+                .into_response();
+        }
+    };
+    let orders_req = cl.get(format!("{base}/api/orders")).send();
+    let runs_req = cl.get(format!("{base}/api/runs")).send();
+    let (orders_res, runs_res) = tokio::join!(orders_req, runs_req);
+    let orders: serde_json::Value = match orders_res {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_else(|_| json!([])),
+        _ => {
+            return axum::Json(json!({ "connected": false, "base": base, "orders": [], "runs": [] }))
+                .into_response();
+        }
+    };
+    let runs: serde_json::Value = match runs_res {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_else(|_| json!([])),
+        _ => json!([]),
+    };
+    axum::Json(json!({
+        "connected": true,
+        "base": base,
+        "orders": orders,
+        "runs": runs
+    }))
+    .into_response()
 }
 
 fn confined_path(rel: &str) -> Result<std::path::PathBuf> {
@@ -472,11 +557,16 @@ fn confined_path(rel: &str) -> Result<std::path::PathBuf> {
 }
 
 pub(super) async fn save_style_files(Form(f): Form<StyleFilesForm>) -> Response {
-    if f.porfiry.trim().is_empty() || f.examples.trim().is_empty() {
+    let voice_text = if !f.voice.trim().is_empty() {
+        &f.voice
+    } else {
+        &f.porfiry
+    };
+    if voice_text.trim().is_empty() || f.examples.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "Файлы стиля не могут быть пустыми").into_response();
     }
     let p = profile::get();
-    for (file, text) in [(&p.voice_file, &f.porfiry), (&p.examples_file, &f.examples)] {
+    for (file, text) in [(&p.voice_file, voice_text), (&p.examples_file, &f.examples)] {
         let Ok(path) = confined_path(file) else {
             return (StatusCode::BAD_REQUEST, "Недопустимый путь к файлу стиля").into_response();
         };

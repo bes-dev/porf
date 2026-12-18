@@ -1,4 +1,5 @@
-//! Headless Agent-Native Publishing MCP (`porf mcp-publish` + `POST /mcp/publish`, 31 инструмент).
+//! Headless Agent-Native Publishing MCP (`porf mcp-publish` + `POST /mcp/publish`, 38 инструментов)
+//! и публичный Read-Only Reader MCP (`POST /mcp/read`, 5 инструментов).
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -253,9 +254,16 @@ pub fn publish_tool_definitions() -> Value {
                     "tags_csv": { "type": "string" },
                     "series_slug": { "type": "string" },
                     "author_slug": { "type": "string" },
-                    "blocks": { "type": "array" },
-                    "sources": { "type": "array" },
-                    "evidence": { "type": "array" }
+                    "blocks": { "type": "array", "items": { "type": "object" } },
+                    "sources": { "type": "array", "items": { "type": "object" } },
+                    "evidence": { "type": "array", "items": { "type": "object" } },
+                    "format": { "type": "string", "enum": ["signal", "story", "deep"] },
+                    "significance": { "type": "number" },
+                    "tldr": { "type": "array", "items": { "type": "string" } },
+                    "perspectives": { "type": "array", "items": { "type": "object" } },
+                    "updates": { "type": "array", "items": { "type": "object" } },
+                    "blindspot": { "type": "string" },
+                    "entities": { "type": "array", "items": { "type": "string" } }
                 }
             }
         },
@@ -274,7 +282,7 @@ pub fn publish_tool_definitions() -> Value {
                     "slug": { "type": "string" },
                     "status": { "type": "string" },
                     "hero_media": { "type": "string" },
-                    "blocks": { "type": "array" },
+                    "blocks": { "type": "array", "items": { "type": "object" } },
                     "note": { "type": "string" }
                 }
             }
@@ -623,9 +631,19 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
                 significance: article.significance,
                 tldr: article.tldr,
                 perspectives: article.perspectives,
+                updates: article.updates,
                 blindspot: article.blindspot,
                 ..Default::default()
             })?;
+            if let Some(cids) = args["claim_ids"].as_array() {
+                let ids: Vec<String> = cids
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                if !ids.is_empty() {
+                    let _ = crate::cms::link_story_claims(&res.article_id, &ids, "fact");
+                }
+            }
             let mut out = serde_json::to_value(res)?;
             if let Some(reason) = hold_reason {
                 out["held_for_review"] = json!(true);
@@ -802,20 +820,64 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
             crate::cms::search_articles_json(q, limit)
         }
         "porf_create_draft" => {
-            let input: crate::cms::CreateArticleInput = serde_json::from_value(args.clone())
+            let mut input: crate::cms::CreateArticleInput = serde_json::from_value(args.clone())
                 .map_err(|e| anyhow::anyhow!("Некорректные параметры porf_create_draft: {e}"))?;
+            let mut hold_reason = None;
+            if crate::cms::normalize_status(&input.status) == "published" {
+                let probe = crate::Article {
+                    format: input.format.clone(),
+                    story: crate::Story {
+                        title: input.title.clone(),
+                        lead: input.lead.clone(),
+                        blocks: input.blocks.clone(),
+                    },
+                    evidence: input.evidence.clone(),
+                    updates: input.updates.clone(),
+                    ..Default::default()
+                };
+                if let Some(reason) = crate::cms::evaluate_publish_autonomy(&probe, role, false) {
+                    input.status = "review".into();
+                    hold_reason = Some(reason);
+                }
+            }
             let res = crate::cms::create_article_idempotent(input)?;
-            Ok(serde_json::to_value(res)?)
+            let mut out = serde_json::to_value(res)?;
+            if let Some(reason) = hold_reason {
+                out["held_for_review"] = json!(true);
+                out["gatekeeper_reason"] = json!(reason);
+            }
+            Ok(out)
         }
         "porf_update_article" => {
             let id = args["id"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow::anyhow!("Укажите id статьи"))?;
-            let patch: crate::cms::UpdateArticlePatch = serde_json::from_value(args.clone())
+            let mut patch: crate::cms::UpdateArticlePatch = serde_json::from_value(args.clone())
                 .map_err(|e| anyhow::anyhow!("Некорректные параметры porf_update_article: {e}"))?;
+            let mut hold_reason = None;
+            if patch
+                .status
+                .as_deref()
+                .is_some_and(|s| crate::cms::normalize_status(s) == "published")
+                && let Some((_, _, cur)) = crate::store::find_article(id)?
+            {
+                let mut probe = cur;
+                if let Some(ref b) = patch.blocks {
+                    probe.story.blocks = b.clone();
+                }
+                if let Some(reason) = crate::cms::evaluate_publish_autonomy(&probe, role, false) {
+                    patch.status = Some("review".into());
+                    hold_reason = Some(reason);
+                }
+            }
             let res = crate::cms::update_article_versioned(id, patch)?;
-            Ok(serde_json::to_value(res)?)
+            let mut out = serde_json::to_value(res)?;
+            if let Some(reason) = hold_reason {
+                out["held_for_review"] = json!(true);
+                out["gatekeeper_reason"] = json!(reason);
+            }
+            Ok(out)
         }
         "porf_patch_block" => {
             let id = args["id"]

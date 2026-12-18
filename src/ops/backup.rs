@@ -103,14 +103,6 @@ pub fn cleanup() {
             }
         }
     }
-    if let Ok(entries) = fs::read_dir("var/factory") {
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() && older_than(&p, 30) {
-                let _ = fs::remove_dir_all(p);
-            }
-        }
-    }
     if let Ok(entries) = fs::read_dir("var/backups") {
         let mut tomls: Vec<_> = entries
             .flatten()
@@ -128,18 +120,6 @@ pub fn cleanup() {
                 let _ = fs::remove_file(p);
             }
         }
-    }
-    if let Ok(d) = db() {
-        let cutoff = Local::now().timestamp() - 30 * 86400;
-        let _ = d.execute(
-            "DELETE FROM event_links WHERE item NOT IN (SELECT id FROM wire)",
-            [],
-        );
-        let _ = d.execute("DELETE FROM factory_steps WHERE stamp < ?", [cutoff]);
-        let _ = d.execute(
-            "DELETE FROM factory_runs WHERE status IN ('done','rejected') AND updated_at < ?",
-            [cutoff],
-        );
     }
 }
 pub fn lock(name: &str) -> Result<fs::File> {

@@ -89,7 +89,7 @@ fn jobs_card() -> Result<String> {
 
 fn pipeline_card() -> Result<String> {
     let d = db()?;
-    let issues: i64 = d.query_row("SELECT count(*) FROM issues", [], |r| r.get(0))?;
+    let issues: i64 = d.query_row("SELECT count(DISTINCT issue_day) FROM articles", [], |r| r.get(0))?;
     let published: i64 = d.query_row(
         "SELECT count(*) FROM articles WHERE status='published'",
         [],

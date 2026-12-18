@@ -113,133 +113,21 @@ document.querySelectorAll('[data-post]').forEach(button=>button.onclick=async()=
  }catch(e){if(status)status.textContent=e.message;button.disabled=false}
 });
 
-// 5. Homepage Unified Right-Hand «ПУЛЬС» Live Rail
-if($('#tweetstream')){
- const tweets=[...document.querySelectorAll('#tweets .ss-entry')];
- const tabs=[...document.querySelectorAll('.stream-tabs button')];
- const qInput=$('#stream-q');
- const scrollBox=$('.pr-scroll');
- const countEl=$('#wire-count');
- let activeTab='all', activeTopic='';
-
- function renderTweets(){
-  const q=(qInput?.value||'').trim().toLowerCase();
-  let total=0;
-  tabs.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===activeTab)));
-  document.querySelectorAll('[data-topic-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.topicFilter===activeTopic)));
-  for(const el of tweets){
-   const k=el.dataset.kind, liked=el.dataset.liked==='true', tags=(el.dataset.tags||'').split(' ');
-   const tabOk=activeTab==='all'
-    ||(activeTab==='news'&&(k==='news'||k==='essay'))
-    ||(activeTab==='mine'&&(liked||k==='note'))
-    ||k===activeTab;
-   const topicOk=!activeTopic||tags.includes(activeTopic);
-   const qOk=!q||el.textContent.toLowerCase().includes(q);
-   const match=tabOk&&topicOk&&qOk;
-   el.hidden=!match;
-   if(match)total++;
-  }
-  if(countEl)countEl.textContent=String(total);
-  if(scrollBox)scrollBox.scrollTop=0;
- }
-
- tabs.forEach(b=>b.onclick=()=>{activeTab=b.dataset.tab;renderTweets()});
- document.querySelectorAll('[data-topic-filter]').forEach(b=>b.onclick=()=>{
-  activeTopic=activeTopic===b.dataset.topicFilter?'':b.dataset.topicFilter;
-  renderTweets();
- });
- if(qInput)qInput.oninput=()=>renderTweets();
- renderTweets();
-
- const composer=$('#composer');
- $('#toggle-composer')?.addEventListener('click',()=>{
-  if(!composer)return;
-  composer.hidden=!composer.hidden;
-  if(!composer.hidden)composer.querySelector('textarea')?.focus();
- });
- if(composer){
-  composer.onsubmit=async e=>{
-   e.preventDefault();
-   const mode=e.submitter?.value||'note';
-   const btns=composer.querySelectorAll('button');
-   btns.forEach(b=>b.disabled=true);
-   $('#composer-out').textContent=mode==='investigate'?'Отправляю в редакцию…':'Сохраняю…';
-   try{
-    const fd=new FormData(composer);fd.set('mode',mode);
-    const r=await fetch(composer.action,{method:'POST',body:new URLSearchParams(fd)});
-    const txt=await r.text();
-    if(!r.ok)throw Error(txt);
-    $('#composer-out').textContent=txt;
-    setTimeout(()=>location.reload(),600);
-   }catch(err){$('#composer-out').textContent=err.message;btns.forEach(b=>b.disabled=false)}
-  };
- }
-
- $('#home-refresh')?.addEventListener('click',async e=>{
-  const btn=e.currentTarget;btn.disabled=true;btn.textContent='…';
-  try{await fetch('/pulse/refresh',{method:'POST'});location.reload()}
-  catch{btn.disabled=false;btn.textContent='↻'}
- });
-
- $('#tweetstream').addEventListener('click',async e=>{
-  const hb=e.target.closest('[data-heart]');
-  if(hb){
-   const id=hb.dataset.heart, on=hb.getAttribute('aria-pressed')!=='true';
-   hb.disabled=true;
-   try{
-    const r=await fetch('/pulse/like/'+id,{method:'POST',body:new URLSearchParams({value:+on})});
-    if(!r.ok)throw Error('Ошибка');
-    hb.setAttribute('aria-pressed',String(on));
-    hb.textContent=on?'♥':'♡';
-    const card=hb.closest('.ss-entry');
-    if(card)card.dataset.liked=String(on);
-   }finally{hb.disabled=false}
-   return;
-  }
-  const sb=e.target.closest('[data-save]');
-  if(sb){
-   const id=sb.dataset.save, on=sb.getAttribute('aria-pressed')!=='true';
-   sb.disabled=true;
-   try{
-    const r=await fetch('/stream/save/'+id,{method:'POST',body:new URLSearchParams({value:+on})});
-    if(r.ok){sb.setAttribute('aria-pressed',String(on));sb.textContent=on?'★':'☆'}
-   }finally{sb.disabled=false}
-   return;
-  }
-  const db=e.target.closest('[data-dig]');
-  if(db){
-   const id=db.dataset.dig;
-   db.disabled=true;db.textContent='…';
-   try{
-    const r=await fetch('/stream/investigate/'+id,{method:'POST'});
-    db.textContent=r.ok?'✓':'!';
-    db.title=await r.text();
-   }catch{db.disabled=false;db.textContent='→'}
-   return;
-  }
-  const del=e.target.closest('[data-del-note]');
-  if(del){
-   const id=del.dataset.delNote;
-   if(!confirm(T('Удалить заметку из ленты?')))return;
-   const r=await fetch('/stream/delete/'+id,{method:'POST'});
-   if(r.ok){del.closest('.ss-entry')?.remove();renderTweets()}
-  }
- });
-
- const dl=$('.front-stage');
- const latest=Number(dl?.dataset.latest||0);
- const pill=$('#new-tweets');
- if(pill){
-  pill.onclick=()=>location.reload();
-  setInterval(async()=>{
-   if(document.hidden)return;
-   try{
-    const d=await (await fetch('/stream/check?since='+latest)).json();
-    if(d.count>0){pill.hidden=false;pill.textContent='↑ Новые публикации: '+d.count+' — показать'}
-   }catch{}
-  },45000);
- }
-}
+// 5. Async email subscription forms in footer/pages
+document.querySelectorAll('form[data-ajax-sub]').forEach(f=>{
+ f.onsubmit=async e=>{
+  e.preventDefault();
+  const btn=f.querySelector('button'), out=f.querySelector('output');
+  if(btn)btn.disabled=true;
+  if(out)out.textContent='Сохраняем…';
+  try{
+   const r=await fetch(f.action,{method:'POST',body:new URLSearchParams(new FormData(f))});
+   if(out)out.textContent=await r.text();
+   if(r.ok)f.reset();
+  }catch{if(out)out.textContent='Сервер недоступен'}
+  finally{if(btn)btn.disabled=false}
+ };
+});
 
 // 6. PorfCMS Editorial Command Center (/desk)
 if($('.cabinet')){
@@ -420,9 +308,40 @@ if($('.cabinet')){
   }catch(e){toast(e.message)}
  }
 
+ async function updateMillwright(){
+  const box=$('#mc-millwright-box');
+  if(!box)return;
+  const escHtml=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  try{
+   const d=await (await fetch('/desk/millwright-status')).json();
+   if(!d.connected){
+    box.innerHTML='<p class="muted-sm">Millwright не отвечает ('+escHtml(d.base||'http://127.0.0.1:7420')+'). Проверьте службу <code>mill serve</code>.</p>';
+    return;
+   }
+   const orders=(d.orders||[]).slice(0,8);
+   const runs=(d.runs||[]).slice(0,6);
+   if(!orders.length&&!runs.length){
+    box.innerHTML='<p class="muted-sm">Millwright подключён и ожидает сигналы или заявки редакции.</p>';
+    return;
+   }
+   const statusCls=st=>st==='running'||st==='in_progress'?'is-running':st==='done'||st==='completed'?'is-done':st==='error'||st==='failed'?'is-error':'';
+   let html='<div class="mw-strip">';
+   for(const o of orders){
+    const st=o.status||'queued';
+    const detail=o.note||o.error||'';
+    html+='<div class="mw-card '+statusCls(st)+'"><b>'+escHtml(o.title||o.graph_id)+'</b><small>'+escHtml(o.graph_id)+' · '+escHtml(st)+(detail?' · '+escHtml(cleanErr(detail)):'')+'</small></div>';
+   }
+   html+='</div>';
+   box.innerHTML=html;
+  }catch{
+   box.innerHTML='<p class="muted-sm">Не удалось получить статус Millwright.</p>';
+  }
+ }
+
  if($('.mc-root')){
   updateDesk();
-  setInterval(()=>{if(!document.hidden)updateDesk()},15000);
+  updateMillwright();
+  setInterval(()=>{if(!document.hidden){updateDesk();updateMillwright()}},10000);
   const es=new EventSource('/stream/events');
   es.addEventListener('journal',e=>{
    try{
@@ -480,6 +399,24 @@ if($('#wire')){
   }
  });
  update();
+ document.addEventListener('submit',async e=>{
+  const f=e.target.closest('form[action="/investigate"]');
+  if(!f)return;
+  e.preventDefault();
+  const btn=f.querySelector('button');
+  const orig=btn?.textContent||'';
+  if(btn){btn.disabled=true;btn.textContent='…'}
+  try{
+   const r=await fetch('/investigate',{method:'POST',body:new URLSearchParams(new FormData(f))});
+   const txt=await r.text();
+   if(message)message.textContent=txt;
+   if(btn)btn.textContent=r.ok?'✓':'!';
+   if(!r.ok&&btn)setTimeout(()=>{btn.disabled=false;btn.textContent=orig},1800);
+  }catch{
+   if(message)message.textContent='Сервер недоступен';
+   if(btn){btn.disabled=false;btn.textContent=orig}
+  }
+ });
  document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-heart]');if(!b)return;
   const id=b.dataset.heart, on=b.getAttribute('aria-pressed')!=='true';
@@ -488,8 +425,12 @@ if($('#wire')){
    const r=await fetch('/pulse/like/'+id,{method:'POST',body:new URLSearchParams({value:+on})});
    if(!r.ok)throw Error('Не удалось изменить заявку');
    buttons(id).forEach(btn=>{btn.textContent=on?'♥':'♡';btn.setAttribute('aria-pressed',String(on))});
-   $('#like-count').textContent=document.querySelectorAll('#queue .request').length;
-  }catch(err){message.textContent=err.message}
+   const lc=$('#like-count');
+   if(lc){
+    const cur=Math.max(0,(parseInt(lc.textContent||'0',10)||0)+(on?1:-1));
+    lc.textContent=String(cur);
+   }
+  }catch(err){if(message)message.textContent=err.message}
   finally{buttons(id).forEach(btn=>btn.disabled=false);pending--}
  });
  $('#refresh-wire')?.addEventListener('click',async e=>{
@@ -519,41 +460,12 @@ if($('#jn-rows')){
   panels.innerHTML=await html('/journal/panels');
   panels.querySelectorAll('.jn-scroll').forEach((el,i)=>{if(scrolls[i])el.scrollTop=scrolls[i]});
  };
- const channel=(url,action)=>fetch('/channels',{method:'POST',body:new URLSearchParams({url,action})});
  if(panels){
   panels.onclick=async e=>{
-   const b=e.target.closest('[data-run],[data-ch]');if(!b)return;
+   const b=e.target.closest('[data-run]');if(!b)return;
    b.disabled=true;
-   if(b.dataset.run){await fetch('/control/run/'+encodeURIComponent(b.dataset.run),{method:'POST'});refreshPanels()}
-   else if(b.dataset.ch==='test'){
-    const r=await fetch('/channels/test',{method:'POST',body:new URLSearchParams({url:b.dataset.url,action:'test'})});
-    const msg=await r.text();
-    b.title=msg;
-    const out=$('#jn-add output');if(out)out.textContent=b.dataset.url+': '+msg;
-    b.disabled=false;
-   }
-   else {await channel(b.dataset.url,b.dataset.ch);refreshPanels()}
-  };
- }
- const add=$('#jn-add');
- if(add){
-  add.onsubmit=async e=>{
-   e.preventDefault();
-   const r=await channel(add.url.value,'active');
-   add.querySelector('output').textContent=r.ok?'Подключён':await r.text();
-   if(r.ok)add.reset();
+   await fetch('/control/run/'+encodeURIComponent(b.dataset.run),{method:'POST'});
    refreshPanels();
-  };
- }
- const opml=$('#jn-opml');
- if(opml){
-  opml.onsubmit=async e=>{
-   e.preventDefault();
-   const out=opml.querySelector('output');
-   out.textContent='Импортирую…';
-   const r=await fetch('/opml/import',{method:'POST',body:new URLSearchParams(new FormData(opml))});
-   out.textContent=await r.text();
-   if(r.ok){opml.reset();refreshPanels()}
   };
  }
  const es=new EventSource('/stream/events');
@@ -688,16 +600,59 @@ if(askForm){
  askForm.onsubmit=async e=>{
   e.preventDefault();
   const btn=askForm.querySelector('button'), out=askForm.querySelector('output');
+  const qInput=askForm.querySelector('input[name="question"]');
+  const qVal=(qInput?.value||'').trim();
   if(btn)btn.disabled=true;
-  if(out)out.textContent='Отправляем вопрос агенту…';
+  if(out)out.textContent='Передаём вопрос редакции…';
   try{
    const r=await fetch(askForm.action,{method:'POST',body:new URLSearchParams(new FormData(askForm))});
-   if(out)out.textContent=await r.text();
-   if(r.ok)askForm.reset();
+   const txt=await r.text();
+   if(out)out.textContent=txt;
+   if(r.ok&&qVal){
+    const item=document.createElement('div');
+    item.className='qa-item qa-pending';
+    const b=document.createElement('b');b.textContent='В: '+qVal;
+    const p=document.createElement('p');p.textContent='Редакция проверяет первоисточники — ответ появится здесь после верификации.';
+    item.append(b,p);
+    askForm.before(item);
+    askForm.reset();
+   }
   }catch{if(out)out.textContent='Сервер недоступен'}
   finally{if(btn)btn.disabled=false}
  };
 }
+
+// Interactive [1] footnote citation popover (links directly to Claim Graph / Source Vault)
+let activePop=null;
+function closePop(){if(activePop){activePop.remove();activePop=null}}
+document.addEventListener('click',e=>{
+ const ref=e.target.closest('a.ref[data-cite-quote]');
+ if(!ref){if(activePop&&!e.target.closest('.cite-popover'))closePop();return}
+ const q=ref.dataset.citeQuote||'';
+ if(!q)return;
+ e.preventDefault();
+ closePop();
+ const pop=document.createElement('div');
+ pop.className='cite-popover';
+ const head=document.createElement('div');head.className='cp-head';
+ const st=document.createElement('span');st.textContent=ref.dataset.citeStatus||'Первоисточник';
+ const cl=document.createElement('button');cl.type='button';cl.className='cp-close';cl.textContent='×';cl.onclick=closePop;
+ head.append(st,cl);
+ const bq=document.createElement('blockquote');bq.textContent='«'+q+'»';
+ pop.append(head,bq);
+ if(ref.dataset.citeUrl){
+  const a=document.createElement('a');a.href=ref.dataset.citeUrl;a.target='_blank';a.rel='noreferrer';
+  a.textContent=(ref.dataset.citeSrc||'Открыть первоисточник')+' ↗';
+  pop.append(a);
+ }
+ document.body.append(pop);
+ const r=ref.getBoundingClientRect();
+ const top=Math.max(12,Math.min(window.innerHeight-pop.offsetHeight-12,r.bottom+8));
+ const left=Math.max(12,Math.min(window.innerWidth-pop.offsetWidth-12,r.left-40));
+ pop.style.top=top+'px';pop.style.left=left+'px';
+ activePop=pop;
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closePop()});
 
 // 8. Язык интерфейса: подписи, которые скрипт вставляет на лету, переводятся тем же словарём,
 // что и страница на сервере (src/i18n.rs): целая подпись, шаблон с местами {1}, части через « · ».

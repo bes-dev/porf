@@ -231,7 +231,7 @@ pub(super) async fn prometheus_metrics() -> Response {
         flush_pageviews();
         let d = db()?;
         let issues: i64 = d
-            .query_row("SELECT count(*) FROM issues", [], |r| r.get(0))
+            .query_row("SELECT count(DISTINCT issue_day) FROM articles", [], |r| r.get(0))
             .unwrap_or(0);
         let articles: i64 = d
             .query_row("SELECT count(*) FROM articles", [], |r| r.get(0))

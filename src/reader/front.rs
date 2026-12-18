@@ -60,9 +60,6 @@ pub(super) fn home() -> Result<Html<String>> {
     let c = config()?;
     let now = pulse::now();
     let today = Local::now().date_naive().to_string();
-    let wire_count = pulse::items(now - 14 * 86400, now + 60)
-        .unwrap_or_default()
-        .len();
     let seismo_signals = pulse::recent_signals(5, false).unwrap_or_default();
 
     let stream = cms::list_public_stream(36).unwrap_or_default();
@@ -74,21 +71,30 @@ pub(super) fn home() -> Result<Html<String>> {
         profile::get().tagline.join(" · ")
     };
 
-    // Pure Newspaper Dateline Strip (no duplicate nav links — main-nav is the single top menu)
+    // Pure Newspaper Dateline Strip (never displays ugly zero counters on Day-0)
+    let dr_stats = if stream.is_empty() {
+        format!(
+            r#"<span>{}</span><span>·</span><span>Прямой мониторинг</span>"#,
+            day(&today)
+        )
+    } else {
+        format!(
+            r#"<span><b>{}</b> {}</span><span>·</span><span>{}</span>"#,
+            stream.len(),
+            i18n::plural(stream.len(), ["сюжет", "сюжета", "сюжетов"])
+                .split_whitespace()
+                .last()
+                .unwrap_or("сюжетов"),
+            day(&today),
+        )
+    };
     let mut s = format!(
         r#"<div class="domain-ribbon">
   <span class="dr-niche">{}</span>
-  <div class="dr-stats"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> в Пульсе</span><span>·</span><span>{}</span></div>
+  <div class="dr-stats">{dr_stats}</div>
 </div>
 <div class="front-stage">"#,
         esc(&niche_label),
-        stream.len(),
-        i18n::plural(stream.len(), ["сюжет", "сюжета", "сюжетов"])
-            .split_whitespace()
-            .last()
-            .unwrap_or("сюжетов"),
-        wire_count,
-        day(&today),
     );
 
     // ===== LEFT ZONE: LIVING VERTICAL INTELLIGENCE FEED =====
@@ -130,7 +136,7 @@ pub(super) fn home() -> Result<Html<String>> {
         let fmt_lbl = cms::format_label_ru(fmt);
         let sig_html = if lead.significance > 0.0 {
             format!(
-                r#"<span class="sig-badge">M {:.1}</span>"#,
+                r#"<span class="sig-badge" title="Индекс значимости события (0–10)">M {:.1}</span>"#,
                 lead.significance
             )
         } else {
@@ -220,20 +226,21 @@ pub(super) fn home() -> Result<Html<String>> {
                 feed_cards.push(e);
             }
         }
-        let story_cnt = feed_cards
+        let visible_cards: Vec<&cms::StreamEntry> = feed_cards.into_iter().take(12).collect();
+        let story_cnt = visible_cards
             .iter()
             .filter(|e| e.article.effective_format() == "story")
             .count();
-        let sig_cnt = feed_cards
+        let sig_cnt = visible_cards
             .iter()
             .filter(|e| e.article.effective_format() == "signal")
             .count();
-        let deep_cnt = feed_cards
+        let deep_cnt = visible_cards
             .iter()
             .filter(|e| e.article.effective_format() == "deep")
             .count();
 
-        if !feed_cards.is_empty() {
+        if !visible_cards.is_empty() {
             write!(
                 s,
                 r#"<div class="feed-toolbar">
@@ -243,13 +250,13 @@ pub(super) fn home() -> Result<Html<String>> {
     <button type="button" class="feed-tab" data-feed-filter="signal" aria-pressed="false">Сигналы ({sig_cnt})</button>
     <button type="button" class="feed-tab" data-feed-filter="deep" aria-pressed="false">Разборы ({deep_cnt})</button>
   </div>
-  <span id="feed-visible-count" class="feed-count">{} материалов</span>
+  <span id="feed-visible-count" class="feed-count">{}</span>
 </div>
 <div class="story-grid" id="front-story-grid">"#,
-                feed_cards.len(),
-                feed_cards.len().min(12),
+                visible_cards.len(),
+                i18n::plural(visible_cards.len(), ["материал", "материала", "материалов"]),
             )?;
-            for entry in feed_cards.iter().take(12) {
+            for entry in &visible_cards {
                 let a = &entry.article;
                 let afmt = a.effective_format();
                 let afmt_lbl = cms::format_label_ru(afmt);
@@ -259,7 +266,10 @@ pub(super) fn home() -> Result<Html<String>> {
                     ""
                 };
                 let sig = if a.significance > 0.0 {
-                    format!(r#"<span class="sig-badge">M {:.1}</span>"#, a.significance)
+                    format!(
+                        r#"<span class="sig-badge" title="Индекс значимости события (0–10)">M {:.1}</span>"#,
+                        a.significance
+                    )
                 } else {
                     String::new()
                 };
@@ -293,21 +303,6 @@ pub(super) fn home() -> Result<Html<String>> {
             s.push_str("</div>");
         }
 
-        // Top Domain Entities Strip (Editorial Index Line)
-        if !all_entities.is_empty() {
-            s.push_str(r#"<section class="entities-strip"><div class="ed-kicker"><label>Ключевые сущности</label><a href="/entities">Все сущности ↗</a></div><div class="entity-index">"#);
-            for ent in all_entities.iter().take(10) {
-                let _ = write!(
-                    s,
-                    r#"<a class="entity-link" href="/entity/{}">{} <span>({})</span></a>"#,
-                    esc(&ent.slug),
-                    esc(&ent.name),
-                    ent.count
-                );
-            }
-            s.push_str("</div></section>");
-        }
-
         let series_list = cms::list_series().unwrap_or_default();
         if !series_list.is_empty() {
             s.push_str(r#"<section class="series-strip"><div class="ed-kicker"><label>Спецпроекты и серии</label><a href="/tags">Все теги ↗</a></div><div class="story-grid">"#);
@@ -329,16 +324,52 @@ pub(super) fn home() -> Result<Html<String>> {
             s.push_str("</div></section>");
         }
     } else {
-        s.push_str(
+        let primary_src = if c.domain.primary_sources.is_empty() {
+            "официальные релизы, научные препринты и инженерные отчёты".to_owned()
+        } else {
+            c.domain.primary_sources.join(", ")
+        };
+        let out_scope = if c.domain.out_of_scope.is_empty() {
+            "слухи и пересказы без первоисточников".to_owned()
+        } else {
+            c.domain.out_of_scope.join(", ")
+        };
+        let audience = if c.domain.audience.trim().is_empty() {
+            profile::get().reader
+        } else {
+            c.domain.audience.clone()
+        };
+        let _ = write!(
+            s,
             r#"<section class="ed-empty-lead">
-  <label>Редакция на чистом листе</label>
-  <h1>Лента сюжетов готова к первым публикациям</h1>
-  <p>На главной полосе выходят только проверенные редакционные материалы: живые сюжеты, Semafor-разборы и подтверждённые сигналы по первоисточникам — без сырого потока RSS-ссылок.</p>
+  <label>Специализированное аналитическое издание</label>
+  <h1>{}</h1>
+  <p>Мы готовим первую полосу проверенных материалов для аудитории: {}. Каждый сюжет проходит верификацию по первоисточникам и обновляется по мере развития событий.</p>
+  <div class="charter-grid">
+    <div class="charter-col">
+      <b>Опора на первоисточники</b>
+      <p>{}</p>
+    </div>
+    <div class="charter-col">
+      <b>Без факта без цитаты</b>
+      <p>Каждое утверждение связано с дословной цитатой и проверяемой ссылкой на оригинал.</p>
+    </div>
+    <div class="charter-col">
+      <b>Что мы не публикуем</b>
+      <p>{}</p>
+    </div>
+  </div>
   <div class="ed-empty-acts">
-    <a class="ed-read-link" href="/desk">Заказать первый сюжет в Кабинете →</a>
-    <a class="ed-text-btn" href="/pulse">Открыть радар Пульса</a>
+    <a class="ed-read-link" href="/entities">Досье ключевых сущностей ({}) →</a>
+    <a class="ed-text-btn" href="/pulse">Сигналы в реальном времени</a>
+    <a class="ed-text-btn" href="/charter">Хартия редакции</a>
   </div>
 </section>"#,
+            esc(&niche_label),
+            esc(&audience),
+            esc(&primary_src),
+            esc(&out_scope),
+            all_entities.len(),
         );
     }
     s.push_str("</div>");
@@ -347,7 +378,7 @@ pub(super) fn home() -> Result<Html<String>> {
     s.push_str(r#"<aside class="ed-sidebar" aria-label="Сводка редакции">"#);
 
     // 1. Latest Morning / Weekly Digest
-    s.push_str(r#"<section class="sb-block"><div class="ed-kicker"><label>Дайджест</label><a href="/digests">Все ↗</a></div>"#);
+    s.push_str(r#"<section class="sb-block"><div class="ed-kicker"><label>Утренний брифинг</label><a href="/digests">Все ↗</a></div>"#);
     if let Some(dig) = &latest_digest {
         let _ = write!(
             s,
@@ -358,14 +389,14 @@ pub(super) fn home() -> Result<Html<String>> {
             i18n::plural(dig.article_ids.len(), ["сюжет", "сюжета", "сюжетов"]),
         );
     } else {
-        s.push_str(r#"<p class="sb-note">Утренний брифинг и срез недели собираются автоматически из опубликованных сюжетов без затрат LLM.</p>"#);
+        s.push_str(r#"<p class="sb-note">Ежедневный утренний брифинг и срез недели собираются автоматически из опубликованных материалов редакции.</p>"#);
     }
     s.push_str("</section>");
 
-    // 2. High-Signal Seismograph Radar (max 5 curated anomalies, full wire lives on /pulse)
+    // 2. High-Signal Industry Radar (max 5 curated anomalies, full wire lives on /pulse)
     let _ = write!(
         s,
-        r#"<section class="sb-block"><div class="ed-kicker"><label>Радар Seismograph</label><a href="/pulse">Весь Пульс ({wire_count}) ↗</a></div>"#
+        r#"<section class="sb-block"><div class="ed-kicker"><label>Сигналы отрасли</label><a href="/pulse">Весь Пульс ↗</a></div>"#
     );
     if seismo_signals.is_empty() {
         s.push_str(r#"<p class="sb-note">Критичных аномалий за последние сутки не зафиксировано. Полная лента источников доступна в Пульсе.</p>"#);

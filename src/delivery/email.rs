@@ -1,12 +1,11 @@
 //! Email-подписки (Double Opt-In, RFC 8058 отписка, сегменты рубрик и идемпотентная доставка).
 
 use crate::profile::{LANG, NAME};
-use crate::{Config, Issue, cut, digest, esc, net};
+use crate::{Config, cut, digest, esc, net};
 use anyhow::{Result, ensure};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::fmt::Write as _;
 use std::fs;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -280,42 +279,8 @@ pub fn active_subscribers() -> Result<Vec<(String, String, String)>> {
     Ok(rows)
 }
 
-fn render_issue_lists(base: &str, issue: &Issue, topics_csv: &str) -> (String, String, usize) {
-    let filters: Vec<String> = topics_csv
-        .split([',', ';'])
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-    let mut list_html = String::new();
-    let mut list_txt = String::new();
-    let mut count = 0usize;
-    for a in issue.articles.iter().filter(|a| a.is_public()) {
-        if !filters.is_empty() {
-            let hay = format!("{} {}", a.section, a.story.title).to_lowercase();
-            if !filters.iter().any(|f| hay.contains(f)) {
-                continue;
-            }
-        }
-        let url = format!("{base}{}", a.canonical_path());
-        let _ = write!(
-            list_html,
-            r#"<li style="margin:12px 0"><div style="font-size:11px;text-transform:uppercase;color:#4c2fc9">{}</div><a href="{url}" style="font-size:18px;font-weight:700;color:#141418;text-decoration:none">{}</a><p style="margin:4px 0 0;color:#555;font-size:14px">{}</p></li>"#,
-            esc(&a.section),
-            esc(&a.story.title),
-            esc(&a.story.lead)
-        );
-        let _ = writeln!(
-            list_txt,
-            "- [{}] {}\n  {}\n  {url}\n",
-            a.section, a.story.title, a.story.lead
-        );
-        count += 1;
-    }
-    (list_html, list_txt, count)
-}
-
-/// Отправляет выпуск всем активным подписчикам (с учётом сегментов `topics`, Resend / Postmark / Webhook).
-pub async fn send_email_issue(c: &Config, num: i64, issue: &Issue) -> Result<usize> {
+/// Отправляет v1.0 Дайджест/Брифинг (`DigestRecord`) всем активным подписчикам с прямой ссылкой `/digest/{slug}`.
+pub async fn send_email_digest(c: &Config, digest: &crate::cms::DigestRecord) -> Result<usize> {
     let Some(ref em) = c.email else {
         return Ok(0);
     };
@@ -334,22 +299,28 @@ pub async fn send_email_issue(c: &Config, num: i64, issue: &Issue) -> Result<usi
             u.to_owned()
         }
     };
-    let subject = format!("{NAME} №{num:03} · {}", issue.title);
+    let digest_url = format!("{base}/digest/{}", digest.slug);
+    let subject = format!("{NAME} · {}", digest.title);
     let cl = net::client()?;
     let mut sent = 0usize;
     let name_esc = esc(&NAME.to_string());
-    for (email, token, topics_csv) in subs {
-        let (list_html, list_txt, matched) = render_issue_lists(&base, issue, &topics_csv);
-        if matched == 0 {
-            continue;
-        }
-        // Idempotency ledger: skip subscribers who already received this issue.
+    let body_html = if digest.html.trim().is_empty() {
+        format!("<p>{}</p>", esc(&digest.intro))
+    } else {
+        digest.html.clone()
+    };
+    let body_txt = if digest.markdown.trim().is_empty() {
+        digest.intro.clone()
+    } else {
+        digest.markdown.clone()
+    };
+    for (email, token, _) in subs {
         let already: bool = crate::db()
             .ok()
             .and_then(|d| {
                 d.query_row(
-                    "SELECT 1 FROM email_deliveries WHERE issue_num=? AND email=?",
-                    rusqlite::params![num, email],
+                    "SELECT 1 FROM digest_deliveries WHERE digest_slug=? AND email=?",
+                    rusqlite::params![digest.slug, email],
                     |_| Ok(true),
                 )
                 .ok()
@@ -360,29 +331,25 @@ pub async fn send_email_issue(c: &Config, num: i64, issue: &Issue) -> Result<usi
         }
         let unsub_url = format!("{base}/unsubscribe/{token}");
         let html = crate::i18n::page(format!(
-            r#"<!doctype html><html lang="{LANG}"><body style="font-family:Georgia,serif;background:#fbfaf7;color:#141418;padding:24px"><div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e3e0d6;padding:28px"><h1 style="margin:0 0 8px;font-size:26px">{name_esc} · №{num:03}</h1><p style="color:#666;margin:0 0 18px">{}</p><p style="font-size:16px;line-height:1.5">{}</p><ul style="list-style:none;padding:0;margin:20px 0">{list_html}</ul><hr style="border:0;border-top:1px solid #e3e0d6;margin:24px 0"><p style="font-size:12px;color:#777">Читать на сайте: <a href="{base}/issue/{num}">{base}/issue/{num}</a> · <a href="{unsub_url}">Отписаться</a></p></div></body></html>"#,
-            esc(&issue.title),
-            esc(&issue.letter),
+            r#"<!doctype html><html lang="{LANG}"><body style="font-family:Georgia,serif;background:#fbfaf7;color:#141418;padding:24px"><div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e3e0d6;padding:28px"><h1 style="margin:0 0 8px;font-size:26px">{name_esc}</h1><p style="color:#666;margin:0 0 18px">{}</p><div>{body_html}</div><hr style="border:0;border-top:1px solid #e3e0d6;margin:24px 0"><p style="font-size:12px;color:#777">Читать брифинг целиком: <a href="{digest_url}">{digest_url}</a> · <a href="{unsub_url}">Отписаться</a></p></div></body></html>"#,
+            esc(&digest.title),
         ));
         let text = format!(
-            "{NAME} №{num:03} — {}\n\n{}\n\n{list_txt}\nЧитать выпуск: {base}/issue/{num}\nОтписаться: {unsub_url}\n",
-            issue.title, issue.letter
+            "{NAME} — {}\n\n{body_txt}\n\nЧитать брифинг: {digest_url}\nОтписаться: {unsub_url}\n",
+            digest.title
         );
         match post_email(&cl, em, &email, &subject, &html, &text, Some(&unsub_url)).await {
             Ok(()) => {
                 sent += 1;
                 if let Ok(d) = crate::db() {
                     let _ = d.execute(
-                        "INSERT OR IGNORE INTO email_deliveries(issue_num,email,sent_at) VALUES(?1,?2,?3)",
-                        rusqlite::params![num, email, Local::now().timestamp()],
+                        "INSERT OR IGNORE INTO digest_deliveries(digest_slug,email,sent_at) VALUES(?1,?2,?3)",
+                        rusqlite::params![digest.slug, email, Local::now().timestamp()],
                     );
                 }
             }
-            Err(e) => {
-                warn!("email", "Сбой доставки {email}: {e:#}");
-            }
+            Err(e) => warn!("email", "Сбой доставки {email}: {e:#}"),
         }
-        // Respect provider rate limits (e.g. Resend 2 req/sec default).
         tokio::time::sleep(std::time::Duration::from_millis(550)).await;
     }
     Ok(sent)

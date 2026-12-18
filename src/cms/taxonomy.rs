@@ -509,10 +509,10 @@ fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArticleSummary> {
 pub fn articles_by_tag(tag_slug: &str, limit: usize) -> Result<Vec<ArticleSummary>> {
     let d = db()?;
     let mut st = d.prepare(
-        "SELECT a.id,a.slug,a.issue_num,a.date,a.section,a.author_slug,a.doc,a.series_slug,a.pinned
+        "SELECT a.id,a.slug,a.issue_num,a.issue_day,a.section,a.author_slug,a.doc,a.series_slug,a.pinned
          FROM article_tags at JOIN articles a ON a.id = at.article_id
          WHERE at.tag_slug=?1 AND a.status='published'
-         ORDER BY a.issue_num DESC, a.pos ASC LIMIT ?2",
+         ORDER BY a.updated_ts DESC, a.pos ASC LIMIT ?2",
     )?;
     let rows = st
         .query_map(params![tag_slug, limit as i64], row_to_summary)?
@@ -523,9 +523,9 @@ pub fn articles_by_tag(tag_slug: &str, limit: usize) -> Result<Vec<ArticleSummar
 pub fn articles_by_series(series_slug: &str, limit: usize) -> Result<Vec<ArticleSummary>> {
     let d = db()?;
     let mut st = d.prepare(
-        "SELECT id,slug,issue_num,date,section,author_slug,doc,series_slug,pinned
+        "SELECT id,slug,issue_num,issue_day,section,author_slug,doc,series_slug,pinned
          FROM articles WHERE series_slug=?1 AND status='published'
-         ORDER BY issue_num DESC, pos ASC LIMIT ?2",
+         ORDER BY updated_ts DESC, pos ASC LIMIT ?2",
     )?;
     let rows = st
         .query_map(params![series_slug, limit as i64], row_to_summary)?
@@ -536,9 +536,9 @@ pub fn articles_by_series(series_slug: &str, limit: usize) -> Result<Vec<Article
 pub fn articles_by_author(author_slug: &str, limit: usize) -> Result<Vec<ArticleSummary>> {
     let d = db()?;
     let mut st = d.prepare(
-        "SELECT id,slug,issue_num,date,section,author_slug,doc,series_slug,pinned
+        "SELECT id,slug,issue_num,issue_day,section,author_slug,doc,series_slug,pinned
          FROM articles WHERE author_slug=?1 AND status='published'
-         ORDER BY issue_num DESC, pos ASC LIMIT ?2",
+         ORDER BY updated_ts DESC, pos ASC LIMIT ?2",
     )?;
     let rows = st
         .query_map(params![author_slug, limit as i64], row_to_summary)?
@@ -549,7 +549,7 @@ pub fn articles_by_author(author_slug: &str, limit: usize) -> Result<Vec<Article
 pub fn article_summary_by_id(id: &str) -> Result<Option<ArticleSummary>> {
     let raw: Option<(ArticleSummary, String)> = db()?
         .query_row(
-            "SELECT id,slug,issue_num,date,section,author_slug,doc,series_slug,pinned,status
+            "SELECT id,slug,issue_num,issue_day,section,author_slug,doc,series_slug,pinned,status
              FROM articles WHERE id=?",
             [id],
             |r| Ok((row_to_summary(r)?, r.get::<_, String>(9)?)),
@@ -571,14 +571,14 @@ pub fn related_articles(
 
     // 1. Shared tags
     let mut st_tags = d.prepare(
-        "SELECT a.id,a.slug,a.issue_num,a.date,a.section,a.author_slug,a.doc,a.series_slug,a.pinned,
+        "SELECT a.id,a.slug,a.issue_num,a.issue_day,a.section,a.author_slug,a.doc,a.series_slug,a.pinned,
                 count(*) AS overlap
          FROM article_tags at1
          JOIN article_tags at2 ON at1.tag_slug = at2.tag_slug AND at2.article_id <> at1.article_id
          JOIN articles a ON a.id = at2.article_id
          WHERE at1.article_id = ?1 AND a.status='published'
          GROUP BY a.id
-         ORDER BY overlap DESC, a.issue_num DESC LIMIT ?2",
+         ORDER BY overlap DESC, a.updated_ts DESC LIMIT ?2",
     )?;
     for row in st_tags
         .query_map(params![article_id, limit as i64], row_to_summary)?
@@ -602,10 +602,10 @@ pub fn related_articles(
         )
         .unwrap_or_default();
     let mut st_fall = d.prepare(
-        "SELECT id,slug,issue_num,date,section,author_slug,doc,series_slug,pinned
+        "SELECT id,slug,issue_num,issue_day,section,author_slug,doc,series_slug,pinned
          FROM articles
          WHERE id<>?1 AND status='published' AND (section=?2 OR (?3<>'' AND series_slug=?3))
-         ORDER BY CASE WHEN ?3<>'' AND series_slug=?3 THEN 0 ELSE 1 END, issue_num DESC, pos ASC
+         ORDER BY CASE WHEN ?3<>'' AND series_slug=?3 THEN 0 ELSE 1 END, updated_ts DESC, pos ASC
          LIMIT ?4",
     )?;
     for row in st_fall

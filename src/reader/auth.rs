@@ -128,6 +128,7 @@ pub(super) fn is_public_read_path(path: &str) -> bool {
             | "/digests"
             | "/claims"
             | "/sources"
+            | "/charter"
             | "/feed.xml"
             | "/feed.json"
             | "/opml.xml"
@@ -359,8 +360,25 @@ pub(super) async fn access_guard(
 
     if srv.token.trim().is_empty() {
         let host = req.headers().get("host").and_then(|v| v.to_str().ok());
+        let is_service_api = path == "/api/seismograph/signal"
+            || path.starts_with("/api/v1/")
+            || path == "/mcp/publish";
+        let has_valid_bearer = auth_identity.as_ref().is_some_and(|(_, _, is_b)| *is_b);
+        let sec_fetch = req
+            .headers()
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        let has_browser_origin =
+            req.headers().contains_key("origin") || req.headers().contains_key("referer");
+        let service_post_ok =
+            is_service_api && !has_browser_origin && sec_fetch != "cross-site";
         if host != Some(srv.bind.as_str())
-            || (method == "POST" && !is_reader_mcp && !origin_matches_host(&req))
+            || (method == "POST"
+                && !is_reader_mcp
+                && !has_valid_bearer
+                && !service_post_ok
+                && !origin_matches_host(&req))
         {
             return StatusCode::FORBIDDEN.into_response();
         }

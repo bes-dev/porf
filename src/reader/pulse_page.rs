@@ -7,13 +7,21 @@ use std::collections::BTreeMap;
 
 type Likes = BTreeMap<String, (Item, Option<String>)>;
 
-fn heart(id: &str, likes: &Likes) -> String {
+fn heart(id: &str, likes: &Likes, is_admin: bool) -> String {
     if let Some((_, Some(article))) = likes.get(id) {
-        return format!(r#"<a class="published" href="/read/{article}">Разбор ↗</a>"#);
+        let href = find_article(article)
+            .ok()
+            .flatten()
+            .map(|(_, _, a)| a.canonical_path())
+            .unwrap_or_else(|| format!("/read/{article}"));
+        return format!(r#"<a class="published" href="{}">Сюжет ↗</a>"#, esc(&href));
+    }
+    if !is_admin {
+        return String::new();
     }
     let on = likes.contains_key(id);
     format!(
-        r#"<button class="heart" data-heart="{id}" aria-label="Заявка на разбор" title="Предложить разбор в выпуск" aria-pressed="{on}">{}</button>"#,
+        r#"<button class="heart" data-heart="{id}" aria-label="В очередь редакции" title="Отправить в очередь сюжетов" aria-pressed="{on}">{}</button>"#,
         if on { "♥" } else { "♡" }
     )
 }
@@ -61,7 +69,7 @@ pub(super) fn api() -> Result<serde_json::Value> {
     }))
 }
 
-pub(super) fn page() -> Result<Html<String>> {
+pub(super) fn page(is_admin: bool) -> Result<Html<String>> {
     let p = config()?.pulse.unwrap_or_default();
     let stamp = pulse::now();
     let likes = pulse::likes()?;
@@ -69,37 +77,47 @@ pub(super) fn page() -> Result<Html<String>> {
     let items = pulse::unique(pulse::items(stamp - 14 * 86400, stamp + 60)?);
     let topic_keys: Vec<String> = p.topics.keys().cloned().collect();
 
-    let seismo_link = if p.seismograph_url.trim().is_empty() {
-        r#"<span>Seismograph webhook: <code>POST /api/seismograph/signal</code></span>"#.to_owned()
-    } else {
-        format!(
-            r#"<a href="{}" target="_blank" rel="noreferrer">Seismograph Deck ↗</a>"#,
-            esc(p.seismograph_url.trim())
-        )
-    };
     let pending_count = likes.values().filter(|(_, a)| a.is_none()).count();
+    let admin_bar = if is_admin {
+        let seismo_link = if p.seismograph_url.trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<a href="{}" target="_blank" rel="noreferrer">Радар Seismograph ↗</a>"#,
+                esc(p.seismograph_url.trim())
+            )
+        };
+        format!(
+            r##"{seismo_link}<a href="#liked">♥ Заявки <span id="like-count">{pending_count}</span></a><button id="refresh-wire">Синхронизировать</button>"##
+        )
+    } else {
+        r#"<span class="muted-sm">Мониторинг первоисточников в реальном времени</span>"#.to_owned()
+    };
 
     let mut s = format!(
         r##"<div class="pulsebar">
   <a href="/pulse"><b>Пульс</b></a>
-  {seismo_link}
-  <a href="#liked">♥ Заявки <span id="like-count">{pending_count}</span></a>
-  <button id="refresh-wire">Синхронизировать</button>
+  {admin_bar}
 </div>
 <output id="message" aria-live="polite"></output>"##,
     );
 
     if !signals.is_empty() {
-        s.push_str(
-            r#"<section id="headlines"><h2>Сигналы Seismograph</h2><p>Кросс-доменные события, слепые зоны (Blindspots) и аномалии. Нажмите ⚡, чтобы отправить тему в Millwright.</p><div class="signals">"#,
-        );
+        let lead_note = if is_admin {
+            "Кросс-доменные события, слепые зоны и всплески упоминаний. Нажмите «В работу», чтобы отправить сигнал в редакцию Millwright."
+        } else {
+            "Автоматически выявленные всплески упоминаний и кросс-доменные события в отслеживаемых первоисточниках."
+        };
+        s.push_str(&format!(
+            r#"<section id="headlines"><h2>Сигналы отрасли</h2><p>{lead_note}</p><div class="signals">"#,
+        ));
         for x in &signals {
             let kind_badge = match x.kind.as_str() {
-                "seismo:cross_domain" => "Seismograph · Cross-Domain",
-                "seismo:blindspot" => "Seismograph · Blindspot",
-                "seismo:rule_match" => "Seismograph · Rule",
-                "seismo:burst" => "Seismograph · Burst",
-                _ => "Seismograph",
+                "seismo:cross_domain" => "Кросс-доменный сигнал",
+                "seismo:blindspot" => "Слепая зона",
+                "seismo:rule_match" => "Приоритетное правило",
+                "seismo:burst" => "Всплеск упоминаний",
+                _ => "Сигнал",
             };
             let sev_cls = match x.severity.as_str() {
                 "critical" => "sig-crit",
@@ -111,11 +129,15 @@ pub(super) fn page() -> Result<Html<String>> {
             } else {
                 r#" class="seismo-badge""#
             };
-            let inv_btn = format!(
-                r#"<form method="post" action="/investigate" style="display:inline"><input type="hidden" name="topic" value="{}"><input type="hidden" name="urls" value="{}"><button class="btn-sm" title="Отправить в Millwright">⚡</button></form>"#,
-                esc(&cut(&x.title, 200)),
-                esc(&x.url)
-            );
+            let sig_acts = if is_admin {
+                format!(
+                    r#"<span class="sig-acts"><form method="post" action="/investigate" style="display:inline"><input type="hidden" name="topic" value="{}"><input type="hidden" name="urls" value="{}"><button class="btn-sm" title="Отправить в редакцию Millwright">В работу</button></form><button type="button" class="btn-sm" data-sig-act="ack" title="Подтвердить">✓</button><button type="button" class="btn-sm" data-sig-act="muted" title="Скрыть">×</button></span>"#,
+                    esc(&cut(&x.title, 200)),
+                    esc(&x.url)
+                )
+            } else {
+                String::new()
+            };
             let link = if x.url.is_empty() {
                 format!(r#"<b>{}</b>"#, esc(&x.title))
             } else {
@@ -127,7 +149,7 @@ pub(super) fn page() -> Result<Html<String>> {
             };
             let _ = write!(
                 s,
-                r#"<div class="signal {sev_cls}" data-sig-key="{}"><div class="sig-head"><label{badge_cls}>{kind_badge}</label><span class="sig-acts">{inv_btn}<button type="button" class="btn-sm" data-sig-act="ack" title="Подтвердить">✓</button><button type="button" class="btn-sm" data-sig-act="muted" title="Скрыть">×</button></span></div>{link}<span>{} · {}</span></div>"#,
+                r#"<div class="signal {sev_cls}" data-sig-key="{}"><div class="sig-head"><label{badge_cls}>{kind_badge}</label>{sig_acts}</div>{link}<span>{} · {}</span></div>"#,
                 esc(&x.key),
                 esc(&x.detail),
                 datetime(x.at)
@@ -169,7 +191,7 @@ pub(super) fn page() -> Result<Html<String>> {
 
     if items.is_empty() {
         s.push_str(
-            r#"<p>Лента пуста. Направьте <code>[dispatch] webhook_url = "http://127.0.0.1:47853/api/seismograph/signal"</code> в <b>Seismograph</b> или укажите <code>pulse.seismograph_url</code> в <code>magazine.toml</code>.</p>"#,
+            r#"<p class="muted-sm">Свежие публикации первоисточников появятся здесь после ближайшего цикла мониторинга.</p>"#,
         );
     } else {
         for i in &items {
@@ -204,30 +226,32 @@ pub(super) fn page() -> Result<Html<String>> {
                 datetime(i.at),
                 esc(&i.source),
                 kind_label(&i.kind),
-                heart(&i.id, &likes)
+                heart(&i.id, &likes, is_admin)
             );
         }
     }
     s.push_str(r#"<button id="wire-more" class="more" hidden>Показать ещё</button></section>"#);
 
-    s.push_str(r#"<section id="liked"><h2>Заявки редакции (лайки)</h2><div id="queue">"#);
-    let pending: Vec<_> = likes.values().filter(|(_, a)| a.is_none()).collect();
-    if pending.is_empty() {
-        s.push_str("<p>Отметьте сердечком ♥ интересные сигналы — они попадут в подборку следующего выпуска.</p>");
-    } else {
-        for (i, _) in pending {
-            let _ = write!(
-                s,
-                r#"<div class="request"><a href="{}" target="_blank" rel="noreferrer">{}</a><small>{} · {}</small>{}</div>"#,
-                esc(&i.url),
-                esc(&i.title),
-                esc(&i.source),
-                datetime(i.at),
-                heart(&i.id, &likes)
-            );
+    if is_admin {
+        s.push_str(r#"<section id="liked"><h2>Заявки редакции</h2><div id="queue">"#);
+        let pending: Vec<_> = likes.values().filter(|(_, a)| a.is_none()).collect();
+        if pending.is_empty() {
+            s.push_str("<p class=\"muted-sm\">Отметьте сердечком ♥ интересные сигналы — они автоматически уйдут в очередь редакции Millwright.</p>");
+        } else {
+            for (i, _) in pending {
+                let _ = write!(
+                    s,
+                    r#"<div class="request"><a href="{}" target="_blank" rel="noreferrer">{}</a><small>{} · {}</small>{}</div>"#,
+                    esc(&i.url),
+                    esc(&i.title),
+                    esc(&i.source),
+                    datetime(i.at),
+                    heart(&i.id, &likes, is_admin)
+                );
+            }
         }
+        s.push_str("</div></section>");
     }
-    s.push_str("</div></section>");
     Ok(shell("Пульс", s))
 }
 

@@ -1,5 +1,7 @@
 //! Точка входа CLI для **PorfCMS** — Agent-Native Publishing Platform (zero-LLM CMS).
 
+#![recursion_limit = "256"]
+
 use anyhow::{Context, Result, bail};
 use std::fs;
 

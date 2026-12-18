@@ -39,9 +39,9 @@ pub(super) fn frontpage_page() -> Result<Html<String>> {
     let issues = archive()?;
     let series = cms::list_series()?;
     let mut art_opts = String::from(
-        r#"<option value="">Автоматически (главный материал свежего номера)</option>"#,
+        r#"<option value="">Автоматически (главный материал полосы)</option>"#,
     );
-    for (num, iss) in issues.iter().take(10) {
+    for (_, iss) in issues.iter().take(15) {
         for a in &iss.articles {
             let sel = if a.id == fp.hero_article_id {
                 " selected"
@@ -50,9 +50,9 @@ pub(super) fn frontpage_page() -> Result<Html<String>> {
             };
             let _ = write!(
                 art_opts,
-                r#"<option value="{}"{sel}>№ {:03} · {} — {}</option>"#,
+                r#"<option value="{}"{sel}>{} · {} — {}</option>"#,
                 esc(&a.id),
-                num,
+                esc(&iss.date),
                 esc(&a.section),
                 esc(&cut(&a.story.title, 70))
             );
@@ -446,29 +446,17 @@ pub(super) fn newsletters_page() -> Result<Html<String>> {
             }
         }
     }
-    let issues = archive()?;
-    let preview = if let Some((num, iss)) = issues.first() {
-        let list: String = iss
-            .articles
-            .iter()
-            .filter(|a| a.is_public())
-            .map(|a| {
-                format!(
-                    r#"<li style="margin:6px 0"><b>{}</b> — {} <small>({})</small></li>"#,
-                    esc(&a.story.title),
-                    esc(&cut(&a.story.lead, 120)),
-                    esc(&a.section)
-                )
-            })
-            .collect();
+    let digests = cms::list_digests(1).unwrap_or_default();
+    let preview = if let Some(dig) = digests.first() {
         format!(
-            r#"<div class="box"><label>ПРЕДПРОСМОТР ПИСЬМА · ВЫПУСК № {num:03} ({})</label><h3 style="margin:6px 0">{}</h3><p>{}</p><ul>{list}</ul></div>"#,
-            esc(&iss.date),
-            esc(&iss.title),
-            esc(&iss.letter)
+            r#"<div class="box"><label>ПРЕДПРОСМОТР ПИСЬМА · БРИФИНГ /digest/{}</label><h3 style="margin:6px 0">{}</h3><p>{}</p><div class="digest-body">{}</div></div>"#,
+            esc(&dig.slug),
+            esc(&dig.title),
+            esc(&dig.intro),
+            dig.html
         )
     } else {
-        "<p class=\"muted-sm\">Выпусков пока нет.</p>".into()
+        "<p class=\"muted-sm\">Собранных брифингов пока нет — они формируются автоматически из опубликованных материалов.</p>".into()
     };
     let nav = cms_nav_bar("/desk/newsletters");
     let body = format!(
@@ -479,8 +467,8 @@ pub(super) fn newsletters_page() -> Result<Html<String>> {
   </header>
   <section class="cab-card">
     <div class="cab-card-head">
-      <h3>Предпросмотр свежего дайджеста</h3>
-      <form method="post" action="/desk/newsletters/send" style="display:inline"><button class="btn-primary btn-sm">Отправить выпуск подписчикам</button></form>
+      <h3>Предпросмотр свежего брифинга</h3>
+      <form method="post" action="/desk/newsletters/send" style="display:inline"><button class="btn-primary btn-sm">Отправить брифинг подписчикам</button></form>
     </div>
     {preview}
   </section>
@@ -501,21 +489,21 @@ pub(super) async fn newsletters_send() -> Response {
         )
             .into_response();
     };
-    let Ok(issues) = archive() else {
+    let Ok(digests) = cms::list_digests(1) else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Не удалось прочитать архив",
+            "Не удалось прочитать брифинги",
         )
             .into_response();
     };
-    let Some((num, iss)) = issues.into_iter().next() else {
-        return (StatusCode::BAD_REQUEST, "Нет опубликованных выпусков").into_response();
+    let Some(dig) = digests.into_iter().next() else {
+        return (StatusCode::BAD_REQUEST, "Нет собранных брифингов для отправки").into_response();
     };
-    match delivery::send_email_issue(&c, num, &iss).await {
+    match delivery::send_email_digest(&c, &dig).await {
         Ok(sent) => {
             info!(
                 "email",
-                "Рассылка выпуска № {num:03} отправлена: {sent} писем"
+                "Рассылка брифинга '{}' отправлена: {sent} писем", dig.slug
             );
             axum::response::Redirect::to("/desk/newsletters").into_response()
         }
@@ -572,14 +560,14 @@ pub(super) fn webhooks_page() -> Result<Html<String>> {
   </header>
   <section class="cab-card">
     <h3>Добавить webhook (двусторонняя связь с Millwright / внешними агентами)</h3>
-    <p class="muted-sm">События: <code>*</code>, <code>article.created</code>, <code>article.updated</code>, <code>article.published</code>, <code>article.status_changed</code>. При указании секрета добавляется заголовок <code>X-Porf-Signature: sha256=...</code>.</p>
+    <p class="muted-sm">События: <code>*</code>, <code>investigation.requested</code>, <code>signal.liked</code>, <code>reader.question_asked</code>, <code>article.human_edited</code>, <code>claim.disputed</code>, <code>article.published</code>. При указании секрета добавляется заголовок <code>X-Porf-Signature: sha256=...</code>.</p>
     <form method="post" action="/desk/webhooks/save" class="cab-form">
       <div style="display:grid;grid-template-columns:1fr 2fr;gap:8px">
         <div><label>Название</label><input name="label" required placeholder="Millwright Editorial Hook"></div>
-        <div><label>Endpoint URL</label><input name="url" required placeholder="http://127.0.0.1:7420/api/orders"></div>
+        <div><label>Endpoint URL</label><input name="url" required placeholder="http://127.0.0.1:7420/api/webhooks/cms"></div>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-        <div><label>События (через запятую или *)</label><input name="events" value="article.published,article.status_changed"></div>
+        <div><label>События (через запятую или *)</label><input name="events" value="investigation.requested,signal.liked,reader.question_asked,article.human_edited,claim.disputed"></div>
         <div><label>HMAC-секрет (необязательно)</label><input name="secret" placeholder="secret-key"></div>
       </div>
       <button class="btn-primary" style="margin-top:8px">Сохранить webhook</button>

@@ -207,25 +207,8 @@ pub fn create_article_idempotent(input: CreateArticleInput) -> Result<ArticleMut
         corrections: Vec::new(),
     };
 
-    // Append into latest issue (or create a fresh issue bucket for `date`) cleanly without strict audit block for drafts.
-    let issue_num = {
-        let issues = archive()?;
-        if let Some((num, mut issue)) = issues.into_iter().next() {
-            let old = serde_json::to_string(&issue)?;
-            issue.articles.push(article.clone());
-            save_issue_relaxed(num, Some(&old), &issue)?;
-            num
-        } else {
-            let issue = Issue {
-                date: date.clone(),
-                title: format!("{NAME} · {date}"),
-                letter: String::new(),
-                articles: vec![article.clone()],
-                ideas: Vec::new(),
-            };
-            save_issue_relaxed(0, None, &issue)?
-        }
-    };
+    // Прямая O(1) запись в таблицу `articles` (единый источник правды без монолитных JSON-выпусков).
+    let issue_num = crate::store::save_single_article(&date, &article)?;
 
     if !idem.is_empty() {
         let _ = db()?.execute(
@@ -277,97 +260,6 @@ pub fn create_article_idempotent(input: CreateArticleInput) -> Result<ArticleMut
     Ok(res)
 }
 
-pub(super) fn save_issue_for_cms(num: i64, old: Option<&str>, issue: &Issue) -> Result<i64> {
-    save_issue_relaxed(num, old, issue)
-}
-
-/// Внутренняя запись выпуска, разрешающая агентам сохранять `draft`/`review` статьи до финального аудита цитат.
-fn save_issue_relaxed(num: i64, old: Option<&str>, issue: &Issue) -> Result<i64> {
-    let mut d = db()?;
-    let tx = d.transaction()?;
-    let target_num = if let Some(old_raw) = old {
-        ensure!(
-            tx.execute(
-                "UPDATE issues SET doc=? WHERE num=? AND doc=?",
-                params![serde_json::to_string(issue)?, num, old_raw]
-            )? == 1,
-            "Выпуск изменился во время обновления"
-        );
-        num
-    } else {
-        tx.execute(
-            "INSERT INTO issues(day,doc) VALUES(?,?)",
-            params![issue.date, serde_json::to_string(issue)?],
-        )?;
-        tx.last_insert_rowid()
-    };
-    let now_ts = Local::now().timestamp();
-    for (pos, a) in issue.articles.iter().enumerate() {
-        let slug = if a.slug.trim().is_empty() {
-            unique_article_slug(&tx, &a.id, &a.story.title)
-        } else {
-            a.slug.clone()
-        };
-        let status = normalize_status(&a.status);
-        let fmt = a.effective_format();
-        let mut stored = a.clone();
-        stored.slug = slug.clone();
-        stored.status = status.to_owned();
-        stored.format = fmt.to_owned();
-        tx.execute(
-            "INSERT INTO articles(id,issue_num,issue_day,pos,section,thread,title,lead,updated_at,doc,slug,status,publish_at,hero_media,seo_title,seo_description,format,significance,updated_ts)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
-             ON CONFLICT(id) DO UPDATE SET
-               issue_num=excluded.issue_num, issue_day=excluded.issue_day, pos=excluded.pos,
-               section=excluded.section, thread=excluded.thread, title=excluded.title,
-               lead=excluded.lead, updated_at=excluded.updated_at, doc=excluded.doc,
-               slug=excluded.slug, status=excluded.status, publish_at=excluded.publish_at,
-               hero_media=excluded.hero_media, seo_title=excluded.seo_title,
-               seo_description=excluded.seo_description, format=excluded.format,
-               significance=excluded.significance, updated_ts=excluded.updated_ts",
-            params![
-                a.id,
-                target_num,
-                issue.date,
-                pos as i64,
-                a.section,
-                a.thread,
-                a.story.title,
-                a.story.lead,
-                a.updated_at,
-                serde_json::to_string(&stored)?,
-                slug,
-                status,
-                a.publish_at,
-                a.hero_media,
-                a.seo_title,
-                a.seo_description,
-                fmt,
-                a.significance,
-                now_ts,
-            ],
-        )?;
-        tx.execute("DELETE FROM search WHERE id=?", [&a.id])?;
-        if is_public_status(status) {
-            let body = format!(
-                "{} {} {} {}",
-                a.story.title,
-                a.story.lead,
-                a.thread,
-                a.story
-                    .blocks
-                    .iter()
-                    .map(|b| format!("{} {}", b.heading, b.text))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            );
-            tx.execute("INSERT INTO search VALUES(?,?)", params![a.id, body])?;
-        }
-    }
-    tx.commit()?;
-    Ok(target_num)
-}
-
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct UpdateArticlePatch {
@@ -403,67 +295,64 @@ pub fn update_article_versioned(
             "Конфликт версий статьи '{article_id}': ожидалась v{exp}, актуальна v{cur_ver}"
         );
     }
-    let (num, mut issue, prev) =
+    let (num, issue, mut a) =
         find_article(article_id)?.with_context(|| format!("Статья '{article_id}' не найдена"))?;
-    let old_raw = serde_json::to_string(&issue)?;
-    let old_slug = prev.effective_slug();
-    let old_status = normalize_status(&prev.status).to_owned();
-    let _ = save_revision(&*db()?, num, &prev, patch.note.trim());
+    let old_slug = a.effective_slug();
+    let old_status = normalize_status(&a.status).to_owned();
+    let _ = save_revision(&*db()?, num, &a, patch.note.trim());
 
     let mut new_slug = old_slug.clone();
     let mut new_status = old_status.clone();
-    if let Some(a) = issue.articles.iter_mut().find(|a| a.id == article_id) {
-        if let Some(t) = patch.title.filter(|s| !s.trim().is_empty()) {
-            a.story.title = t.trim().to_owned();
-        }
-        if let Some(l) = patch.lead.filter(|s| !s.trim().is_empty()) {
-            a.story.lead = l.trim().to_owned();
-        }
-        if let Some(sec) = patch.section.filter(|s| !s.trim().is_empty()) {
-            a.section = sec.trim().to_owned();
-        }
-        if let Some(sl) = patch.slug.filter(|s| !s.trim().is_empty()) {
-            new_slug = unique_article_slug(&*db()?, article_id, &sl);
-            a.slug = new_slug.clone();
-        }
-        if let Some(st) = patch.status {
-            new_status = normalize_status(&st).to_owned();
-            a.status = new_status.clone();
-        }
-        if let Some(fmt) = patch.format {
-            a.format = normalize_format(&fmt, !a.updates.is_empty()).to_owned();
-        }
-        if let Some(sig) = patch.significance {
-            a.significance = sig.clamp(0.0, 10.0);
-        }
-        if let Some(tldr) = patch.tldr {
-            a.tldr = tldr;
-        }
-        if let Some(persp) = patch.perspectives {
-            a.perspectives = persp;
-        }
-        if let Some(bs) = patch.blindspot {
-            a.blindspot = bs.trim().to_owned();
-        }
-        if let Some(pa) = patch.publish_at {
-            a.publish_at = pa.trim().to_owned();
-        }
-        if let Some(hm) = patch.hero_media {
-            a.hero_media = hm.trim().to_owned();
-        }
-        if let Some(st) = patch.seo_title {
-            a.seo_title = st.trim().to_owned();
-        }
-        if let Some(sd) = patch.seo_description {
-            a.seo_description = sd.trim().to_owned();
-        }
-        if let Some(b) = patch.blocks {
-            ensure!(!b.is_empty(), "Список блоков не может быть пустым");
-            a.story.blocks = b;
-        }
-        a.updated_at = Local::now().format("%Y-%m-%d %H:%M").to_string();
+    if let Some(t) = patch.title.filter(|s| !s.trim().is_empty()) {
+        a.story.title = t.trim().to_owned();
     }
-    save_issue_relaxed(num, Some(&old_raw), &issue)?;
+    if let Some(l) = patch.lead.filter(|s| !s.trim().is_empty()) {
+        a.story.lead = l.trim().to_owned();
+    }
+    if let Some(sec) = patch.section.filter(|s| !s.trim().is_empty()) {
+        a.section = sec.trim().to_owned();
+    }
+    if let Some(sl) = patch.slug.filter(|s| !s.trim().is_empty()) {
+        new_slug = unique_article_slug(&*db()?, article_id, &sl);
+        a.slug = new_slug.clone();
+    }
+    if let Some(st) = patch.status {
+        new_status = normalize_status(&st).to_owned();
+        a.status = new_status.clone();
+    }
+    if let Some(fmt) = patch.format {
+        a.format = normalize_format(&fmt, !a.updates.is_empty()).to_owned();
+    }
+    if let Some(sig) = patch.significance {
+        a.significance = sig.clamp(0.0, 10.0);
+    }
+    if let Some(tldr) = patch.tldr {
+        a.tldr = tldr;
+    }
+    if let Some(persp) = patch.perspectives {
+        a.perspectives = persp;
+    }
+    if let Some(bs) = patch.blindspot {
+        a.blindspot = bs.trim().to_owned();
+    }
+    if let Some(pa) = patch.publish_at {
+        a.publish_at = pa.trim().to_owned();
+    }
+    if let Some(hm) = patch.hero_media {
+        a.hero_media = hm.trim().to_owned();
+    }
+    if let Some(st) = patch.seo_title {
+        a.seo_title = st.trim().to_owned();
+    }
+    if let Some(sd) = patch.seo_description {
+        a.seo_description = sd.trim().to_owned();
+    }
+    if let Some(b) = patch.blocks {
+        ensure!(!b.is_empty(), "Список блоков не может быть пустым");
+        a.story.blocks = b;
+    }
+    a.updated_at = Local::now().format("%Y-%m-%d %H:%M").to_string();
+    crate::store::save_single_article(&issue.date, &a)?;
     let next_ver = cur_ver + 1;
     let _ = db()?.execute(
         "UPDATE articles SET version=?1 WHERE id=?2",

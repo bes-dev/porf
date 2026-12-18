@@ -382,15 +382,30 @@ async fn agent_cms_rbac_lifecycle_and_hmac_webhooks() {
         .unwrap();
     assert_eq!(conflict.status(), 409);
 
-    // Correct expected_version=2 publishes the article!
-    let pub_r = cl
+    // Deep dive publish via api_agent is held in `review` by Epistemic Autonomy Gatekeeper!
+    let held_r = cl
         .patch(format!("{base}/api/v1/articles/{art_id}"))
         .bearer_auth(&api_tok)
         .json(&json!({"status": "published", "expected_version": 2}))
         .send()
         .await
         .unwrap();
+    assert_eq!(held_r.status(), 200);
+    let held_v: Value = held_r.json().await.unwrap();
+    assert_eq!(held_v["status"], "review");
+    assert_eq!(held_v["held_for_review"], true);
+
+    // Human admin approval (`Bearer master`) publishes the held deep dive!
+    let pub_r = cl
+        .patch(format!("{base}/api/v1/articles/{art_id}"))
+        .bearer_auth(master)
+        .json(&json!({"status": "published", "expected_version": 3}))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(pub_r.status(), 200);
+    let pub_v: Value = pub_r.json().await.unwrap();
+    assert_eq!(pub_v["status"], "published");
 
     // 6b. Living Story in-place chronological update + Entity Page + Zero-LLM Auto-Digest!
     let upd_r = cl
@@ -401,14 +416,14 @@ async fn agent_cms_rbac_lifecycle_and_hmac_webhooks() {
             "body": "Сюжет обновился на месте без создания дубля.",
             "source_url": "https://example.org/v03",
             "significance": 8.9,
-            "expected_version": 3
+            "expected_version": 4
         }))
         .send()
         .await
         .unwrap();
     assert_eq!(upd_r.status(), 200);
     let upd_v: Value = upd_r.json().await.unwrap();
-    assert_eq!(upd_v["version"], 4);
+    assert_eq!(upd_v["version"], 5);
 
     let ent_page = cl
         .get(format!("{base}/entity/porfcms"))

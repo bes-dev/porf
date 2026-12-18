@@ -64,8 +64,8 @@ pub async fn telegram_send(c: &Config, text: &str) -> Result<()> {
 }
 
 /// Polls incoming Telegram messages from the configured `chat_id`.
-/// Any forwarded HTTPS URL is automatically added to Pulse + Liked queue for the next issue;
-/// `/research <topic>` triggers an autonomous DarkFactory investigation in the background!
+/// Any forwarded HTTPS URL is automatically added to Pulse + Liked queue;
+/// `/research <topic>` fires an `investigation.requested` webhook for Millwright crews.
 pub async fn telegram_poll(c: &Config) -> Result<usize> {
     let Some(tg) = &c.telegram else {
         return Ok(0);

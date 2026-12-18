@@ -135,7 +135,7 @@ pub(super) async fn ask_story_question(
     match res {
         Ok(Ok((article_id, note_id, question))) => {
             cms::fire_webhook_event(
-                "article.question",
+                "reader.question_asked",
                 json!({
                     "article_id": article_id,
                     "note_id": note_id,
@@ -256,88 +256,8 @@ pub(super) async fn order_investigation(Form(f): Form<InvestigateForm>) -> Respo
             .into_response();
     }
     emit_investigation_request(&topic, &urls, "desk");
-    format!("Заявка «{topic}» отправлена внешним агентам (webhook investigation.requested).")
+    format!("Заявка «{topic}» отправлена в редакцию Millwright.")
         .into_response()
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub(super) struct StreamPostForm {
-    text: String,
-    mode: String,
-}
-
-pub(super) async fn stream_post(Form(f): Form<StreamPostForm>) -> Response {
-    let text = f.text.trim();
-    if text.is_empty() || text.chars().count() > 2000 {
-        return (StatusCode::BAD_REQUEST, "Напишите текст (до 2000 символов)").into_response();
-    }
-    let url = text
-        .split_whitespace()
-        .find(|w| w.starts_with("https://"))
-        .unwrap_or_default()
-        .trim_end_matches([',', '.', ')', ']'])
-        .to_owned();
-    let item = match pulse::post_note(text, &url) {
-        Ok(i) => i,
-        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-    };
-    match f.mode.as_str() {
-        "like" => {
-            let _ = pulse::like(&item.id, true);
-            "Опубликовано в потоке и добавлено в заявки ♥".into_response()
-        }
-        "investigate" => {
-            emit_investigation_request(&item.title, &item.url, "pulse_post");
-            "Опубликовано и отправлено внешним агентам (webhook) ⚡".into_response()
-        }
-        _ => "Опубликовано в потоке".into_response(),
-    }
-}
-
-pub(super) async fn stream_investigate(Route(id): Route<String>) -> Response {
-    let Ok(Some(item)) = pulse::get_item(&id) else {
-        return (StatusCode::NOT_FOUND, "Запись не найдена").into_response();
-    };
-    let preview = cut(&item.title, 70);
-    emit_investigation_request(&item.title, &item.url, "pulse");
-    format!("Отправлено агентам (webhook): «{preview}»").into_response()
-}
-
-pub(super) async fn stream_save(Route(id): Route<String>, Form(a): Form<Action>) -> Response {
-    let Ok(d) = db() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let val = a.value.clamp(0, 1);
-    match d.execute(
-        "INSERT INTO marks(id,star) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET star=?2",
-        params![id, val],
-    ) {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-pub(super) async fn stream_delete(Route(id): Route<String>) -> Response {
-    match pulse::delete_note(&id) {
-        Ok(()) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-    }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub(super) struct StreamCheckQuery {
-    since: i64,
-}
-
-pub(super) async fn stream_check(Query(q): Query<StreamCheckQuery>) -> Response {
-    match pulse::count_since(q.since) {
-        Ok((count, latest)) => {
-            axum::Json(json!({"count": count, "latest": latest})).into_response()
-        }
-        Err(_) => axum::Json(json!({"count": 0, "latest": q.since})).into_response(),
-    }
 }
 
 /// HTTP-шлюз Publishing MCP (`POST /mcp/publish`) с пробросом роли токена (Multi-Producer RBAC).

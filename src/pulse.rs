@@ -8,7 +8,7 @@
 
 use crate::prelude::*;
 use chrono::DateTime;
-use net::{canonical, clean};
+use net::clean;
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, HashSet};
 
@@ -113,54 +113,6 @@ pub fn ingest_and_like(item: &Item) -> Result<()> {
         params![item.id, now(), doc],
     )?;
     Ok(())
-}
-
-pub fn post_note(text: &str, url: &str) -> Result<Item> {
-    let body = clean(text);
-    ensure!(!body.is_empty(), "Напишите текст или ссылку");
-    let clean_url = if url.trim().is_empty() {
-        String::new()
-    } else {
-        canonical(url.trim())?
-    };
-    let at = now();
-    let title = cut(&body, 140);
-    let id = digest(&format!("note:{at}:{body}:{clean_url}"));
-    let item = Item {
-        id: id.clone(),
-        url: clean_url,
-        source: "Ты · Редакция".into(),
-        title,
-        text: cut(&body, 2000),
-        at,
-        kind: "note".into(),
-    };
-    store()?.execute(
-        "INSERT OR REPLACE INTO wire VALUES(?,?,?)",
-        params![item.id, item.at, serde_json::to_string(&item)?],
-    )?;
-    Ok(item)
-}
-
-pub fn delete_note(id: &str) -> Result<()> {
-    let Some(item) = get_item(id)? else {
-        return Ok(());
-    };
-    ensure!(item.kind == "note", "Удалять можно только личные заметки");
-    let d = store()?;
-    d.execute("DELETE FROM wire WHERE id=?", [id])?;
-    d.execute("DELETE FROM likes WHERE id=?", [id])?;
-    Ok(())
-}
-
-pub fn count_since(since: i64) -> Result<(usize, i64)> {
-    let d = store()?;
-    let (cnt, latest): (i64, Option<i64>) = d.query_row(
-        "SELECT COUNT(*), MAX(at) FROM wire WHERE at>?",
-        [since],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    Ok((cnt.max(0) as usize, latest.unwrap_or(since)))
 }
 
 pub fn likes() -> Result<BTreeMap<String, (Item, Option<String>)>> {

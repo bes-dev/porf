@@ -2,10 +2,6 @@
 
 use super::*;
 
-pub(super) fn reading(id: &str, is_admin: bool) -> Result<Html<String>> {
-    reading_inner(id, is_admin, false)
-}
-
 pub(super) fn reading_by_slug(slug: &str, is_admin: bool) -> Result<Html<String>> {
     let Some((_, _, art)) = find_article_by_slug(slug)? else {
         bail!("Статья не найдена");
@@ -49,11 +45,13 @@ pub(super) fn static_page(slug: &str) -> Result<Html<String>> {
 
 fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<String>> {
     let d = db()?;
-    let all = archive()?;
-    for (n, i) in &all {
-        let Some((j, a)) = i.articles.iter().enumerate().find(|(_, a)| a.id == id) else {
-            continue;
-        };
+    let Some((n, i, a)) = find_article(id)? else {
+        bail!("Статья не найдена");
+    };
+    let j = 0usize;
+    {
+        let a = &a;
+        let i = &i;
         if !a.is_public() && !is_admin && !is_preview {
             bail!("Статья не найдена");
         }
@@ -187,7 +185,7 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
         let story_claims = cms::get_story_claims(id);
         let passport_rows = if passport.total_claims > 0 {
             format!(
-                r#"<span>Статус проверки</span><b>{}</b><span>Фактов</span><b>{} / {}</b><span>Tier-1 ист.</span><b>{}</b><span>Доменов</span><b>{}</b>"#,
+                r#"<span>Статус проверки</span><b>{}</b><span>Фактов</span><b>{} / {}</b><span>Первоисточники</span><b>{}</b><span>Доменов</span><b>{}</b>"#,
                 esc(&passport.overall_status),
                 passport.verified_claims,
                 passport.total_claims,
@@ -327,16 +325,21 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                 liquid_body
             )
         };
-        for (_, other) in &all {
-            for o in &other.articles {
-                if o.id != id && o.is_public() && o.thread == a.thread {
-                    write!(
-                        s,
-                        "<p>По теме · <a href={}>{}</a></p>",
-                        esc(&o.canonical_path()),
-                        esc(&o.story.title)
-                    )?
-                }
+        if !a.thread.is_empty()
+            && let Ok(mut st) = d.prepare(
+                "SELECT slug, title FROM articles WHERE thread=?1 AND id<>?2 AND status='published' ORDER BY updated_ts DESC LIMIT 5",
+            )
+            && let Ok(rows) = st.query_map(params![a.thread, id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+        {
+            for (oslug, otitle) in rows.flatten() {
+                write!(
+                    s,
+                    "<p>По теме · <a href=\"/a/{}\">{}</a></p>",
+                    esc(&oslug),
+                    esc(&otitle)
+                )?;
             }
         }
         if let Ok(rel) = cms::related_articles(id, &a.section, 3)
@@ -433,7 +436,7 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
             graph.extend(claim_reviews);
             json!({ "@context": "https://schema.org", "@graph": graph }).to_string()
         };
-        return Ok(shell_meta(
+        Ok(shell_meta(
             PageMeta {
                 title: seo_t,
                 description: seo_d,
@@ -442,7 +445,6 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                 json_ld: Some(ld),
             },
             s,
-        ));
+        ))
     }
-    bail!("Статья не найдена")
 }

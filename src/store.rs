@@ -1,8 +1,9 @@
 //! Доменные структуры издания (`Issue`, `Article`, `Story`, `Block`, `Evidence`, `Source`),
 //! SQLite-хранилище, FTS5-индексация, буферизованная аналитика просмотров и реестр графов PORF.
 
-use crate::{memory, net};
-use anyhow::{Context, Result, ensure};
+use crate::memory;
+use crate::profile::NAME;
+use anyhow::{Context, Result};
 use chrono::Local;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -251,13 +252,9 @@ pub(crate) fn db() -> Result<PooledConn> {
         .unwrap_or_else(|e| e.into_inner());
     if !done.contains(&key) {
         db.execute_batch("PRAGMA journal_mode=WAL;
- CREATE TABLE IF NOT EXISTS letters(issue INTEGER PRIMARY KEY,doc TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS runs(job TEXT, slot TEXT, state TEXT, tries INTEGER, changed INTEGER, note TEXT, PRIMARY KEY(job,slot));
  CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,stamp INTEGER,kind TEXT,note TEXT);
- CREATE TABLE IF NOT EXISTS calls(day TEXT PRIMARY KEY,used INTEGER);
- CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,doc TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS issues(num INTEGER PRIMARY KEY,day TEXT UNIQUE,doc TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS articles(id TEXT PRIMARY KEY,issue_num INTEGER NOT NULL,issue_day TEXT NOT NULL,pos INTEGER NOT NULL,section TEXT NOT NULL,thread TEXT NOT NULL,title TEXT NOT NULL,lead TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT '',doc TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS articles(id TEXT PRIMARY KEY,issue_num INTEGER NOT NULL DEFAULT 1,issue_day TEXT NOT NULL,pos INTEGER NOT NULL DEFAULT 0,section TEXT NOT NULL,thread TEXT NOT NULL,title TEXT NOT NULL,lead TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT '',doc TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS articles_issue ON articles(issue_num DESC,pos ASC);
  CREATE INDEX IF NOT EXISTS articles_section ON articles(section);
  CREATE INDEX IF NOT EXISTS articles_thread ON articles(thread);
@@ -266,21 +263,11 @@ pub(crate) fn db() -> Result<PooledConn> {
  CREATE TABLE IF NOT EXISTS wire(id TEXT PRIMARY KEY,at INTEGER NOT NULL,doc TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS wire_time ON wire(at);
  CREATE TABLE IF NOT EXISTS likes(id TEXT PRIMARY KEY,stamp INTEGER NOT NULL,doc TEXT NOT NULL,article TEXT);
- CREATE TABLE IF NOT EXISTS scans(id INTEGER PRIMARY KEY,stamp INTEGER NOT NULL,ok INTEGER,total INTEGER,added INTEGER,failed TEXT);
- CREATE TABLE IF NOT EXISTS briefs(id INTEGER PRIMARY KEY,stamp INTEGER NOT NULL,signature TEXT UNIQUE,doc TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS weekly(issue INTEGER PRIMARY KEY,doc TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS event_links(item TEXT PRIMARY KEY,event TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS signals(key TEXT PRIMARY KEY,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,url TEXT NOT NULL,severity TEXT NOT NULL DEFAULT 'info',status TEXT NOT NULL DEFAULT 'open');
- CREATE TABLE IF NOT EXISTS feed_cache(url TEXT PRIMARY KEY,etag TEXT NOT NULL DEFAULT '',last_modified TEXT NOT NULL DEFAULT '',fetched_at INTEGER NOT NULL DEFAULT 0);
- CREATE TABLE IF NOT EXISTS watcher_state(id TEXT PRIMARY KEY,hash TEXT NOT NULL,snippet TEXT NOT NULL DEFAULT '',checked_at INTEGER NOT NULL DEFAULT 0);
- CREATE TABLE IF NOT EXISTS item_embeddings(id TEXT PRIMARY KEY,model TEXT NOT NULL,vec BLOB NOT NULL);
- CREATE TABLE IF NOT EXISTS story_entities(item_id TEXT NOT NULL,slug TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(item_id,slug));
- CREATE INDEX IF NOT EXISTS idx_story_entities_slug ON story_entities(slug);
- CREATE TABLE IF NOT EXISTS channels(url TEXT PRIMARY KEY,kind TEXT NOT NULL,title TEXT NOT NULL,state TEXT NOT NULL,origin TEXT NOT NULL,note TEXT NOT NULL,added INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS essays(id TEXT PRIMARY KEY,doc TEXT NOT NULL,translated TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS page_stats(day TEXT NOT NULL,path TEXT NOT NULL,title TEXT NOT NULL DEFAULT '',views INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(day,path));
  CREATE TABLE IF NOT EXISTS subscribers(email TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'active',token TEXT NOT NULL,confirm_token TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS email_deliveries(issue_num INTEGER NOT NULL,email TEXT NOT NULL,sent_at INTEGER NOT NULL,PRIMARY KEY(issue_num,email));
+ CREATE TABLE IF NOT EXISTS digest_deliveries(digest_slug TEXT NOT NULL,email TEXT NOT NULL,sent_at INTEGER NOT NULL,PRIMARY KEY(digest_slug,email));
  CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(id UNINDEXED,body);")?;
         let _ = db.execute(
             "ALTER TABLE subscribers ADD COLUMN confirm_token TEXT NOT NULL DEFAULT ''",
@@ -353,15 +340,98 @@ pub fn flush_pageviews() {
     }
 }
 
-pub(crate) fn get_issue(num: i64) -> Result<Option<Issue>> {
-    let d = db()?;
-    let raw: Option<String> = d
-        .query_row("SELECT doc FROM issues WHERE num=?", [num], |r| r.get(0))
-        .optional()?;
-    raw.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
+/// Записывает одну статью напрямую в таблицу `articles` (единый источник правды) и обновляет FTS5.
+pub(crate) fn upsert_single_article(tx: &Connection, day: &str, a: &Article) -> Result<()> {
+    let slug = if a.slug.trim().is_empty() {
+        crate::cms::unique_article_slug(tx, &a.id, &a.story.title)
+    } else {
+        a.slug.clone()
+    };
+    let status = crate::cms::normalize_status(&a.status);
+    let fmt = a.effective_format();
+    let updated_ts = Local::now().timestamp();
+    let mut stored = a.clone();
+    stored.slug = slug.clone();
+    stored.status = status.to_owned();
+    stored.format = fmt.to_owned();
+    let issue_day = if day.trim().is_empty() {
+        Local::now().date_naive().to_string()
+    } else {
+        day.trim().to_owned()
+    };
+    tx.execute(
+        "INSERT INTO articles(id,issue_num,issue_day,pos,section,thread,title,lead,updated_at,doc,slug,status,publish_at,hero_media,seo_title,seo_description,format,significance,updated_ts)
+         VALUES(?1,1,?2,0,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+         ON CONFLICT(id) DO UPDATE SET
+           issue_day=CASE WHEN articles.issue_day<>'' THEN articles.issue_day ELSE excluded.issue_day END,
+           section=excluded.section,
+           thread=excluded.thread,
+           title=excluded.title,
+           lead=excluded.lead,
+           updated_at=excluded.updated_at,
+           doc=excluded.doc,
+           slug=excluded.slug,
+           status=excluded.status,
+           publish_at=excluded.publish_at,
+           hero_media=excluded.hero_media,
+           seo_title=excluded.seo_title,
+           seo_description=excluded.seo_description,
+           format=excluded.format,
+           significance=excluded.significance,
+           updated_ts=excluded.updated_ts",
+        params![
+            a.id,
+            issue_day,
+            a.section,
+            a.thread,
+            a.story.title,
+            a.story.lead,
+            a.updated_at,
+            serde_json::to_string(&stored)?,
+            slug,
+            status,
+            a.publish_at,
+            a.hero_media,
+            a.seo_title,
+            a.seo_description,
+            fmt,
+            a.significance,
+            updated_ts,
+        ],
+    )?;
+    index_single_article(tx, &stored)?;
+    Ok(())
+}
+
+pub(crate) fn save_single_article(day: &str, a: &Article) -> Result<i64> {
+    let mut d = db()?;
+    let tx = d.transaction()?;
+    upsert_single_article(&tx, day, a)?;
+    tx.commit()?;
+    Ok(1)
+}
+
+pub(crate) fn delete_article(id: &str) -> Result<()> {
+    let mut d = db()?;
+    let tx = d.transaction()?;
+    tx.execute("DELETE FROM search WHERE id=?", [id])?;
+    tx.execute("DELETE FROM articles WHERE id=?", [id])?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn backfill_articles(d: &Connection) -> Result<()> {
+    let has_issues_tbl: bool = d
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='issues'",
+            [],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !has_issues_tbl {
+        return Ok(());
+    }
     let has_art: i64 = d
         .query_row("SELECT count(*) FROM articles", [], |r| r.get(0))
         .unwrap_or(0);
@@ -373,113 +443,34 @@ fn backfill_articles(d: &Connection) -> Result<()> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
-    for (num, raw) in rows {
+    for (_, raw) in rows {
         if let Ok(issue) = serde_json::from_str::<Issue>(&raw) {
-            sync_articles_table(d, num, &issue)?;
+            for a in &issue.articles {
+                upsert_single_article(d, &issue.date, a)?;
+            }
         }
-    }
-    Ok(())
-}
-
-fn sync_articles_table(tx: &Connection, num: i64, i: &Issue) -> Result<()> {
-    let keep_ids: HashSet<&str> = i.articles.iter().map(|a| a.id.as_str()).collect();
-    let existing: Vec<String> = {
-        let mut st = tx.prepare("SELECT id FROM articles WHERE issue_num=?")?;
-        let rows: Vec<String> = st
-            .query_map([num], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows
-    };
-    for old_id in existing {
-        if !keep_ids.contains(old_id.as_str()) {
-            tx.execute("DELETE FROM articles WHERE id=?", [&old_id])?;
-        }
-    }
-    for (pos, a) in i.articles.iter().enumerate() {
-        let slug = if a.slug.trim().is_empty() {
-            crate::cms::unique_article_slug(tx, &a.id, &a.story.title)
-        } else {
-            a.slug.clone()
-        };
-        let status = crate::cms::normalize_status(&a.status);
-        let fmt = a.effective_format();
-        let updated_ts = if a.updated_at.trim().is_empty() {
-            chrono::NaiveDate::parse_from_str(&i.date, "%F")
-                .ok()
-                .and_then(|d| d.and_hms_opt(12, 0, 0))
-                .map(|dt| dt.and_utc().timestamp())
-                .unwrap_or_else(|| Local::now().timestamp())
-        } else {
-            chrono::NaiveDateTime::parse_from_str(a.updated_at.trim(), "%Y-%m-%d %H:%M")
-                .ok()
-                .map(|dt| dt.and_utc().timestamp())
-                .unwrap_or_else(|| Local::now().timestamp())
-        };
-        let mut stored = a.clone();
-        stored.slug = slug.clone();
-        stored.status = status.to_owned();
-        stored.format = fmt.to_owned();
-        tx.execute(
-            "INSERT INTO articles(id,issue_num,issue_day,pos,section,thread,title,lead,updated_at,doc,slug,status,publish_at,hero_media,seo_title,seo_description,format,significance,updated_ts)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
-             ON CONFLICT(id) DO UPDATE SET
-               issue_num=excluded.issue_num,
-               issue_day=excluded.issue_day,
-               pos=excluded.pos,
-               section=excluded.section,
-               thread=excluded.thread,
-               title=excluded.title,
-               lead=excluded.lead,
-               updated_at=excluded.updated_at,
-               doc=excluded.doc,
-               slug=excluded.slug,
-               status=excluded.status,
-               publish_at=excluded.publish_at,
-               hero_media=excluded.hero_media,
-               seo_title=excluded.seo_title,
-               seo_description=excluded.seo_description,
-               format=excluded.format,
-               significance=excluded.significance,
-               updated_ts=excluded.updated_ts",
-            params![
-                a.id,
-                num,
-                i.date,
-                pos as i64,
-                a.section,
-                a.thread,
-                a.story.title,
-                a.story.lead,
-                a.updated_at,
-                serde_json::to_string(&stored)?,
-                slug,
-                status,
-                a.publish_at,
-                a.hero_media,
-                a.seo_title,
-                a.seo_description,
-                fmt,
-                a.significance,
-                updated_ts,
-            ],
-        )?;
     }
     Ok(())
 }
 
 pub(crate) fn find_article_by_slug(slug: &str) -> Result<Option<(i64, Issue, Article)>> {
     let d = db()?;
-    let hit: Option<(i64, String)> = d
+    let hit: Option<(i64, String, String)> = d
         .query_row(
-            "SELECT issue_num, doc FROM articles WHERE slug=? LIMIT 1",
+            "SELECT issue_num, issue_day, doc FROM articles WHERE slug=? LIMIT 1",
             [slug],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    if let Some((num, art_raw)) = hit
-        && let Some(issue) = get_issue(num)?
-    {
+    if let Some((num, day, art_raw)) = hit {
         let art: Article = serde_json::from_str(&art_raw)?;
+        let issue = Issue {
+            date: day,
+            title: art.story.title.clone(),
+            letter: String::new(),
+            articles: vec![art.clone()],
+            ideas: Vec::new(),
+        };
         return Ok(Some((num, issue, art)));
     }
     Ok(None)
@@ -487,109 +478,107 @@ pub(crate) fn find_article_by_slug(slug: &str) -> Result<Option<(i64, Issue, Art
 
 pub(crate) fn find_article(id: &str) -> Result<Option<(i64, Issue, Article)>> {
     let d = db()?;
-    let hit: Option<(i64, String)> = d
+    let hit: Option<(i64, String, String)> = d
         .query_row(
-            "SELECT issue_num, doc FROM articles WHERE id=?",
+            "SELECT issue_num, issue_day, doc FROM articles WHERE id=?",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    if let Some((num, art_raw)) = hit
-        && let Some(issue) = get_issue(num)?
-    {
+    if let Some((num, day, art_raw)) = hit {
         let art: Article = serde_json::from_str(&art_raw)?;
+        let issue = Issue {
+            date: day,
+            title: art.story.title.clone(),
+            letter: String::new(),
+            articles: vec![art.clone()],
+            ideas: Vec::new(),
+        };
         return Ok(Some((num, issue, art)));
-    }
-    let mut q =
-        d.prepare("SELECT num,doc FROM issues WHERE instr(doc, ?) > 0 ORDER BY num DESC")?;
-    for row in q.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
-        let (num, raw) = row?;
-        let issue: Issue = serde_json::from_str(&raw)?;
-        if let Some(a) = issue.articles.iter().find(|a| a.id == id).cloned() {
-            return Ok(Some((num, issue, a)));
-        }
     }
     Ok(None)
 }
 
+/// Возвращает опубликованные и черновые статьи, сгруппированные по дню (`issue_day`), напрямую из `articles`.
 pub(crate) fn archive() -> Result<Vec<(i64, Issue)>> {
     let d = db()?;
-    let mut q = d.prepare("SELECT num,doc FROM issues ORDER BY num DESC")?;
-    q.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?
-        .map(|row| {
-            let (n, s) = row?;
-            Ok((n, serde_json::from_str(&s)?))
+    let mut q = d.prepare(
+        "SELECT issue_day, doc FROM articles ORDER BY issue_day DESC, updated_ts DESC, pos ASC",
+    )?;
+    let mut buckets: Vec<(String, Vec<Article>)> = Vec::new();
+    for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (day, raw) = row?;
+        let Ok(art) = serde_json::from_str::<Article>(&raw) else {
+            continue;
+        };
+        if let Some(last) = buckets.last_mut()
+            && last.0 == day
+        {
+            last.1.push(art);
+        } else {
+            buckets.push((day, vec![art]));
+        }
+    }
+    let total = buckets.len() as i64;
+    Ok(buckets
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (day, articles))| {
+            let num = (total - idx as i64).max(1);
+            let title = format!("{NAME} · {day}");
+            (
+                num,
+                Issue {
+                    date: day,
+                    title,
+                    letter: String::new(),
+                    articles,
+                    ideas: Vec::new(),
+                },
+            )
         })
-        .collect()
+        .collect())
 }
 
-pub(crate) fn replace_issue(num: i64, old: &str, i: &Issue) -> Result<()> {
-    net::audit_issue(i)?;
+pub(crate) fn replace_issue(_num: i64, _old: &str, i: &Issue) -> Result<()> {
     let mut d = db()?;
     let tx = d.transaction()?;
-    ensure!(
-        tx.execute(
-            "UPDATE issues SET doc=? WHERE num=? AND doc=?",
-            params![serde_json::to_string(i)?, num, old]
-        )? == 1,
-        "Выпуск изменился во время обновления"
-    );
     for a in &i.articles {
-        tx.execute("DELETE FROM search WHERE id=?", [&a.id])?;
+        upsert_single_article(&tx, &i.date, a)?;
     }
-    sync_articles_table(&tx, num, i)?;
-    index_articles(&tx, i)?;
     tx.commit()?;
     Ok(())
 }
 
-/// Retry-safe обновление отдельной статьи внутри выпуска (защита от конкурентных правок агентов/редакторов).
+/// O(1) обновление отдельной статьи напрямую в таблице `articles`.
 pub(crate) fn update_article<F, T>(article_id: &str, mut f: F) -> Result<(i64, T)>
 where
     F: FnMut(i64, &mut Article) -> Result<T>,
 {
-    let mut last_err = None;
-    for _ in 0..4 {
-        let (num, mut issue, _) = find_article(article_id)?
-            .with_context(|| format!("Статья '{article_id}' не найдена"))?;
-        let old = serde_json::to_string(&issue)?;
-        let art = issue
-            .articles
-            .iter_mut()
-            .find(|a| a.id == article_id)
-            .with_context(|| format!("Статья '{article_id}' не найдена в выпуске #{num}"))?;
-        let out = f(num, art)?;
-        match replace_issue(num, &old, &issue) {
-            Ok(()) => return Ok((num, out)),
-            Err(e) if e.to_string().contains("изменился во время обновления") =>
-            {
-                last_err = Some(e);
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Конфликт конкурентного обновления статьи")))
+    let (num, issue, mut art) = find_article(article_id)?
+        .with_context(|| format!("Статья '{article_id}' не найдена"))?;
+    let out = f(num, &mut art)?;
+    save_single_article(&issue.date, &art)?;
+    Ok((num, out))
 }
 
-fn index_articles(tx: &Connection, i: &Issue) -> Result<()> {
-    for a in &i.articles {
-        if !a.is_public() {
-            continue;
-        }
-        let s = &a.story;
-        let body = format!(
-            "{} {} {} {}",
-            s.title,
-            s.lead,
-            a.thread,
-            s.blocks
-                .iter()
-                .map(|b| format!("{} {}", b.heading, b.text))
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-        tx.execute("INSERT INTO search VALUES(?,?)", params![a.id, body])?;
+fn index_single_article(tx: &Connection, a: &Article) -> Result<()> {
+    tx.execute("DELETE FROM search WHERE id=?", [&a.id])?;
+    if !a.is_public() {
+        return Ok(());
     }
+    let s = &a.story;
+    let body = format!(
+        "{} {} {} {}",
+        s.title,
+        s.lead,
+        a.thread,
+        s.blocks
+            .iter()
+            .map(|b| format!("{} {}", b.heading, b.text))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    tx.execute("INSERT INTO search VALUES(?,?)", params![a.id, body])?;
     Ok(())
 }

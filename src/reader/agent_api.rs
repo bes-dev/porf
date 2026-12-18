@@ -170,14 +170,41 @@ pub(super) async fn api_v1_create_article(
     {
         input.idempotency_key = k.trim().to_owned();
     }
-    match tokio::task::spawn_blocking(move || cms::create_article_idempotent(input)).await {
-        Ok(Ok(res)) => {
+    match tokio::task::spawn_blocking(move || -> Result<(cms::ArticleMutationResult, Option<String>)> {
+        let mut hold_reason = None;
+        if cms::normalize_status(&input.status) == "published" {
+            let probe = Article {
+                format: input.format.clone(),
+                story: Story {
+                    title: input.title.clone(),
+                    lead: input.lead.clone(),
+                    blocks: input.blocks.clone(),
+                },
+                evidence: input.evidence.clone(),
+                updates: input.updates.clone(),
+                ..Default::default()
+            };
+            if let Some(reason) = cms::evaluate_publish_autonomy(&probe, &role, false) {
+                input.status = "review".into();
+                hold_reason = Some(reason);
+            }
+        }
+        Ok((cms::create_article_idempotent(input)?, hold_reason))
+    })
+    .await
+    {
+        Ok(Ok((res, hold_reason))) => {
             let status = if res.created {
                 StatusCode::CREATED
             } else {
                 StatusCode::OK
             };
-            (status, axum::Json(res)).into_response()
+            let mut val = serde_json::to_value(&res).unwrap_or_default();
+            if let Some(reason) = hold_reason {
+                val["held_for_review"] = json!(true);
+                val["gatekeeper_reason"] = json!(reason);
+            }
+            (status, axum::Json(val)).into_response()
         }
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -221,8 +248,35 @@ pub(super) async fn api_v1_patch_article(
                 .into_response();
         }
     }
-    match tokio::task::spawn_blocking(move || cms::update_article_versioned(&id, patch)).await {
-        Ok(Ok(res)) => axum::Json(res).into_response(),
+    match tokio::task::spawn_blocking(move || -> Result<(cms::ArticleMutationResult, Option<String>)> {
+        let mut patch = patch;
+        let mut hold_reason = None;
+        if patch
+            .status
+            .as_deref()
+            .is_some_and(|s| cms::normalize_status(s) == "published")
+            && let Some((_, _, mut cur)) = find_article(&id)?
+        {
+            if let Some(ref b) = patch.blocks {
+                cur.story.blocks = b.clone();
+            }
+            if let Some(reason) = cms::evaluate_publish_autonomy(&cur, &role, false) {
+                patch.status = Some("review".into());
+                hold_reason = Some(reason);
+            }
+        }
+        Ok((cms::update_article_versioned(&id, patch)?, hold_reason))
+    })
+    .await
+    {
+        Ok(Ok((res, hold_reason))) => {
+            let mut val = serde_json::to_value(&res).unwrap_or_default();
+            if let Some(reason) = hold_reason {
+                val["held_for_review"] = json!(true);
+                val["gatekeeper_reason"] = json!(reason);
+            }
+            axum::Json(val).into_response()
+        }
         Ok(Err(e)) => {
             let msg = e.to_string();
             let code = if msg.contains("Конфликт версий") {

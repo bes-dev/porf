@@ -129,24 +129,29 @@ pub(super) fn series_page(slug: &str) -> Result<Html<String>> {
 pub(super) fn authors_index_page() -> Result<Html<String>> {
     let authors = cms::list_authors()?;
     let mut s = String::from(
-        r#"<div class="line"><a class="back" href="/">← Главная</a></div><h1>Авторы и редакция</h1><div class="sec-row">"#,
+        r#"<div class="line"><a class="back" href="/">← Главная</a></div><h1>Авторы и редакция</h1>"#,
     );
-    for a in authors {
-        let badge = if a.is_ai {
-            "AI-редакция"
-        } else {
-            "Автор"
-        };
-        let _ = write!(
-            s,
-            r#"<a class="sec-card" href="/author/{}"><label>{badge} · {}</label><h3>{}</h3><p>{}</p></a>"#,
-            esc(&a.slug),
-            i18n::plural(a.count, ["материал", "материала", "материалов"]),
-            esc(&a.name),
-            esc(&cut(&a.bio, 130))
-        );
+    if authors.is_empty() {
+        s.push_str(r#"<div class="ed-empty-lead"><label>Редакция</label><p>Материалы готовятся редакционной коллегией с обязательной верификацией каждого тезиса по первоисточникам. Профили авторов появятся здесь по мере выхода публикаций.</p></div>"#);
+    } else {
+        s.push_str(r#"<div class="sec-row">"#);
+        for a in authors {
+            let badge = if a.is_ai {
+                "AI-редакция"
+            } else {
+                "Автор"
+            };
+            let _ = write!(
+                s,
+                r#"<a class="sec-card" href="/author/{}"><label>{badge} · {}</label><h3>{}</h3><p>{}</p></a>"#,
+                esc(&a.slug),
+                i18n::plural(a.count, ["материал", "материала", "материалов"]),
+                esc(&a.name),
+                esc(&cut(&a.bio, 130))
+            );
+        }
+        s.push_str("</div>");
     }
-    s.push_str("</div>");
     Ok(shell("Авторы", s))
 }
 
@@ -218,7 +223,7 @@ pub(super) fn entities_index_page() -> Result<Html<String>> {
         esc(&sub)
     );
     if entities.is_empty() {
-        s.push_str(r#"<div class="cab-card" style="margin-top:16px"><p class="muted-sm">Сущности появляются автоматически по мере публикации Живых Сюжетов и сигналов (через MCP <code>porf_upsert_entity</code> / <code>porf_link_entities</code>).</p></div>"#);
+        s.push_str(r#"<div class="ed-empty-lead"><label>Карта домена</label><p>Досье компаний, моделей и протоколов формируются автоматически по мере выхода сюжетов и сигналов.</p></div>"#);
     } else {
         s.push_str(
             r#"<div class="ent-directory-bar">
@@ -304,7 +309,7 @@ pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
                 .first()
                 .map(|q| {
                     format!(
-                        r#"<a href="{}" target="_blank" rel="noreferrer">{} (Tier {}) ↗</a>"#,
+                        r#"<a href="{}" target="_blank" rel="noreferrer">{} · Уровень {} ↗</a>"#,
                         esc(&q.source_url),
                         esc(&q.source_domain),
                         q.source_tier
@@ -369,7 +374,7 @@ pub(super) fn digests_index_page() -> Result<Html<String>> {
         r#"<div class="line"><a class="back" href="/">← Лента сюжетов</a></div><h1>Дайджесты и брифинги</h1><p class="lead">Короткие утренние и недельные сводки лучших живых сюжетов и сигналов — без шума.</p>"#,
     );
     if digests.is_empty() {
-        s.push_str(r#"<div class="cab-card" style="margin-top:16px"><p class="muted-sm">Дайджестов пока нет — агенты или редактор могут собрать брифинг в 1 клик через <code>porf_build_digest</code> или <code>POST /api/v1/digests</code>.</p></div>"#);
+        s.push_str(r#"<div class="ed-empty-lead"><label>Брифинги</label><p>Первый утренний брифинг появится здесь автоматически, как только выйдут дебютные сюжеты редакции.</p></div>"#);
     } else {
         s.push_str(r#"<div class="digest-grid">"#);
         for dig in &digests {
@@ -422,13 +427,35 @@ pub(super) fn digest_page(slug: &str) -> Result<Html<String>> {
 
 // =============================== CLAIM GRAPH & SOURCE VAULT PAGES ===============================
 
+fn source_type_ru(kind: &str) -> &'static str {
+    match kind {
+        "official_blog" => "Официальный блог",
+        "github_release" | "repo" => "Релиз GitHub",
+        "paper" | "arxiv" => "Научная статья",
+        "docs" => "Документация",
+        "postmortem" => "Постмортем",
+        "advisory" | "security" => "Бюллетень безопасности",
+        "benchmark" => "Бенчмарк",
+        "news" => "Публикация СМИ",
+        _ => "Первоисточник",
+    }
+}
+
+fn tier_label_ru(tier: u8) -> &'static str {
+    match tier {
+        1 => "Уровень 1 · Первоисточник",
+        2 => "Уровень 2 · Профильный разбор",
+        _ => "Уровень 3 · Вторичный источник",
+    }
+}
+
 pub(super) fn claims_index_page() -> Result<Html<String>> {
     let claims = cms::list_claims("", "", "", 100)?;
     let mut s = String::from(
-        r#"<div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/sources">Реестр первоисточников →</a></div><h1>Реестр фактов (Claim Graph)</h1><p class="lead">Каждое утверждение редакции привязано к дословной цитате в Source Vault и имеет проверяемый эпистемический статус.</p>"#,
+        r#"<div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/sources">Реестр первоисточников →</a></div><h1>Реестр проверенных фактов</h1><p class="lead">Каждое утверждение редакции привязано к дословной цитате первоисточника и имеет открытый статус проверки.</p>"#,
     );
     if claims.is_empty() {
-        s.push_str(r#"<div class="ed-empty-lead"><label>Epistemic Ledger</label><p>Реестр фактов заполняется автоматически по мере публикации сюжетов и вызовов <code>porf_upsert_claim</code>. Внешние ИИ-системы могут запрашивать этот граф через <code>POST /mcp/read</code> или <code>GET /api/v1/claims</code>.</p></div>"#);
+        s.push_str(r#"<div class="ed-empty-lead"><label>Верификация фактов</label><p>Реестр заполняется автоматически по мере выхода сюжетов: каждый факт проходит проверку по первоисточникам и получает статус подтверждения.</p><div class="ed-empty-acts"><a class="ed-text-btn" href="/charter">Как мы проверяем факты</a></div></div>"#);
     } else {
         let verified_cnt = claims
             .iter()
@@ -463,13 +490,29 @@ pub(super) fn claims_index_page() -> Result<Html<String>> {
             for q in c.quotes.iter().take(3) {
                 let _ = write!(
                     quotes_html,
-                    r#"<blockquote>«{}» — <a href="{}" target="_blank" rel="noreferrer">{} (Tier {}) ↗</a></blockquote>"#,
+                    r#"<blockquote>«{}» — <a href="{}" target="_blank" rel="noreferrer">{} · Уровень {} ↗</a></blockquote>"#,
                     esc(&cut(&q.verbatim_text, 240)),
                     esc(&q.source_url),
                     esc(&q.source_title),
                     q.source_tier,
                 );
             }
+            let mut stories_html = String::new();
+            for sid in c.story_ids.iter().take(3) {
+                if let Ok(Some(sum)) = cms::article_summary_by_id(sid) {
+                    let _ = write!(
+                        stories_html,
+                        r#"<a class="entity-link" href="{}">Сюжет: {} →</a>"#,
+                        esc(&sum.href()),
+                        esc(&cut(&sum.title, 70))
+                    );
+                }
+            }
+            let stories_wrap = if stories_html.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<div class="entity-index" style="margin-top:8px">{stories_html}</div>"#)
+            };
             let corr = if c.correction_note.trim().is_empty() {
                 String::new()
             } else {
@@ -480,11 +523,10 @@ pub(super) fn claims_index_page() -> Result<Html<String>> {
             };
             let _ = write!(
                 s,
-                r#"<article class="claim-row claim-{}" data-claim-status="{}"><div class="claim-meta"><span class="fmt-pill claim-st-{}">{st_lbl}</span><span>{} · {}</span></div><h3>{}</h3>{quotes_html}{corr}</article>"#,
+                r#"<article class="claim-row claim-{}" data-claim-status="{}"><div class="claim-meta"><span class="fmt-pill claim-st-{}">{st_lbl}</span><span>Проверено: {}</span></div><h3>{}</h3>{quotes_html}{corr}{stories_wrap}</article>"#,
                 esc(&c.epistemic_status),
                 esc(&c.epistemic_status),
                 esc(&c.epistemic_status),
-                esc(&c.id),
                 esc(&pulse::datetime(c.last_checked_at)),
                 esc(&c.statement),
             );
@@ -497,19 +539,19 @@ pub(super) fn claims_index_page() -> Result<Html<String>> {
 pub(super) fn sources_index_page() -> Result<Html<String>> {
     let sources = cms::list_sources(None, 150)?;
     let mut s = String::from(
-        r#"<div class="line"><a class="back" href="/claims">← Реестр фактов</a></div><h1>Source Vault · Первоисточники</h1><p class="lead">Прозрачный каталог всех проверенных первоисточников, сгруппированных по уровню достоверности (Tier 1 — официальные релизы, препринты, постмортемы и документы).</p>"#,
+        r#"<div class="line"><a class="back" href="/claims">← Реестр фактов</a></div><h1>Первоисточники редакции</h1><p class="lead">Открытый каталог всех первоисточников, на которые опираются материалы издания: официальные релизы, научные препринты, документация и инженерные отчёты.</p>"#,
     );
     if sources.is_empty() {
-        s.push_str(r#"<div class="ed-empty-lead"><label>Source Vault</label><p>Первоисточники сохраняются сюда с каноническим URL и SHA-256 снапшота при публикации сюжетов и вызовах <code>porf_upsert_source</code>.</p></div>"#);
+        s.push_str(r#"<div class="ed-empty-lead"><label>Каталог первоисточников</label><p>Ссылки на первоисточники и их зафиксированные фрагменты появляются здесь автоматически по мере выхода материалов.</p></div>"#);
     } else {
         s.push_str(r#"<div class="sources-ledger">"#);
         for src in &sources {
             let _ = write!(
                 s,
-                r#"<a class="row" href="{}" target="_blank" rel="noreferrer"><time>Tier {}</time><div><span>{} · {} · {}</span><h3>{}</h3></div><small>SHA {} ↗</small></a>"#,
+                r#"<a class="row" href="{}" target="_blank" rel="noreferrer"><time>{}</time><div><span>{} · {} · {}</span><h3>{}</h3></div><small title="Контрольная сумма архивной копии {}">Архив ↗</small></a>"#,
                 esc(&src.canonical_url),
-                src.tier,
-                esc(&src.source_type),
+                tier_label_ru(src.tier),
+                source_type_ru(&src.source_type),
                 esc(&src.domain),
                 i18n::plural(src.quote_count, ["цитата", "цитаты", "цитат"]),
                 esc(&src.title),
@@ -519,4 +561,65 @@ pub(super) fn sources_index_page() -> Result<Html<String>> {
         s.push_str("</div>");
     }
     Ok(shell("Первоисточники", s))
+}
+
+pub(super) fn charter_page() -> Result<Html<String>> {
+    let c = config()?;
+    let prof = profile::get();
+    let entities = cms::list_entities(30).unwrap_or_default();
+    let niche = if c.domain.niche.trim().is_empty() {
+        prof.tagline.join(" · ")
+    } else {
+        c.domain.niche.clone()
+    };
+    let audience = if c.domain.audience.trim().is_empty() {
+        prof.reader.clone()
+    } else {
+        c.domain.audience.clone()
+    };
+    let primary_li: String = c
+        .domain
+        .primary_sources
+        .iter()
+        .map(|x| format!("<li>{}</li>", esc(x)))
+        .collect();
+    let scope_li: String = c
+        .domain
+        .out_of_scope
+        .iter()
+        .map(|x| format!("<li>{}</li>", esc(x)))
+        .collect();
+    let ent_links: String = entities
+        .iter()
+        .map(|e| format!(r#"<a class="entity-link" href="/entity/{}">{}</a>"#, esc(&e.slug), esc(&e.name)))
+        .collect();
+    let s = format!(
+        r#"<div class="line"><a class="back" href="/">← Главная</a></div>
+<article class="charter-page">
+  <div class="story-kicker"><label>ХАРТИЯ И СТАНДАРТЫ РЕДАКЦИИ</label></div>
+  <h1>Принципы работы {}</h1>
+  <p class="lead">{}</p>
+  <section class="semaform-box sf-news"><div class="sf-head"><label>ДЛЯ КОГО МЫ ПИШЕМ</label></div><p>{}</p></section>
+  <section class="semaform-box sf-view"><div class="sf-head"><label>СТАНДАРТ ПРОВЕРКИ ФАКТОВ</label></div><p>Каждое фактическое утверждение проходит проверку по дословной цитате из первоисточника. Если факт оспаривается или опровергается позже, исправление публикуется открыто во всех связанных материалах и в <a href="/claims">реестре фактов</a>.</p></section>
+  <div class="charter-cols">
+    <div class="box"><label>ПРИОРИТЕТНЫЕ ПЕРВОИСТОЧНИКИ</label><ul>{primary_li}</ul></div>
+    <div class="box"><label>ЧТО МЫ СОЗНАТЕЛЬНО ИГНОРИРУЕМ</label><ul>{scope_li}</ul></div>
+  </div>
+  <section style="margin-top:24px"><h3>Ключевые сущности под наблюдением</h3><div class="entity-index">{ent_links}</div></section>
+  <p class="muted-sm" style="margin-top:28px;border-top:1px solid var(--hair);padding-top:12px">Открытые машиночитаемые интерфейсы издания: <a href="/llms.txt">/llms.txt</a> · <a href="/feed.xml">RSS</a> · <a href="/feed.json">JSON Feed</a> · <a href="/api/v1/charter">JSON Charter</a>.</p>
+</article>"#,
+        esc(&prof.name),
+        esc(&niche),
+        esc(&audience),
+    );
+    Ok(shell_meta(
+        PageMeta {
+            title: "Хартия редакции",
+            description: &niche,
+            url_path: "/charter",
+            og_type: "website",
+            json_ld: None,
+        },
+        s,
+    ))
 }
