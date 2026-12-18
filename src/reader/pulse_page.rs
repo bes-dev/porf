@@ -240,8 +240,8 @@ pub(super) async fn heart_update(Route(id): Route<String>, Form(a): Form<Action>
 
 pub(super) async fn refresh() -> Response {
     match config() {
-        Ok(c) => match pulse::sync_seismograph(&c).await {
-            Ok(n) => format!("Синхронизировано сигналов из Seismograph: {n}").into_response(),
+        Ok(c) => match pulse::sync_seismograph_with_sweep(&c, true).await {
+            Ok(n) => format!("Синхронизировано записей из Seismograph: {n}").into_response(),
             Err(e) => (
                 StatusCode::BAD_GATEWAY,
                 format!("Ошибка Seismograph: {e:#}"),

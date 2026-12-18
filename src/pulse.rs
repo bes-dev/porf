@@ -238,18 +238,29 @@ pub fn set_signal_status(key: &str, status: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
-/// Подтягивает свежие сигналы из внешнего Seismograph (`GET {seismograph_url}/api/signals`),
-/// если в `[pulse]` задан `seismograph_url`.
+/// Подтягивает свежие сигналы и события из внешнего Seismograph (`GET {seismograph_url}/api/signals` + `/api/events`).
 pub async fn sync_seismograph(c: &Config) -> Result<usize> {
+    sync_seismograph_with_sweep(c, false).await
+}
+
+/// Синхронизирует Пульс с внешним Seismograph; при `trigger_sweep = true` сначала инициирует живой обход источников.
+pub async fn sync_seismograph_with_sweep(c: &Config, trigger_sweep: bool) -> Result<usize> {
     let _ = store()?;
     let Some(p) = &c.pulse else {
-        return Ok(0);
+        bail!("Секция [pulse] не настроена в magazine.toml");
     };
     let base = p.seismograph_url.trim().trim_end_matches('/');
     if base.is_empty() {
-        return Ok(0);
+        bail!("Seismograph не подключён: задайте pulse.seismograph_url в magazine.toml");
     }
     let client = net::client()?;
+    if trigger_sweep {
+        let _ = client
+            .post(format!("{base}/api/sweep"))
+            .timeout(std::time::Duration::from_secs(20))
+            .send()
+            .await;
+    }
     let resp = client.get(format!("{base}/api/signals")).send().await?;
     ensure!(
         resp.status().is_success(),
@@ -308,10 +319,79 @@ pub async fn sync_seismograph(c: &Config) -> Result<usize> {
             params![item.id, item.at, serde_json::to_string(&item)?],
         );
     }
+
+    // Также подтягиваем активные Living Events (кластеры наблюдений), чтобы лента Пульса всегда жила в реальном времени.
+    if let Ok(ev_resp) = client.get(format!("{base}/api/events")).send().await
+        && ev_resp.status().is_success()
+        && let Ok(events) = ev_resp.json::<Vec<serde_json::Value>>().await
+    {
+        for ev in events {
+            let raw_id = ev["id"].as_str().unwrap_or_default().trim();
+            let title = clean(ev["title"].as_str().unwrap_or_default());
+            if raw_id.is_empty() || title.is_empty() {
+                continue;
+            }
+            let mag = ev["magnitude"].as_f64().unwrap_or(0.0);
+            let sum = clean(ev["summary"].as_str().unwrap_or_default());
+            let detail = if mag > 0.0 {
+                format!("M{mag:.1} · {sum}")
+            } else {
+                sum
+            };
+            let url = ev["lead_url"].as_str().unwrap_or_default().trim();
+            let at = ev["last_seen"]
+                .as_i64()
+                .filter(|t| *t > 0)
+                .unwrap_or_else(now);
+            let domains = ev["domains"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            let kind = if domains.contains("science") {
+                "paper"
+            } else if url.contains("github.com") && url.contains("/releases") {
+                "release"
+            } else {
+                "news"
+            };
+            let source = if !url.is_empty() {
+                reqwest::Url::parse(url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_owned))
+                    .unwrap_or_else(|| "Seismograph".into())
+                    .trim_start_matches("www.")
+                    .to_owned()
+            } else {
+                "Seismograph".into()
+            };
+            let item = Item {
+                id: format!("ev-{raw_id}"),
+                url: url.to_owned(),
+                source,
+                title,
+                text: detail,
+                at,
+                kind: kind.into(),
+            };
+            if let Ok(ch) = d.execute(
+                "INSERT OR IGNORE INTO wire VALUES(?,?,?)",
+                params![item.id, item.at, serde_json::to_string(&item)?],
+            ) && ch > 0
+            {
+                added += 1;
+            }
+        }
+    }
+
     if added > 0 {
         info!(
             "seismo",
-            "Синхронизировано новых сигналов из Seismograph: {added}"
+            "Синхронизировано новых записей из Seismograph: {added}"
         );
     }
     Ok(added)

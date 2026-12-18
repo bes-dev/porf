@@ -439,6 +439,10 @@ pub fn build_digest(
     if picked.is_empty() {
         picked = stream.iter().take(6).collect();
     }
+    ensure!(
+        !picked.is_empty(),
+        "Нет опубликованных сюжетов для сборки дайджеста — сначала опубликуйте хотя бы один сигнал или сюжет."
+    );
     picked.sort_by(|a, b| {
         b.article
             .significance
