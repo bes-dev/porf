@@ -117,10 +117,15 @@ pub fn normalize_decision(raw: &str) -> &'static str {
 
 pub fn normalize_archetype(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "model_or_product_release" | "release" | "model_release" => "model_or_product_release",
+        "model_or_product_release" | "release" | "model_release" | "major_launch" => {
+            "model_or_product_release"
+        }
         "research_breakthrough" | "research" | "paper" => "research_breakthrough",
-        "security_incident" | "security" | "incident" => "security_incident",
+        "security_incident" | "security" | "incident" | "crisis" => "security_incident",
         "ecosystem_shift" | "ecosystem" | "market_policy_shift" => "ecosystem_shift",
+        "phenomenon_or_trend" | "phenomenon" | "trend_synthesis" | "cultural_shift" => {
+            "phenomenon_or_trend"
+        }
         "primary_essay" | "essay" | "debate" => "primary_essay",
         "minor_patch" | "patch" | "bugfix" => "minor_patch",
         "pr_case_study" | "pr" | "marketing" => "pr_case_study",
@@ -134,17 +139,18 @@ pub fn normalize_archetype(raw: &str) -> &'static str {
 
 pub fn archetype_label_ru(archetype: &str) -> &'static str {
     match archetype {
-        "model_or_product_release" => "Релиз модели / продукта",
-        "research_breakthrough" => "Исследование",
-        "security_incident" => "Безопасность / инцидент",
-        "ecosystem_shift" => "Сдвиг экосистемы",
-        "primary_essay" => "Эссе Tier-1",
-        "minor_patch" => "Минорный патч",
+        "model_or_product_release" => "Крупный релиз / запуск",
+        "research_breakthrough" => "Исследование / открытие",
+        "security_incident" => "Инцидент / кризис",
+        "ecosystem_shift" => "Сдвиг рынка / правил",
+        "phenomenon_or_trend" => "Феномен / синтез тренда",
+        "primary_essay" => "Сильный первоисточник / эссе",
+        "minor_patch" => "Минорный патч / мелочь",
         "pr_case_study" => "PR / маркетинг",
         "unverified_rumor" => "Слух без источника",
         "secondary_rehash" => "Вторичный пересказ",
         "duplicate" => "Дубль",
-        "out_of_scope" => "Вне вертикали",
+        "out_of_scope" => "Вне тематики издания",
         _ => "Другое",
     }
 }
@@ -574,17 +580,18 @@ pub fn build_editorial_context(
             "silence_policy": "Если среди кандидатов нет событий с откалиброванной значимостью >= 5.5 — утверждай 0 питчей. Право на тишину важнее шума."
         },
         "anchored_rubric": {
-            "9.0_to_10.0": "Смена парадигмы: флагманская модель нового поколения (уровень GPT-5 / Claude 4 / DeepSeek-R1), критический сбой или регуляторный поворот мирового масштаба.",
-            "7.0_to_8.5": "Крупная новая линейка моделей/инструментов (уровень Mistral 5), новый открытый стандарт (MCP/A2A), крупная сделка или системный прорыв с кодом/весами → deep_semaform или сильный fast_signal.",
-            "5.5_to_6.9": "Сильное воспроизводимое исследование с бенчмарками, мажорный релиз ключевого рантайма (vLLM, llama.cpp), важное программное эссе Tier-1 автора (уровень Claude Conjectures) → fast_signal или update_story.",
-            "3.0_to_4.5": "Рабочий минорный/патч-релиз CLI или SDK с 2-3 фиксами (уровень Codex 0.179.0), локальное обновление библиотеки → reject (minor_patch) или watch.",
-            "0.0_to_2.5": "Корпоративный PR-кейс клиента (уровень PerfectTed), коммитный шум, вторичный пересказ без первоисточника, вне вертикали → жёсткий reject."
+            "9.0_to_10.0": "Смена парадигмы в нише издания: исторический прорыв, фундаментальный передел рынка, критический кризис или регуляторный поворот глобального масштаба.",
+            "7.0_to_8.5": "Крупный самостоятельный запуск, новый стандарт, значимое культурное/экономическое явление или убедительная связка 2–4 событий, складывающаяся в структурный сдвиг → deep_semaform (большой разбор / эссе) или сильный fast_signal.",
+            "5.5_to_6.9": "Сильное проверяемое исследование с данными, заметный релиз или шаг ключевого игрока, важное выступление/эссе первоисточника → fast_signal (колонка) или update_story.",
+            "3.0_to_4.5": "Рутинное инкрементальное обновление, мелкий патч с 2–3 правками, локальная новость без последствий шире одного дня → reject (minor_patch) или watch.",
+            "0.0_to_2.5": "Корпоративный PR/маркетинг, шум без подтверждённых фактов, вторичный пересказ без первоисточника, вне тематики издания → жёсткий reject."
         },
         "valid_archetypes": [
             "model_or_product_release",
             "research_breakthrough",
             "security_incident",
             "ecosystem_shift",
+            "phenomenon_or_trend",
             "primary_essay",
             "minor_patch",
             "pr_case_study",

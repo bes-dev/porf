@@ -920,10 +920,16 @@ pub(super) fn pitches_page(view: &str, msg: &str) -> Result<Html<String>> {
         })
         .collect();
 
-    let banner = if msg.trim().is_empty() {
+    let banner_txt = match msg.trim() {
+        "run" => "Планёрка поставлена в очередь Millwright.",
+        "dispatched" => "Питч отправлен репортёру в Millwright.",
+        "rejected" => "Питч отклонён, правило вкуса сохранено для следующих планёрок.",
+        other => other,
+    };
+    let banner = if banner_txt.is_empty() {
         String::new()
     } else {
-        format!(r#"<div class="cab-card" style="border-left:3px solid var(--accent)"><b>{}</b></div>"#, esc(msg))
+        format!(r#"<div class="cab-card" style="border-left:3px solid var(--accent)"><b>{}</b></div>"#, esc(banner_txt))
     };
 
     let mut rows = String::new();
@@ -1036,10 +1042,7 @@ pub(super) fn pitches_page(view: &str, msg: &str) -> Result<Html<String>> {
 
 pub(super) async fn pitches_run_now() -> Response {
     match cms::trigger_editorial_desk("manual", "").await {
-        Ok(oid) => axum::response::Redirect::to(&format!(
-            "/desk/pitches?msg=Планёрка%20поставлена%20в%20очередь%20Millwright:%20{oid}"
-        ))
-        .into_response(),
+        Ok(_) => axum::response::Redirect::to("/desk/pitches?msg=run").into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, format!("Не удалось запустить планёрку: {e:#}")).into_response(),
     }
 }
@@ -1055,10 +1058,7 @@ pub(super) async fn pitch_dispatch_now(Route(id): Route<String>) -> Response {
         dispatchable.decision = "fast_signal".into();
     }
     match cms::dispatch_pitch_to_millwright(&dispatchable).await {
-        Ok(oid) => axum::response::Redirect::to(&format!(
-            "/desk/pitches?msg=Питч%20отправлен%20репортёру:%20{oid}"
-        ))
-        .into_response(),
+        Ok(_) => axum::response::Redirect::to("/desk/pitches?msg=dispatched").into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("Ошибка запуска репортёра: {e:#}")).into_response(),
     }
 }
@@ -1078,10 +1078,7 @@ pub(super) async fn pitch_reject_now(
     })
     .await
     {
-        Ok(Ok(_)) => axum::response::Redirect::to(
-            "/desk/pitches?msg=Питч%20отклонён,%20правило%20вкуса%20сохранено%20для%20следующих%20планёрок",
-        )
-        .into_response(),
+        Ok(Ok(_)) => axum::response::Redirect::to("/desk/pitches?msg=rejected").into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }

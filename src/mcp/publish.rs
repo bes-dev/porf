@@ -453,6 +453,7 @@ fn pitch_tool_definitions() -> Vec<Value> {
                             "research_breakthrough",
                             "security_incident",
                             "ecosystem_shift",
+                            "phenomenon_or_trend",
                             "primary_essay",
                             "minor_patch",
                             "pr_case_study",

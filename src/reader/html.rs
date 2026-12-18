@@ -348,6 +348,24 @@ pub(crate) fn render_chart_svg(rows: &[Vec<String>], caption: &str) -> String {
     svg
 }
 
+fn render_paragraphs(raw: &str, refs_html: &str) -> String {
+    let paras: Vec<&str> = raw
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if paras.is_empty() {
+        return String::new();
+    }
+    let last = paras.len() - 1;
+    let mut out = String::new();
+    for (i, p) in paras.into_iter().enumerate() {
+        let suffix = if i == last { refs_html } else { "" };
+        let _ = write!(out, "<p>{}{suffix}</p>", esc(p));
+    }
+    out
+}
+
 pub(super) fn prose(a: &Article) -> String {
     let mut s = String::new();
     let kg_claims = cms::get_story_claims(&a.id);
@@ -413,10 +431,10 @@ pub(super) fn prose(a: &Article) -> String {
                 } else {
                     format!(r#" <time class="sf-time">{}</time>"#, esc(b.lang.trim()))
                 };
+                let body_p = render_paragraphs(&b.text, &refs_html);
                 write!(
                     s,
-                    r#"<section class="semaform-box {cls}"><div class="sf-head"><label>{label}</label>{stamp}</div><p>{}{refs_html}</p></section>"#,
-                    esc(&b.text)
+                    r#"<section class="semaform-box {cls}"><div class="sf-head"><label>{label}</label>{stamp}</div>{body_p}</section>"#,
                 )
                 .unwrap();
             }
@@ -504,7 +522,7 @@ pub(super) fn prose(a: &Article) -> String {
                 write!(s, "<blockquote><p>{}{refs_html}</p></blockquote>", esc(&b.text)).unwrap();
             }
             _ => {
-                write!(s, "<p>{}{refs_html}</p>", esc(&b.text)).unwrap();
+                s.push_str(&render_paragraphs(&b.text, &refs_html));
             }
         }
     }
