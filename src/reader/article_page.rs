@@ -160,32 +160,49 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
         let answered_qa = {
             let mut qa_html = String::new();
             if let Ok(mut q) = d.prepare(
-                "SELECT note, answer FROM notes WHERE id=? AND answer<>'' ORDER BY n DESC LIMIT 10",
+                "SELECT note, answer FROM notes WHERE id=? ORDER BY n DESC LIMIT 12",
             ) && let Ok(rows) = q.query_map([id], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             }) {
                 for (question, answer) in rows.flatten() {
-                    let _ = write!(
-                        qa_html,
-                        r#"<div class="qa-item"><b>В: {}</b><p>{}</p></div>"#,
-                        esc(&question),
-                        esc(&answer)
-                    );
+                    if answer.trim().is_empty() {
+                        let _ = write!(
+                            qa_html,
+                            r#"<div class="qa-item qa-pending"><b>В: {}</b><p>Вопрос в обработке — редакция проверяет первоисточники.</p></div>"#,
+                            esc(&question),
+                        );
+                    } else {
+                        let _ = write!(
+                            qa_html,
+                            r#"<div class="qa-item"><b>В: {}</b><p>{}</p></div>"#,
+                            esc(&question),
+                            esc(&answer)
+                        );
+                    }
                 }
             }
             format!(
-                r#"<section class="story-qa" id="story-qa"><h3>Вопросы по сюжету</h3><p class="muted-sm">Агент отвечает строго по верифицированным первоисточникам этого сюжета.</p>{qa_html}<form id="story-ask-form" action="/a/{}/ask" method="post"><div class="qa-form-row"><input name="question" required maxlength="600" placeholder="Задайте вопрос по фактам или первоисточникам сюжета…"><button class="btn-sm btn-primary">Спросить агента</button></div><output></output></form></section>"#,
+                r#"<section class="story-qa" id="story-qa"><h3>Вопросы по сюжету</h3><p class="muted-sm">Задайте уточняющий вопрос — редакция ответит строго по верифицированным первоисточникам этого сюжета.</p>{qa_html}<form id="story-ask-form" action="/a/{}/ask" method="post"><div class="qa-form-row"><input name="question" required maxlength="600" placeholder="Задайте вопрос по фактам или первоисточникам сюжета…"><button class="btn-sm btn-primary">Спросить редакцию</button></div><output></output></form></section>"#,
                 esc(&a.effective_slug())
             )
         };
         let liquid_body = render_liquid_article(a);
-        let src_cnt = a.sources.len().max(a.evidence.len());
         let ver = cms::article_version(id).unwrap_or(1);
         let passport = cms::story_epistemic_passport(id);
         let story_claims = cms::get_story_claims(id);
+        let quote_cnt: usize = story_claims
+            .iter()
+            .map(|c| c.quotes.len())
+            .sum::<usize>()
+            .max(a.evidence.len());
+        let src_cnt = a
+            .sources
+            .len()
+            .max(story_claims.len())
+            .max(a.evidence.len());
         let passport_rows = if passport.total_claims > 0 {
             format!(
-                r#"<span>Статус проверки</span><b>{}</b><span>Фактов</span><b>{} / {}</b><span>Первоисточники</span><b>{}</b><span>Доменов</span><b>{}</b>"#,
+                r#"<span>Статус проверки</span><b>{}</b><span>Проверено фактов</span><b>{} / {}</b><span>Первоисточники (Ур. 1)</span><b>{}</b><span>Доменов</span><b>{}</b>"#,
                 esc(&passport.overall_status),
                 passport.verified_claims,
                 passport.total_claims,
@@ -193,13 +210,14 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                 passport.unique_domains,
             )
         } else {
-            String::new()
+            format!(r#"<span>Источники</span><b>{}</b>"#, a.sources.len())
         };
-        let sig_row = if a.significance > 0.0 {
-            let pct = (a.significance * 10.0).clamp(5.0, 100.0);
+        let norm_sig = cms::normalize_significance(a.significance);
+        let sig_row = if norm_sig > 0.0 {
+            let pct = (norm_sig * 10.0).clamp(5.0, 100.0);
             format!(
                 r#"<div class="rail-kv"><span>Значимость</span><b>M {:.1} / 10</b></div><div class="sig-meter"><i style="width:{pct:.0}%"></i></div>"#,
-                a.significance
+                norm_sig
             )
         } else {
             String::new()
@@ -270,8 +288,7 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
     <div class="rail-kv">
       <span>Формат</span><b>{}</b>
       {passport_rows}
-      <span>Первоисточники</span><b>{}</b>
-      <span>Цитаты</span><b>{}</b>
+      <span>Цитат в архиве</span><b>{}</b>
       {upd_row}
       <span>Версия</span><b>v{ver}</b>
     </div>
@@ -287,15 +304,14 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
   </div>
 </aside>"##,
             cms::format_label_ru(a.effective_format()),
-            a.sources.len(),
-            a.evidence.len(),
+            quote_cnt,
             esc(&md_path),
         );
 
         let _ = n;
         let mut s = if is_admin {
             let mut out = format!(
-                r##"<div class="read-progress" id="read-progress"></div><div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/digests">Дайджесты</a></div>{status_banner}<div class="story-shell"><div class="story-main"><article data-id="{id}" data-progress="{}">{}{tax_html}{}{}{corr_box}{answered_qa}</article><section id="notes"><h3>На полях</h3>"##,
+                r##"<div class="read-progress" id="read-progress"></div><div class="line"><a class="back" href="/">← Лента сюжетов</a><a class="back" href="/digests">Дайджесты</a></div>{status_banner}<div class="story-shell"><div class="story-main"><article data-id="{id}" data-progress="{}">{}{tax_html}{}{}{corr_box}{answered_qa}</article><details class="ed-notes-wrap"><summary>Редакторские заметки на полях и уроки стиля</summary><section id="notes">"##,
                 m.progress,
                 heading(a),
                 hero_html,
@@ -313,7 +329,7 @@ fn reading_inner(id: &str, is_admin: bool, is_preview: bool) -> Result<Html<Stri
                     r.get::<_, i64>(0)?
                 )?;
             }
-            out.push_str(r#"<form id="note"><textarea name="quote" placeholder="Выделите фрагмент статьи или вставьте цитату" maxlength="4000"></textarea><textarea name="note" placeholder="Ваша заметка, вопрос по статье или замечание по стилю" required maxlength="2000"></textarea><button value="note">Сохранить</button> <button value="ask">Спросить редакцию ↗</button> <button value="anti">⚑ Урок по стилю</button><output></output></form></section></div>"#);
+            out.push_str(r#"<form id="note"><textarea name="quote" placeholder="Выделите фрагмент статьи или вставьте цитату" maxlength="4000"></textarea><textarea name="note" placeholder="Редакторская заметка или урок по стилю" required maxlength="2000"></textarea><button value="note">Сохранить заметку</button> <button value="anti">Урок по стилю</button><output></output></form></section></details></div>"#);
             out.push_str(&story_rail);
             out.push_str(r#"</div><button id="clip" hidden>На поля ↘</button>"#);
             out

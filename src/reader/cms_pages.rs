@@ -45,15 +45,12 @@ pub(super) fn media_page() -> Result<Html<String>> {
     if grid.is_empty() {
         grid.push_str(r#"<p class="mono-sm">Медиатека пуста — загрузите PNG, JPEG, WebP, GIF или SVG выше.</p>"#);
     }
+    let nav = cms_admin::cms_nav_bar("/desk/media");
     let body = format!(
         r#"<div class="cabinet">
   <header class="mc-head">
     <div class="mc-head-left"><h1>Медиатека</h1><span class="mc-badge is-muted">{} файлов</span></div>
-    <div class="mc-head-actions">
-      <a class="cab-jump" href="/desk">← Центр управления</a>
-      <a class="cab-jump" href="/desk/pages">Страницы</a>
-      <a class="cab-jump" href="/desk/redirects">Редиректы</a>
-    </div>
+    {nav}
   </header>
   <section class="cab-card">
     <h3>Загрузить изображение (до 8 МБ · PNG / JPEG / WebP / GIF / SVG)</h3>
@@ -172,15 +169,12 @@ pub(super) fn pages_admin() -> Result<Html<String>> {
             if p.show_in_nav { " checked" } else { "" },
         );
     }
+    let nav = cms_admin::cms_nav_bar("/desk/pages");
     let body = format!(
         r###"<div class="cabinet">
   <header class="mc-head">
     <div class="mc-head-left"><h1>Статические страницы</h1><span class="mc-badge is-muted">{} шт.</span></div>
-    <div class="mc-head-actions">
-      <a class="cab-jump" href="/desk">← Центр управления</a>
-      <a class="cab-jump" href="/desk/media">Медиатека</a>
-      <a class="cab-jump" href="/desk/redirects">Редиректы</a>
-    </div>
+    {nav}
   </header>
   <section class="cab-card">
     <h3>Создать новую страницу (/p/slug)</h3>
@@ -246,15 +240,12 @@ pub(super) fn redirects_admin() -> Result<Html<String>> {
     if rows.is_empty() {
         rows.push_str(r#"<tr><td colspan="5">Редиректов пока нет — они также создаются автоматически при смене slug статьи.</td></tr>"#);
     }
+    let nav = cms_admin::cms_nav_bar("/desk/redirects");
     let body = format!(
         r#"<div class="cabinet">
   <header class="mc-head">
     <div class="mc-head-left"><h1>301 / 302 Редиректы</h1><span class="mc-badge is-muted">{} правил</span></div>
-    <div class="mc-head-actions">
-      <a class="cab-jump" href="/desk">← Центр управления</a>
-      <a class="cab-jump" href="/desk/media">Медиатека</a>
-      <a class="cab-jump" href="/desk/pages">Страницы</a>
-    </div>
+    {nav}
   </header>
   <section class="cab-card">
     <h3>Добавить редирект (с автоматической защитой от петель)</h3>
@@ -323,11 +314,10 @@ pub(super) async fn revert_article_revision(Route((id, rev_id)): Route<(String, 
             rev_art.id == id_c,
             "Ревизия #{rev_id} принадлежит другой статье"
         );
-        let Some((num, mut issue, current)) = find_article(&id_c)? else {
+        let Some((num, issue, current)) = find_article(&id_c)? else {
             bail!("Статья '{id_c}' не найдена");
         };
-        ensure!(num == rev_issue, "Несовпадение выпуска ревизии");
-        let old_raw = serde_json::to_string(&issue)?;
+        let _ = rev_issue;
         let d = db()?;
         cms::save_revision(
             &d,
@@ -336,11 +326,9 @@ pub(super) async fn revert_article_revision(Route((id, rev_id)): Route<(String, 
             &format!("Автосохранение перед откатом к #{rev_id}"),
         )?;
         drop(d);
-        if let Some(a) = issue.articles.iter_mut().find(|a| a.id == id_c) {
-            *a = rev_art;
-            a.updated_at = Local::now().format("%Y-%m-%d %H:%M").to_string();
-        }
-        replace_issue(num, &old_raw, &issue)?;
+        let mut restored = rev_art;
+        restored.updated_at = Local::now().format("%Y-%m-%d %H:%M").to_string();
+        crate::store::save_single_article(&issue.date, &restored)?;
         Ok(())
     })
     .await;

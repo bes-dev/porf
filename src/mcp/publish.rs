@@ -258,12 +258,13 @@ pub fn publish_tool_definitions() -> Value {
                     "sources": { "type": "array", "items": { "type": "object" } },
                     "evidence": { "type": "array", "items": { "type": "object" } },
                     "format": { "type": "string", "enum": ["signal", "story", "deep"] },
-                    "significance": { "type": "number" },
+                    "significance": { "type": "number", "description": "Индекс значимости строго по шкале 0.0..10.0 (например 7.8)" },
                     "tldr": { "type": "array", "items": { "type": "string" } },
                     "perspectives": { "type": "array", "items": { "type": "object" } },
                     "updates": { "type": "array", "items": { "type": "object" } },
                     "blindspot": { "type": "string" },
-                    "entities": { "type": "array", "items": { "type": "string" } }
+                    "entities": { "type": "array", "items": { "type": "string" } },
+                    "claim_ids": { "type": "array", "items": { "type": "string" }, "description": "ID утверждений из Claim Graph для мгновенной привязки к сюжету" }
                 }
             }
         },
@@ -510,6 +511,18 @@ fn knowledge_tool_definitions() -> Vec<Value> {
             "description": "Получить машиночитаемую Доменную Хартию ([domain]), политику автономии публикаций и последние Taste Diffs правок главреда.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
+        json!({
+            "name": "porf_save_taste_rule",
+            "description": "Сохранить дистиллированное правило стиля редакции (замыкает петлю Taste Diff Loop после анализа правок главреда).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["rule"],
+                "properties": {
+                    "story_id": { "type": "string" },
+                    "rule": { "type": "string" }
+                }
+            }
+        }),
     ]
 }
 
@@ -598,8 +611,21 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
             } else {
                 article.status.clone()
             };
+            let claim_ids: Vec<String> = args["claim_ids"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
             let hold_reason = if crate::cms::normalize_status(&requested_status) == "published" {
-                crate::cms::evaluate_publish_autonomy(&article, role, false)
+                crate::cms::evaluate_publish_autonomy_with_claims(
+                    &article,
+                    role,
+                    false,
+                    claim_ids.len(),
+                )
             } else {
                 None
             };
@@ -702,28 +728,41 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow::anyhow!("Укажите id статьи"))?;
-            let status =
+            let requested_status =
                 crate::cms::normalize_status(args["status"].as_str().unwrap_or("published"));
-            let (num, mut issue, prev) = crate::store::find_article(id)?
+            let (num, issue, mut a) = crate::store::find_article(id)?
                 .ok_or_else(|| anyhow::anyhow!("Статья '{id}' не найдена"))?;
-            let old_raw = serde_json::to_string(&issue)?;
-            let old_slug = prev.effective_slug();
+            let mut hold_reason = None;
+            let effective_status = if requested_status == "published" {
+                if let Some(reason) = crate::cms::evaluate_publish_autonomy(&a, role, false) {
+                    hold_reason = Some(reason);
+                    "review"
+                } else {
+                    "published"
+                }
+            } else {
+                requested_status
+            };
+            let old_slug = a.effective_slug();
             let d = crate::db()?;
-            let _ = crate::cms::save_revision(&d, num, &prev, &format!("MCP: статус -> {status}"));
+            let _ = crate::cms::save_revision(
+                &d,
+                num,
+                &a,
+                &format!("MCP: статус -> {effective_status}"),
+            );
             drop(d);
             let mut final_slug = old_slug.clone();
-            if let Some(a) = issue.articles.iter_mut().find(|a| a.id == id) {
-                a.status = status.to_owned();
-                if let Some(pa) = args["publish_at"].as_str() {
-                    a.publish_at = pa.trim().to_owned();
-                }
-                if let Some(new_s) = args["slug"].as_str().filter(|s| !s.trim().is_empty()) {
-                    final_slug = crate::cms::slugify(new_s);
-                    a.slug = final_slug.clone();
-                }
-                a.updated_at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+            a.status = effective_status.to_owned();
+            if let Some(pa) = args["publish_at"].as_str() {
+                a.publish_at = pa.trim().to_owned();
             }
-            crate::replace_issue(num, &old_raw, &issue)?;
+            if let Some(new_s) = args["slug"].as_str().filter(|s| !s.trim().is_empty()) {
+                final_slug = crate::cms::slugify(new_s);
+                a.slug = final_slug.clone();
+            }
+            a.updated_at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+            crate::store::save_single_article(&issue.date, &a)?;
             if !old_slug.is_empty() && old_slug != final_slug {
                 let _ = crate::cms::add_redirect(
                     &format!("/a/{old_slug}"),
@@ -733,12 +772,17 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
                 );
             }
             let preview_path = format!("/preview/{id}/{}", crate::cms::preview_token(id));
-            Ok(json!({
+            let mut out = json!({
                 "article_id": id,
-                "status": status,
+                "status": effective_status,
                 "canonical_path": format!("/a/{final_slug}"),
                 "preview_path": preview_path
-            }))
+            });
+            if let Some(reason) = hold_reason {
+                out["held_for_review"] = json!(true);
+                out["gatekeeper_reason"] = json!(reason);
+            }
+            Ok(out)
         }
         "porf_list_revisions" => {
             let id = args["id"]
@@ -822,6 +866,14 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
         "porf_create_draft" => {
             let mut input: crate::cms::CreateArticleInput = serde_json::from_value(args.clone())
                 .map_err(|e| anyhow::anyhow!("Некорректные параметры porf_create_draft: {e}"))?;
+            let claim_ids: Vec<String> = args["claim_ids"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
             let mut hold_reason = None;
             if crate::cms::normalize_status(&input.status) == "published" {
                 let probe = crate::Article {
@@ -835,12 +887,20 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
                     updates: input.updates.clone(),
                     ..Default::default()
                 };
-                if let Some(reason) = crate::cms::evaluate_publish_autonomy(&probe, role, false) {
+                if let Some(reason) = crate::cms::evaluate_publish_autonomy_with_claims(
+                    &probe,
+                    role,
+                    false,
+                    claim_ids.len(),
+                ) {
                     input.status = "review".into();
                     hold_reason = Some(reason);
                 }
             }
             let res = crate::cms::create_article_idempotent(input)?;
+            if !claim_ids.is_empty() {
+                let _ = crate::cms::link_story_claims(&res.article_id, &claim_ids, "fact");
+            }
             let mut out = serde_json::to_value(res)?;
             if let Some(reason) = hold_reason {
                 out["held_for_review"] = json!(true);
@@ -1151,6 +1211,15 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
                 "taste_diffs": crate::cms::list_taste_diffs(10).unwrap_or_default(),
             }))
         }
+        "porf_save_taste_rule" => {
+            let rule = args["rule"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Укажите rule"))?;
+            let story_id = args["story_id"].as_str().unwrap_or_default();
+            let id = crate::cms::save_taste_rule(story_id, rule)?;
+            Ok(json!({ "id": id, "story_id": story_id, "rule": rule }))
+        }
         _ => anyhow::bail!("Неизвестный инструмент Publishing MCP: {name}"),
     }
 }
@@ -1387,8 +1456,8 @@ fn dispatch_read_tool(name: &str, args: &Value) -> Result<Value> {
     }
 }
 
-/// Запускает Publishing MCP JSON-RPC 2.0 сервер over stdin/stdout (`porf mcp-publish`).
-pub async fn serve_publish_stdio() -> Result<()> {
+/// Запускает Publishing MCP JSON-RPC 2.0 сервер over stdin/stdout (`porf mcp-publish [HOME] [--role ROLE]`).
+pub async fn serve_publish_stdio_as(role: &str) -> Result<()> {
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
@@ -1400,7 +1469,7 @@ pub async fn serve_publish_stdio() -> Result<()> {
         let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        if let Some(reply) = handle_publish_rpc(&msg).await {
+        if let Some(reply) = handle_publish_rpc_as(&msg, role).await {
             let mut out = reply.to_string();
             out.push('\n');
             stdout.write_all(out.as_bytes()).await?;

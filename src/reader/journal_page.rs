@@ -80,7 +80,7 @@ fn jobs_card() -> Result<String> {
                 None => ("", "запусков в журнале нет".into()),
             };
             Ok(format!(
-                r#"<div class="{class}"><b>{name}</b><span>{}</span><button class="btn-sm" data-run="{name}">Запустить</button></div>"#,
+                r#"<div class="{class}"><b>{name}</b><span>{}</span><button class="btn-sm" data-run-job="{name}">Запустить</button></div>"#,
                 esc(&note)
             ))
         })
@@ -123,7 +123,7 @@ fn pipeline_card() -> Result<String> {
     let mut out = String::new();
     out += &line(
         "",
-        "Выпусков / опубликованных статей",
+        "Дней / опубликованных сюжетов",
         &format!("{issues} / {published}"),
     );
     out += &line(
@@ -257,16 +257,14 @@ pub(super) fn page() -> Result<Html<String>> {
         .iter()
         .map(|s| format!("<option>{}</option>", esc(s)))
         .collect();
+    let nav = cms_admin::cms_nav_bar("/journal");
     Ok(shell(
         "Сырые логи",
         format!(
             r#"<div class="journal">
 <header class="mc-head">
   <div class="mc-head-left"><h1>Журнал событий PorfCMS</h1></div>
-  <div class="mc-head-actions">
-    <a class="cab-jump" href="/desk">← Центр управления</a>
-    <a class="cab-jump" href="/desk/access">Доступ и аудит ↗</a>
-  </div>
+  {nav}
 </header>
 <section class="cab-card"><div class="cab-card-head"><h3>Поток логов (нажмите на строку для деталей)</h3>
 <form id="jn-filter"><select name="level" aria-label="Уровень"><option value="">Все записи</option><option value="warn">Сбои и ошибки</option><option value="error">Только ошибки</option></select>

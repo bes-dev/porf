@@ -94,6 +94,60 @@ pub struct ArticleMutationResult {
     pub preview_path: String,
 }
 
+/// Нормализует индекс значимости в шкалу 0.0..10.0 (автоматически масштабирует 0..1 от агентов, напр. 0.78 → 7.8).
+pub fn normalize_significance(raw: f64) -> f64 {
+    if raw > 0.0 && raw <= 1.0 {
+        (raw * 10.0).clamp(0.0, 10.0)
+    } else {
+        raw.clamp(0.0, 10.0)
+    }
+}
+
+/// Нормализует рубрику по списку рубрик из `magazine.toml`, маппит частые англоязычные алиасы.
+pub fn normalize_section(raw: &str) -> String {
+    let sections = config().map(|c| c.sections).unwrap_or_default();
+    let trimmed = raw.trim();
+    if sections.is_empty() {
+        return if trimmed.is_empty() {
+            "Редакция".into()
+        } else {
+            trimmed.to_owned()
+        };
+    }
+    if !trimmed.is_empty() {
+        if let Some(exact) = sections.iter().find(|s| s.eq_ignore_ascii_case(trimmed)) {
+            return exact.clone();
+        }
+        let low = trimmed.to_ascii_lowercase();
+        let needle = if low.contains("secur") || low.contains("safe") || low.contains("cve") {
+            Some("безопасн")
+        } else if low.contains("swarm") || low.contains("multi") || low.contains("роев") {
+            Some("роев")
+        } else if low.contains("llm") || low.contains("model") || low.contains("vllm") || low.contains("open") {
+            Some("llm")
+        } else if low.contains("news") || low.contains("новост") {
+            Some("новост")
+        } else if low.contains("agent") || low.contains("harness") || low.contains("eng") || low.contains("mcp") {
+            Some("агент")
+        } else {
+            None
+        };
+        if let Some(n) = needle
+            && let Some(found) = sections.iter().find(|s| s.to_lowercase().contains(n))
+        {
+            return found.clone();
+        }
+        // Keep explicitly passed Russian section if it looks non-ASCII, else default to first configured section.
+        if !trimmed.is_ascii() {
+            return trimmed.to_owned();
+        }
+    }
+    sections
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "Редакция".into())
+}
+
 /// Создаёт новую статью (по умолчанию в статусе `draft`, либо в указанном статусе)
 /// с гарантией идемпотентности по `idempotency_key`.
 pub fn create_article_idempotent(input: CreateArticleInput) -> Result<ArticleMutationResult> {
@@ -136,14 +190,7 @@ pub fn create_article_idempotent(input: CreateArticleInput) -> Result<ArticleMut
     } else {
         normalize_status(&input.status)
     };
-    let section = if input.section.trim().is_empty() {
-        config()
-            .ok()
-            .and_then(|c| c.sections.into_iter().next())
-            .unwrap_or_else(|| "Редакция".into())
-    } else {
-        input.section.trim().to_owned()
-    };
+    let section = normalize_section(&input.section);
     let seed = if !idem.is_empty() {
         format!("idem:{idem}")
     } else {
@@ -185,7 +232,7 @@ pub fn create_article_idempotent(input: CreateArticleInput) -> Result<ArticleMut
         slug: slug.clone(),
         status: status.to_owned(),
         format: fmt.to_owned(),
-        significance: input.significance.clamp(0.0, 10.0),
+        significance: normalize_significance(input.significance),
         tldr: input.tldr,
         perspectives: input.perspectives,
         updates: input.updates,
@@ -324,7 +371,7 @@ pub fn update_article_versioned(
         a.format = normalize_format(&fmt, !a.updates.is_empty()).to_owned();
     }
     if let Some(sig) = patch.significance {
-        a.significance = sig.clamp(0.0, 10.0);
+        a.significance = normalize_significance(sig);
     }
     if let Some(tldr) = patch.tldr {
         a.tldr = tldr;
@@ -393,10 +440,8 @@ pub fn update_article_versioned(
         article_id,
         &format!("v{next_ver}"),
     );
-    if new_status == "published"
-        && let Some(art) = issue.articles.iter().find(|a| a.id == article_id)
-    {
-        let _ = memory::record_article(&issue.date, art);
+    if new_status == "published" {
+        let _ = memory::record_article(&issue.date, &a);
     }
     fire_webhook_event(ev, json!(res));
     Ok(res)
@@ -489,9 +534,16 @@ pub fn list_webhooks() -> Result<Vec<WebhookRule>> {
 
 pub fn upsert_webhook(label: &str, url: &str, events: &str, secret: &str) -> Result<WebhookRule> {
     let u = url.trim();
+    let parsed = reqwest::Url::parse(u)
+        .map_err(|_| anyhow::anyhow!("Некорректный URL webhook"))?;
     ensure!(
-        u.starts_with("http://") || u.starts_with("https://"),
+        matches!(parsed.scheme(), "http" | "https"),
         "URL webhook должен начинаться с http:// или https://"
+    );
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    ensure!(
+        !host.is_empty() && !host.starts_with("169.254.") && host != "metadata.google.internal",
+        "Запрещённый адрес назначения webhook (SSRF guard)"
     );
     let lbl = if label.trim().is_empty() {
         u

@@ -207,7 +207,12 @@ pub(super) fn role_allows_path(role: &str, path: &str, method: &axum::http::Meth
                 || path.starts_with("/desk/approve/")
                 || path.starts_with("/action/")
         }
-        "api_agent" | "draft_agent" => path == "/mcp/publish" || path.starts_with("/api/"),
+        "api_agent" | "draft_agent" => {
+            path == "/mcp/publish"
+                || (path.starts_with("/api/")
+                    && !path.starts_with("/api/v1/webhooks")
+                    && !(role == "draft_agent" && path == "/api/v1/breaking"))
+        }
         "seismograph" => {
             path == "/api/seismograph/signal"
                 || path == "/api/v1/breaking"
@@ -218,7 +223,9 @@ pub(super) fn role_allows_path(role: &str, path: &str, method: &axum::http::Meth
         }
         "factchecker" | "reporter" => {
             path == "/mcp/publish"
-                || path.starts_with("/api/v1/")
+                || (path.starts_with("/api/v1/")
+                    && !path.starts_with("/api/v1/webhooks")
+                    && path != "/api/v1/breaking")
                 || path == "/health"
                 || path == "/healthz"
         }
@@ -358,6 +365,7 @@ pub(super) async fn access_guard(
         return StatusCode::FORBIDDEN.into_response();
     }
 
+    let is_mutating = !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS");
     if srv.token.trim().is_empty() {
         let host = req.headers().get("host").and_then(|v| v.to_str().ok());
         let is_service_api = path == "/api/seismograph/signal"
@@ -371,13 +379,13 @@ pub(super) async fn access_guard(
             .unwrap_or_default();
         let has_browser_origin =
             req.headers().contains_key("origin") || req.headers().contains_key("referer");
-        let service_post_ok =
+        let service_mut_ok =
             is_service_api && !has_browser_origin && sec_fetch != "cross-site";
         if host != Some(srv.bind.as_str())
-            || (method == "POST"
+            || (is_mutating
                 && !is_reader_mcp
                 && !has_valid_bearer
-                && !service_post_ok
+                && !service_mut_ok
                 && !origin_matches_host(&req))
         {
             return StatusCode::FORBIDDEN.into_response();
@@ -410,20 +418,20 @@ pub(super) async fn access_guard(
             )
                 .into_response();
         }
-        if method == "POST" && !is_bearer && !origin_matches_host(&req) {
+        if is_mutating && !is_bearer && !origin_matches_host(&req) {
             return StatusCode::FORBIDDEN.into_response();
         }
     }
     let action =
-        (method == "POST" && !path.starts_with("/action/") && !is_login).then(|| path.clone());
+        (is_mutating && !path.starts_with("/action/") && !is_login).then(|| (method.to_string(), path.clone()));
     let mut res = next.run(req).await;
-    if let Some(p) = action {
+    if let Some((m, p)) = action {
         let code = res.status().as_u16();
-        info!("web", "POST {p} → {code}");
+        info!("web", "{m} {p} → {code}");
         if let Some((actor, role, _)) = &auth_identity
             && (p.starts_with("/desk/") || p.starts_with("/mcp/") || p.starts_with("/api/"))
         {
-            cms::record_audit(actor, role, "POST", &p, &format!("HTTP {code}"));
+            cms::record_audit(actor, role, &m, &p, &format!("HTTP {code}"));
         }
     }
 

@@ -24,7 +24,11 @@ pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
     let mut fts_ranked: Vec<(String, String)> = Vec::new();
     let mut hits = HashSet::new();
     if mode == "Поиск" {
-        write!(s, "<p>{}</p>", esc(q))?;
+        write!(
+            s,
+            r#"<form class="search-page-form" action="/search"><input type="search" name="q" value="{}" placeholder="Поиск по сюжетам, фактам, сущностям и первоисточникам…" aria-label="Поиск" autofocus><button class="btn-primary">Найти</button></form>"#,
+            esc(q)
+        )?;
         let terms = q
             .split_whitespace()
             .take(12)
@@ -107,7 +111,23 @@ pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
             }
         }
     }
-    if mode == "Поиск" {
+    if mode == "Поиск" && !q.trim().is_empty() {
+        if let Ok(claims) = cms::list_claims("", "", q.trim(), 10)
+            && !claims.is_empty()
+        {
+            s.push_str(r#"<h2 style="margin-top:22px">Проверенные факты</h2><div class="claims-ledger">"#);
+            for c in claims {
+                let st_lbl = cms::claim_status_label_ru(&c.epistemic_status);
+                let _ = write!(
+                    s,
+                    r#"<div class="claim-row"><div class="claim-meta"><span class="fmt-pill claim-st-{}">{st_lbl}</span><a href="/claims">Все факты →</a></div><p><b>{}</b></p></div>"#,
+                    esc(&c.epistemic_status),
+                    esc(&c.statement)
+                );
+            }
+            s.push_str("</div>");
+            found = true;
+        }
         found |= front::find_more(q, &mut s)?;
     }
     if mode == "Моя полка" {
@@ -115,9 +135,11 @@ pub(super) fn listing(mode: &str, q: &str) -> Result<Html<String>> {
     }
     if !found {
         s.push_str(if mode == "Моя полка" {
-            "Здесь появятся статьи с закладками, подписками и заметками."
+            r#"<div class="ed-empty-lead"><p>Здесь появятся статьи с закладками, подписками и заметками.</p></div>"#
+        } else if mode == "Поиск" && q.trim().is_empty() {
+            r#"<div class="ed-empty-lead"><p>Введите запрос — поиск охватывает сюжеты, проверенные факты, сущности, дайджесты и ленту Пульса.</p></div>"#
         } else {
-            "Пока ничего нет."
+            r#"<div class="ed-empty-lead"><p>По вашему запросу ничего не найдено.</p></div>"#
         })
     }
     Ok(shell(mode, s))

@@ -218,11 +218,20 @@ pub fn set_autonomy_policy(
 }
 
 /// Проверяет, разрешено ли перевести сюжет в `published` с учётом роли, политики автономии и Epistemic Gatekeeper.
-/// Возвращает `Ok(None)` если публикация разрешена, или `Ok(Some(reason))` если материал нужно удержать в `review`.
+/// Возвращает `None` если публикация разрешена, или `Some(reason)` если материал нужно удержать в `review`.
 pub fn evaluate_publish_autonomy(
     article: &Article,
     actor_role: &str,
     bypass_for_human: bool,
+) -> Option<String> {
+    evaluate_publish_autonomy_with_claims(article, actor_role, bypass_for_human, 0)
+}
+
+pub fn evaluate_publish_autonomy_with_claims(
+    article: &Article,
+    actor_role: &str,
+    bypass_for_human: bool,
+    extra_claim_count: usize,
 ) -> Option<String> {
     if bypass_for_human || actor_role == "admin" {
         return None;
@@ -245,16 +254,16 @@ pub fn evaluate_publish_autonomy(
             "Автопубликация сигналов выключена — материал переведён в очередь review.".into(),
         );
     }
-    let has_facts = article
-        .story
-        .blocks
-        .iter()
-        .any(|b| matches!(b.kind.as_str(), "news" | "facts"));
-    let passport = story_epistemic_passport(&article.id);
-    let grounded = passport.total_claims + article.evidence.len();
-    if has_facts && grounded == 0 {
+    let has_body = !article.story.blocks.is_empty();
+    let passport = if article.id.trim().is_empty() {
+        EpistemicPassport::default()
+    } else {
+        story_epistemic_passport(&article.id)
+    };
+    let grounded = passport.total_claims + article.evidence.len() + extra_claim_count;
+    if has_body && grounded == 0 {
         return Some(
-            "Epistemic Gatekeeper: блок фактов не подкреплён ни одной верифицированной цитатой (Claim/Evidence) — материал удержан в review."
+            "Epistemic Gatekeeper: материал не подкреплён ни одной верифицированной цитатой (Claim/Evidence) — удержан в review."
                 .into(),
         );
     }
@@ -334,7 +343,7 @@ pub fn upsert_source(
         "INSERT INTO kg_sources(id,canonical_url,domain,source_type,tier,title,published_at,fetched_at,content_sha256,snapshot_excerpt)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
          ON CONFLICT(canonical_url) DO UPDATE SET
-           source_type=excluded.source_type,
+           source_type=CASE WHEN excluded.source_type<>'media' THEN excluded.source_type ELSE kg_sources.source_type END,
            tier=MIN(kg_sources.tier, excluded.tier),
            title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE kg_sources.title END,
            published_at=CASE WHEN excluded.published_at<>'' THEN excluded.published_at ELSE kg_sources.published_at END,
@@ -815,7 +824,7 @@ pub fn get_story_claims(story_id: &str) -> Vec<ClaimRecord> {
         "SELECT c.id,c.statement,c.epistemic_status,c.confidence,c.verified_by,c.disputed_by_claim_id,c.correction_note,c.first_seen_at,c.last_checked_at
          FROM kg_story_claims sc JOIN kg_claims c ON c.id = sc.claim_id
          WHERE sc.story_id=?
-         ORDER BY c.confidence DESC, c.last_checked_at DESC",
+         ORDER BY sc.rowid ASC, c.first_seen_at ASC",
     ) else {
         return Vec::new();
     };
@@ -955,6 +964,37 @@ pub fn record_taste_diff(
             "after_preview": cut(after_text, 800),
         }),
     );
+    Ok(id)
+}
+
+/// Сохраняет дистиллированное правило стиля (замыкает петлю `porf-taste-learner` → `kg_taste_diffs`).
+pub fn save_taste_rule(story_id: &str, rule: &str) -> Result<i64> {
+    let clean_rule = cut(rule.trim(), 400);
+    ensure!(!clean_rule.is_empty(), "Правило стиля не может быть пустым");
+    let now = Local::now().timestamp();
+    let d = db()?;
+    if !story_id.trim().is_empty()
+        && let Ok(Some(existing_id)) = d
+            .query_row(
+                "SELECT id FROM kg_taste_diffs WHERE story_id=? ORDER BY id DESC LIMIT 1",
+                [story_id.trim()],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+    {
+        d.execute(
+            "UPDATE kg_taste_diffs SET extracted_rule=?1 WHERE id=?2",
+            params![clean_rule, existing_id],
+        )?;
+        record_audit("taste_learner", "editor", "taste.rule_saved", story_id, &clean_rule);
+        return Ok(existing_id);
+    }
+    d.execute(
+        "INSERT INTO kg_taste_diffs(story_id,before_text,after_text,extracted_rule,created_at) VALUES(?1,'','',?2,?3)",
+        params![story_id.trim(), clean_rule, now],
+    )?;
+    let id = d.last_insert_rowid();
+    record_audit("taste_learner", "editor", "taste.rule_saved", story_id, &clean_rule);
     Ok(id)
 }
 

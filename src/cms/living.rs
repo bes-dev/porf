@@ -409,7 +409,7 @@ pub fn append_story_update(
         a.format = "story".into();
     }
     if let Some(sig) = new_significance {
-        a.significance = sig.clamp(0.0, 10.0);
+        a.significance = crate::cms::normalize_significance(sig);
     }
     if let Some(bullets) = new_tldr
         && !bullets.is_empty()

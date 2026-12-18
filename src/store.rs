@@ -240,6 +240,7 @@ pub(crate) fn db() -> Result<PooledConn> {
     let db = match db {
         Some(c) => c,
         None => {
+            std::fs::create_dir_all("var")?;
             let c = Connection::open("var/porf.sqlite")?;
             c.busy_timeout(Duration::from_secs(5))?;
             let _ = c.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;");
@@ -253,7 +254,6 @@ pub(crate) fn db() -> Result<PooledConn> {
     if !done.contains(&key) {
         db.execute_batch("PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS runs(job TEXT, slot TEXT, state TEXT, tries INTEGER, changed INTEGER, note TEXT, PRIMARY KEY(job,slot));
- CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,stamp INTEGER,kind TEXT,note TEXT);
  CREATE TABLE IF NOT EXISTS articles(id TEXT PRIMARY KEY,issue_num INTEGER NOT NULL DEFAULT 1,issue_day TEXT NOT NULL,pos INTEGER NOT NULL DEFAULT 0,section TEXT NOT NULL,thread TEXT NOT NULL,title TEXT NOT NULL,lead TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT '',doc TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS articles_issue ON articles(issue_num DESC,pos ASC);
  CREATE INDEX IF NOT EXISTS articles_section ON articles(section);
@@ -266,7 +266,6 @@ pub(crate) fn db() -> Result<PooledConn> {
  CREATE TABLE IF NOT EXISTS signals(key TEXT PRIMARY KEY,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,url TEXT NOT NULL,severity TEXT NOT NULL DEFAULT 'info',status TEXT NOT NULL DEFAULT 'open');
  CREATE TABLE IF NOT EXISTS page_stats(day TEXT NOT NULL,path TEXT NOT NULL,title TEXT NOT NULL DEFAULT '',views INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(day,path));
  CREATE TABLE IF NOT EXISTS subscribers(email TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'active',token TEXT NOT NULL,confirm_token TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS email_deliveries(issue_num INTEGER NOT NULL,email TEXT NOT NULL,sent_at INTEGER NOT NULL,PRIMARY KEY(issue_num,email));
  CREATE TABLE IF NOT EXISTS digest_deliveries(digest_slug TEXT NOT NULL,email TEXT NOT NULL,sent_at INTEGER NOT NULL,PRIMARY KEY(digest_slug,email));
  CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(id UNINDEXED,body);")?;
         let _ = db.execute(
@@ -538,16 +537,6 @@ pub(crate) fn archive() -> Result<Vec<(i64, Issue)>> {
             )
         })
         .collect())
-}
-
-pub(crate) fn replace_issue(_num: i64, _old: &str, i: &Issue) -> Result<()> {
-    let mut d = db()?;
-    let tx = d.transaction()?;
-    for a in &i.articles {
-        upsert_single_article(&tx, &i.date, a)?;
-    }
-    tx.commit()?;
-    Ok(())
 }
 
 /// O(1) обновление отдельной статьи напрямую в таблице `articles`.

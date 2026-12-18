@@ -77,15 +77,6 @@ pub async fn alert(c: &Config, key: &str, title: &str, detail: &str) {
 
 pub fn event(kind: &str, note: &str) -> Result<()> {
     info!(kind, "{note}");
-    let d = db()?;
-    d.execute(
-        "INSERT INTO events(stamp,kind,note) VALUES(unixepoch(),?,?)",
-        params![kind, cut(note, 300)],
-    )?;
-    d.execute(
-        "DELETE FROM events WHERE seq<=(SELECT max(seq)-500 FROM events)",
-        [],
-    )?;
     Ok(())
 }
 pub fn paused() -> bool {

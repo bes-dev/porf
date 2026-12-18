@@ -62,6 +62,13 @@ pub async fn traced(name: &str, work: impl Future<Output = Result<()>>) -> Resul
 }
 
 async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
+    if kind == "Брифинг" && cms::list_public_stream(1)?.is_empty() {
+        let _ = db().and_then(|d| {
+            d.execute("DELETE FROM runs WHERE job=? AND slot=?", params![kind, date])?;
+            Ok(())
+        });
+        return Ok(());
+    }
     let result = traced(kind, async {
         match kind {
             "Пульс" => pulse::sync_seismograph(c).await.map(|_| ()),
@@ -85,9 +92,6 @@ async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
                 let kind_arg = if is_weekly { "weekly" } else { "daily" };
                 let hours = if is_weekly { 24 * 7 } else { 24 };
                 tokio::task::spawn_blocking(move || {
-                    if cms::list_public_stream(1)?.is_empty() {
-                        return Ok(());
-                    }
                     let d = cms::build_digest(kind_arg, hours, 0.0, "", "", &base)?;
                     info!(
                         "cms",

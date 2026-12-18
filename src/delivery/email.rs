@@ -83,9 +83,8 @@ pub fn subscribe_segmented(
         "Укажите корректный домен почты"
     );
     let norm_cadence = match cadence.trim().to_ascii_lowercase().as_str() {
-        "daily" => "daily",
         "weekly" => "weekly",
-        _ => "issue",
+        _ => "daily",
     };
     let clean_topics = cut(topics.trim(), 240);
     let unsub_token = random_token("unsub", &email);
@@ -240,7 +239,7 @@ pub async fn send_confirm_email(c: &Config, to: &str, confirm_token: &str) -> Re
     let name_esc = esc(&NAME.to_string());
     let subject = format!("Подтвердите подписку на {NAME}");
     let html = crate::i18n::page(format!(
-        r#"<!doctype html><html lang="{LANG}"><body style="font-family:Georgia,serif;background:#fbfaf7;color:#141418;padding:24px"><div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e3e0d6;padding:28px"><h2 style="margin:0 0 12px">{name_esc}</h2><p>Нажмите кнопку ниже, чтобы подтвердить подписку на новые выпуски:</p><p style="margin:20px 0"><a href="{link}" style="display:inline-block;padding:10px 18px;background:#4c2fc9;color:#fff;text-decoration:none;border-radius:6px">Подтвердить подписку</a></p><p style="font-size:12px;color:#777">Если вы не запрашивали подписку, просто проигнорируйте это письмо.</p></div></body></html>"#
+        r#"<!doctype html><html lang="{LANG}"><body style="font-family:Georgia,serif;background:#fbfaf7;color:#141418;padding:24px"><div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e3e0d6;padding:28px"><h2 style="margin:0 0 12px">{name_esc}</h2><p>Нажмите кнопку ниже, чтобы подтвердить подписку на утренние брифинги:</p><p style="margin:20px 0"><a href="{link}" style="display:inline-block;padding:10px 18px;background:#4c2fc9;color:#fff;text-decoration:none;border-radius:6px">Подтвердить подписку</a></p><p style="font-size:12px;color:#777">Если вы не запрашивали подписку, просто проигнорируйте это письмо.</p></div></body></html>"#
     ));
     let text = format!("Подтвердите подписку на {NAME}:\n{link}\n");
     let cl = net::client()?;

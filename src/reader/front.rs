@@ -60,7 +60,45 @@ pub(super) fn home() -> Result<Html<String>> {
     let c = config()?;
     let now = pulse::now();
     let today = Local::now().date_naive().to_string();
-    let seismo_signals = pulse::recent_signals(5, false).unwrap_or_default();
+    let domain_terms: Vec<String> = {
+        let mut t: Vec<String> = c
+            .domain
+            .tracked_entities
+            .iter()
+            .map(|x| x.trim().to_ascii_lowercase())
+            .filter(|x| !x.is_empty())
+            .collect();
+        for kw in [
+            "ai", "llm", "agent", "codex", "claude", "gemini", "gpt", "mcp", "acp", "vllm",
+            "llama", "qwen", "deepseek", "anthropic", "openai", "deepmind", "huggingface",
+            "arxiv", "transformer", "reasoning", "benchmark", "inference", "sandbox", "prompt",
+            "ии", "агент", "модел",
+        ] {
+            t.push(kw.into());
+        }
+        t
+    };
+    let seismo_signals: Vec<_> = pulse::recent_signals(25, false)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|sig| {
+            let hay = format!("{} {}", sig.title, sig.detail).to_ascii_lowercase();
+            let out_excluded = c.domain.out_of_scope.iter().any(|o| {
+                let k = o.trim().to_ascii_lowercase();
+                !k.is_empty() && hay.contains(&k)
+            });
+            !out_excluded
+                && domain_terms.iter().any(|term| {
+                    if term.len() <= 3 {
+                        hay.split(|ch: char| !ch.is_alphanumeric())
+                            .any(|w| w == term)
+                    } else {
+                        hay.contains(term)
+                    }
+                })
+        })
+        .take(5)
+        .collect();
 
     let stream = cms::list_public_stream(36).unwrap_or_default();
     let all_entities = cms::list_entities(12).unwrap_or_default();
@@ -134,10 +172,11 @@ pub(super) fn home() -> Result<Html<String>> {
         let lead = &lead_e.article;
         let fmt = lead.effective_format();
         let fmt_lbl = cms::format_label_ru(fmt);
-        let sig_html = if lead.significance > 0.0 {
+        let lead_sig = cms::normalize_significance(lead.significance);
+        let sig_html = if lead_sig > 0.0 {
             format!(
                 r#"<span class="sig-badge" title="Индекс значимости события (0–10)">M {:.1}</span>"#,
-                lead.significance
+                lead_sig
             )
         } else {
             String::new()
@@ -244,7 +283,7 @@ pub(super) fn home() -> Result<Html<String>> {
             write!(
                 s,
                 r#"<div class="feed-toolbar">
-  <div class="feed-tabs" role="tablist" aria-label="Фильтр формата">
+  <div class="feed-tabs" role="group" aria-label="Фильтр формата">
     <button type="button" class="feed-tab" data-feed-filter="all" aria-pressed="true">Все ({})</button>
     <button type="button" class="feed-tab" data-feed-filter="story" aria-pressed="false">Живые сюжеты ({story_cnt})</button>
     <button type="button" class="feed-tab" data-feed-filter="signal" aria-pressed="false">Сигналы ({sig_cnt})</button>
@@ -265,10 +304,11 @@ pub(super) fn home() -> Result<Html<String>> {
                 } else {
                     ""
                 };
-                let sig = if a.significance > 0.0 {
+                let card_sig = cms::normalize_significance(a.significance);
+                let sig = if card_sig > 0.0 {
                     format!(
                         r#"<span class="sig-badge" title="Индекс значимости события (0–10)">M {:.1}</span>"#,
-                        a.significance
+                        card_sig
                     )
                 } else {
                     String::new()
@@ -301,6 +341,30 @@ pub(super) fn home() -> Result<Html<String>> {
                 )?;
             }
             s.push_str("</div>");
+        } else {
+            let claims_preview = cms::list_claims("verified", "", "", 4).unwrap_or_default();
+            if !claims_preview.is_empty() {
+                s.push_str(r#"<section style="margin-top:20px"><div class="ed-kicker"><label>Последние подтверждённые факты</label><a href="/claims">Весь реестр ↗</a></div><div class="claims-ledger" style="margin-top:0;border-top:0">"#);
+                for cl in &claims_preview {
+                    let src_link = cl
+                        .quotes
+                        .first()
+                        .map(|q| {
+                            format!(
+                                r#"<a href="{}" target="_blank" rel="noreferrer">{} ↗</a>"#,
+                                esc(&q.source_url),
+                                esc(&q.source_domain)
+                            )
+                        })
+                        .unwrap_or_default();
+                    let _ = write!(
+                        s,
+                        r#"<div class="claim-row"><div class="claim-meta"><span class="fmt-pill claim-st-verified">Подтверждено</span><span>{src_link}</span></div><p><b>{}</b></p></div>"#,
+                        esc(&cl.statement)
+                    );
+                }
+                s.push_str("</div></section>");
+            }
         }
 
         let series_list = cms::list_series().unwrap_or_default();

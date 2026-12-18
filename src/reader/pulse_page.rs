@@ -74,7 +74,9 @@ pub(super) fn page(is_admin: bool) -> Result<Html<String>> {
     let stamp = pulse::now();
     let likes = pulse::likes()?;
     let signals = pulse::recent_signals(25, false)?;
-    let items = pulse::unique(pulse::items(stamp - 14 * 86400, stamp + 60)?);
+    let all_items = pulse::unique(pulse::items(stamp - 14 * 86400, stamp + 60)?);
+    let total_wire = all_items.len();
+    let items: Vec<_> = all_items.into_iter().take(60).collect();
     let topic_keys: Vec<String> = p.topics.keys().cloned().collect();
 
     let pending_count = likes.values().filter(|(_, a)| a.is_none()).count();
@@ -185,8 +187,9 @@ pub(super) fn page(is_admin: bool) -> Result<Html<String>> {
       <option value="note">Заметки</option>
     </select>
     <input id="wire-search" type="search" placeholder="Фильтр по заголовку и источнику…">
-    <span id="total" style="margin-left:auto;align-self:center;font-size:13px;color:var(--muted)"></span>
-  </div>"##
+    <span id="total" style="margin-left:auto;align-self:center;font-size:13px;color:var(--muted)">Последние {} из {total_wire}</span>
+  </div>"##,
+        items.len()
     );
 
     if items.is_empty() {

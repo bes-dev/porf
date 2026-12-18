@@ -25,10 +25,7 @@ pub struct Publication {
     pub language: String,
     /// Код языка страниц: атрибут lang.
     pub lang: String,
-    /// Названия служебных рубрик.
-    pub personal_section: String,
-    pub discovery_section: String,
-    pub likes_section: String,
+    /// Название служебной рубрики для срочных заявок.
     pub special_section: String,
     /// Свои подписи интерфейса: исходная подпись → замена. Меняются целые подписи
     /// (пункты меню, заголовки, кнопки, подсказки полей), а не слова внутри текста.
@@ -51,9 +48,6 @@ impl Default for Publication {
             examples_file: "docs/examples.md".into(),
             language: String::new(),
             lang: "ru".into(),
-            personal_section: "Личный интерес редакции".into(),
-            discovery_section: "Неожиданная находка".into(),
-            likes_section: "По вашим лайкам".into(),
             special_section: "Спецпроект".into(),
             labels: BTreeMap::new(),
         }

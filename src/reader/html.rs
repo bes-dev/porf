@@ -33,17 +33,11 @@ pub(super) fn minutes(a: &Article) -> usize {
         .div_ceil(185)
         .max(1)
 }
-pub(super) fn art(index: usize, id: &str) -> String {
+pub(super) fn art(_index: usize, id: &str) -> String {
     let prefix: String = id.chars().take(4).collect();
     let seed = usize::from_str_radix(&prefix, 16).unwrap_or_default();
-    let (bg, rule, accent) = [
-        ("#f3efe6", "#23211e", "#8f2d1b"),
-        ("#efece4", "#1d242b", "#1e3a5f"),
-        ("#f1ede5", "#252320", "#2f4f4f"),
-        ("#ede9df", "#201e1c", "#6b3e26"),
-    ][index % 4];
-    let mut svg = format!(
-        r#"<svg class="art" viewBox="0 0 760 510" aria-hidden="true" preserveAspectRatio="xMidYMid slice"><rect width="760" height="510" fill="{bg}"/><rect x="28" y="28" width="704" height="454" fill="none" stroke="{rule}" stroke-opacity="0.22" stroke-width="1.2"/><line x1="28" y1="84" x2="732" y2="84" stroke="{rule}" stroke-opacity="0.18" stroke-width="1"/><line x1="28" y1="426" x2="732" y2="426" stroke="{rule}" stroke-opacity="0.18" stroke-width="1"/><g stroke="{rule}" stroke-opacity="0.14" stroke-width="1" fill="none">"#,
+    let mut svg = String::from(
+        r#"<svg class="art art-editorial" viewBox="0 0 760 510" aria-hidden="true" preserveAspectRatio="xMidYMid slice"><rect width="760" height="510" fill="var(--surface-2)"/><rect x="28" y="28" width="704" height="454" fill="none" stroke="var(--ink)" stroke-opacity="0.22" stroke-width="1.2"/><line x1="28" y1="84" x2="732" y2="84" stroke="var(--ink)" stroke-opacity="0.18" stroke-width="1"/><line x1="28" y1="426" x2="732" y2="426" stroke="var(--ink)" stroke-opacity="0.18" stroke-width="1"/><g stroke="var(--ink)" stroke-opacity="0.12" stroke-width="1" fill="none">"#,
     );
     for col in 1..6 {
         let x = 28 + col * 117;
@@ -58,7 +52,7 @@ pub(super) fn art(index: usize, id: &str) -> String {
     let cy = 190 + ((seed / 7) % 130);
     let _ = write!(
         svg,
-        r#"<g fill="none" stroke="{accent}" stroke-width="1.4" stroke-opacity="0.55"><circle cx="{cx}" cy="{cy}" r="118"/><circle cx="{cx}" cy="{cy}" r="74" stroke-dasharray="4 4"/><circle cx="{cx}" cy="{cy}" r="28"/></g><line x1="{}" y1="{cy}" x2="{}" y2="{cy}" stroke="{accent}" stroke-opacity="0.45" stroke-width="1"/><line x1="{cx}" y1="{}" x2="{cx}" y2="{}" stroke="{accent}" stroke-opacity="0.45" stroke-width="1"/><text x="48" y="64" fill="{rule}" fill-opacity="0.55" font-family="Georgia,serif" font-size="13" letter-spacing="3">DOSSIER · ARCHIVE</text><text x="48" y="458" fill="{rule}" fill-opacity="0.48" font-family="ui-monospace,monospace" font-size="12">REF #{}</text></svg>"#,
+        r#"<g fill="none" stroke="var(--accent)" stroke-width="1.4" stroke-opacity="0.6"><circle cx="{cx}" cy="{cy}" r="118"/><circle cx="{cx}" cy="{cy}" r="74" stroke-dasharray="4 4"/><circle cx="{cx}" cy="{cy}" r="28"/></g><line x1="{}" y1="{cy}" x2="{}" y2="{cy}" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1"/><line x1="{cx}" y1="{}" x2="{cx}" y2="{}" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1"/><text x="48" y="64" fill="var(--ink)" fill-opacity="0.58" font-family="Georgia,serif" font-size="13" letter-spacing="3">ДОСЬЕ · АРХИВ</text><text x="48" y="458" fill="var(--ink)" fill-opacity="0.5" font-family="ui-monospace,monospace" font-size="12">№ {}</text></svg>"#,
         cx.saturating_sub(150),
         cx + 150,
         cy.saturating_sub(150),
@@ -184,10 +178,15 @@ pub(super) fn shell_meta(meta: PageMeta<'_>, body: String) -> Html<String> {
     } else {
         r#"<a class="cab-link" href="/desk">Кабинет</a>"#
     };
+    let desk_footer_link = if is_public_site {
+        ""
+    } else {
+        r#"<a href="/desk">Кабинет редакции</a>"#
+    };
     let cv = css_ver();
     let jv = js_ver();
     Html(i18n::page(format!(
-        r#"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta property="og:image" content="{og_img_esc}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{og_img_esc}">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/">Сюжеты</a><a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/claims">Факты</a><a href="/pulse">Пульс</a>{saved_nav}</nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button>{desk_header_link}</div></div></header><main>{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav">{sub_form}{page_links}<a href="/charter">Хартия</a><a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/claims">Факты</a><a href="/sources">Источники</a><a href="/tags">Теги</a><a href="/authors">Авторы</a><a href="/pulse">Пульс</a><a href="/llms.txt">llms.txt</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/sitemap.xml">Sitemap</a><a href="/desk">Кабинет редакции</a></nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"#,
+        r##"<!doctype html><html lang="{LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="{desc_esc}"><meta property="og:title" content="{title_esc} · {NAME}"><meta property="og:description" content="{desc_esc}"><meta property="og:type" content="{og_type}"><meta property="og:site_name" content="{NAME}"><meta property="og:image" content="{og_img_esc}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{og_img_esc}">{canonical_tag}<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="alternate" type="application/rss+xml" title="{NAME} RSS" href="/feed.xml"><link rel="alternate" type="application/feed+json" title="{NAME} JSON Feed" href="/feed.json"><title>{title_esc} · {NAME}</title><script>try{{const t=localStorage.getItem('porf-theme');if(t)document.documentElement.dataset.theme=t}}catch{{}}</script><link rel="stylesheet" href="/assets/style.css?v={cv}">{ld_tag}<body id="top"><a class="skip-link" href="#main-content">Перейти к содержанию</a><header class="site-header"><div class="header-inner"><a class="brand-lockup" href="/" title="На главную"><span class="brand">{NAME}</span><span class="brand-sub">{TAGLINE_LINES}</span></a><nav class="main-nav" aria-label="Разделы"><a href="/">Сюжеты</a><a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/claims">Факты</a><a href="/pulse">Пульс</a>{saved_nav}</nav><div class="header-tools"><form class="header-search" action="/search"><input type="search" name="q" placeholder="Поиск   /" aria-label="Поиск"></form><button id="theme-toggle" type="button" title="Светлая / Сепия / Тёмная" aria-label="Переключить тему">◐</button>{desk_header_link}</div></div></header><main id="main-content">{body}</main><footer class="site-footer"><div class="footer-inner"><div class="footer-brand"><b>{NAME}</b><span>{TAGLINE}</span></div><nav class="footer-nav">{sub_form}{page_links}<a href="/charter">Хартия</a><a href="/digests">Дайджесты</a><a href="/entities">Сущности</a><a href="/claims">Факты</a><a href="/sources">Источники</a><a href="/tags">Теги</a><a href="/authors">Авторы</a><a href="/pulse">Пульс</a><a href="/llms.txt">llms.txt</a><a href="/feed.xml">RSS</a><a href="/feed.json">JSON Feed</a><a href="/sitemap.xml">Sitemap</a>{desk_footer_link}</nav></div></footer><script>const L={i18n_js};</script><script defer src="/assets/reader.js?v={jv}"></script></body></html>"##,
         title_esc = esc(meta.title),
         desc_esc = esc(&desc),
         og_type = esc(meta.og_type),
@@ -300,7 +299,7 @@ pub(crate) fn render_chart_svg(rows: &[Vec<String>], caption: &str) -> String {
     for (idx, (label, val, raw)) in pairs.iter().enumerate() {
         let y = 10 + idx * row_h;
         let bar_w = ((val.abs() / max_abs) * 320.0).round().max(4.0) as usize;
-        let fill = if *val < 0.0 { "#c62828" } else { "#5031bf" };
+        let fill = if *val < 0.0 { "var(--live)" } else { "var(--accent)" };
         let _ = write!(
             svg,
             r#"<text x="4" y="{}" font-size="12" fill="currentColor">{}</text><rect x="210" y="{}" width="{bar_w}" height="18" rx="4" fill="{fill}" fill-opacity=".85"/><text x="{}" y="{}" font-size="12" font-family="monospace" fill="currentColor">{}</text>"#,
@@ -352,10 +351,14 @@ pub(super) fn prose(a: &Article) -> String {
             } else {
                 ("", "", "", "")
             };
+            let target_anchor = if !kg_claims.is_empty() {
+                format!("#claim-{}-{n}", a.id)
+            } else {
+                format!("#e{}-{n}", a.id)
+            };
             write!(
                 refs_html,
-                r##" <a class="ref" href="#e{}-{n}" data-cite-quote="{}" data-cite-src="{}" data-cite-url="{}" data-cite-status="{}">{n}</a>"##,
-                a.id,
+                r##" <a class="ref" href="{target_anchor}" data-cite-quote="{}" data-cite-src="{}" data-cite-url="{}" data-cite-status="{}">{n}</a>"##,
                 esc(&cut(cite_quote, 260)),
                 esc(cite_src),
                 esc(cite_url),
@@ -464,28 +467,33 @@ pub(super) fn prose(a: &Article) -> String {
                 )
                 .unwrap();
             }
+            "quote" => {
+                write!(s, "<blockquote><p>{}{refs_html}</p></blockquote>", esc(&b.text)).unwrap();
+            }
             _ => {
                 write!(s, "<p>{}{refs_html}</p>", esc(&b.text)).unwrap();
             }
         }
     }
-    s.push_str("<h3 id=sources>Источники и свидетельства</h3>");
-    for (j, e) in a.evidence.iter().enumerate() {
-        let Some(src) = a.sources.iter().find(|x| x.id == e.source) else {
-            continue;
-        };
-        write!(
-            s,
-            r#"<details id="e{}-{}"><summary>{} · {}</summary><blockquote>{}</blockquote><a href="{}" target="_blank" rel="noreferrer">{} ↗</a></details>"#,
-            a.id,
-            j + 1,
-            j + 1,
-            esc(&e.claim),
-            esc(&e.quote),
-            esc(&src.url),
-            esc(&src.title)
-        )
-        .unwrap();
+    if !a.evidence.is_empty() {
+        s.push_str("<h3 id=sources>Источники и свидетельства</h3>");
+        for (j, e) in a.evidence.iter().enumerate() {
+            let Some(src) = a.sources.iter().find(|x| x.id == e.source) else {
+                continue;
+            };
+            write!(
+                s,
+                r#"<details id="e{}-{}"><summary>{} · {}</summary><blockquote>{}</blockquote><a href="{}" target="_blank" rel="noreferrer">{} ↗</a></details>"#,
+                a.id,
+                j + 1,
+                j + 1,
+                esc(&e.claim),
+                esc(&e.quote),
+                esc(&src.url),
+                esc(&src.title)
+            )
+            .unwrap();
+        }
     }
     s
 }
@@ -657,10 +665,10 @@ pub(super) fn render_liquid_article(a: &Article) -> String {
     }
     src_html.push_str("</div>");
 
-    let src_cnt = a.sources.len().max(a.evidence.len());
+    let src_cnt = a.sources.len().max(kg_claims.len()).max(a.evidence.len());
     format!(
         r#"<div class="liquid-wrap" data-liquid>
-  <div class="liquid-bar" role="tablist" aria-label="Глубина чтения">
+  <div class="liquid-bar" role="group" aria-label="Глубина чтения">
     <button type="button" class="liq-btn" data-depth-btn="brief" aria-pressed="false">30 секунд</button>
     <button type="button" class="liq-btn" data-depth-btn="full" aria-pressed="true">Разбор</button>
     <button type="button" class="liq-btn" data-depth-btn="sources" aria-pressed="false">Источники ({src_cnt})</button>
@@ -673,10 +681,11 @@ pub(super) fn render_liquid_article(a: &Article) -> String {
 pub(super) fn heading(a: &Article) -> String {
     let fmt = a.effective_format();
     let fmt_lbl = cms::format_label_ru(fmt);
-    let sig_badge = if a.significance > 0.0 {
+    let norm_sig = cms::normalize_significance(a.significance);
+    let sig_badge = if norm_sig > 0.0 {
         format!(
             r#"<span class="sig-badge" title="Индекс значимости события (0–10)">M {:.1}</span>"#,
-            a.significance
+            norm_sig
         )
     } else {
         String::new()

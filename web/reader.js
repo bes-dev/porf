@@ -33,10 +33,6 @@ document.querySelectorAll('header .main-nav a, header .cab-link').forEach(a=>{if
 function reveal(){
  const target=document.getElementById(location.hash.slice(1));
  if(target?.matches('details')){target.open=true;target.scrollIntoView()}
- if(location.hash.startsWith('#column-')){
-  const col=document.getElementById(location.hash.slice(1));
-  if(col?.closest('details')){col.closest('details').open=true;col.scrollIntoView()}
- }
 }
 addEventListener('hashchange',reveal);
 reveal();
@@ -314,11 +310,13 @@ if($('.cabinet')){
   const escHtml=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   try{
    const d=await (await fetch('/desk/millwright-status')).json();
+   const mwLink=$('#mc-mw-link');
+   if(mwLink&&d.base){mwLink.href=d.base;mwLink.target='_blank';mwLink.rel='noreferrer'}
    if(!d.connected){
     box.innerHTML='<p class="muted-sm">Millwright не отвечает ('+escHtml(d.base||'http://127.0.0.1:7420')+'). Проверьте службу <code>mill serve</code>.</p>';
     return;
    }
-   const orders=(d.orders||[]).slice(0,8);
+   const orders=(d.orders||[]).slice(0,6);
    const runs=(d.runs||[]).slice(0,6);
    if(!orders.length&&!runs.length){
     box.innerHTML='<p class="muted-sm">Millwright подключён и ожидает сигналы или заявки редакции.</p>';
@@ -330,6 +328,12 @@ if($('.cabinet')){
     const st=o.status||'queued';
     const detail=o.note||o.error||'';
     html+='<div class="mw-card '+statusCls(st)+'"><b>'+escHtml(o.title||o.graph_id)+'</b><small>'+escHtml(o.graph_id)+' · '+escHtml(st)+(detail?' · '+escHtml(cleanErr(detail)):'')+'</small></div>';
+   }
+   if(!orders.length){
+    for(const r of runs){
+     const st=r.status||'running';
+     html+='<div class="mw-card '+statusCls(st)+'"><b>'+escHtml(r.title||r.graph_id)+'</b><small>'+escHtml(r.state||'')+' · '+escHtml(st)+(r.tokens?' · '+r.tokens+' tok':'')+'</small></div>';
+    }
    }
    html+='</div>';
    box.innerHTML=html;
@@ -363,7 +367,7 @@ if($('#wire')){
  const filters=['#topic','#window','#kind','#wire-search'].map($);
  const [topic,period,kind,search]=filters;
  const message=$('#message');
- let limit=24, pending=0;
+ let limit=24;
  const buttons=id=>document.querySelectorAll('[data-heart="'+id+'"]');
  function update(){
   let count=0;
@@ -373,20 +377,11 @@ if($('#wire')){
    const match=+d.stamp>=cutoff&&(!topic.value||d.tags.split(' ').includes(topic.value))&&(!kind.value||d.type===kind.value)&&item.textContent.toLowerCase().includes(search.value.trim().toLowerCase());
    item.hidden=!match||++count>limit;
   }
-  document.querySelectorAll('[data-trend]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.trend===topic.value)));
-  $('#total').textContent=count?'Событий · '+count:'Ничего не найдено.';
+  $('#total').textContent=count?'Показано · '+Math.min(count,limit)+' из '+count:'Ничего не найдено.';
   $('#wire-more')&&($('#wire-more').hidden=count<=limit);
  }
  filters.filter(Boolean).forEach(f=>f.oninput=()=>{limit=24;update()});
  if($('#wire-more'))$('#wire-more').onclick=()=>{limit+=24;update()};
- document.querySelectorAll('[data-trend]').forEach(b=>b.onclick=()=>{
-  topic.value=b.dataset.trend===topic.value?'':b.dataset.trend;
-  period.value='14';kind.value='';search.value='';limit=24;update();$('#wire').scrollIntoView();
- });
- document.querySelectorAll('[data-spike-topic]').forEach(a=>a.onclick=e=>{
-  e.preventDefault();
-  topic.value=a.dataset.spikeTopic;period.value='3';kind.value='';search.value='';limit=24;update();$('#wire').scrollIntoView();
- });
  document.addEventListener('click',async e=>{
   const sb=e.target.closest('[data-sig-act]');
   if(sb){
@@ -420,7 +415,7 @@ if($('#wire')){
  document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-heart]');if(!b)return;
   const id=b.dataset.heart, on=b.getAttribute('aria-pressed')!=='true';
-  buttons(id).forEach(btn=>btn.disabled=true);pending++;
+  buttons(id).forEach(btn=>btn.disabled=true);
   try{
    const r=await fetch('/pulse/like/'+id,{method:'POST',body:new URLSearchParams({value:+on})});
    if(!r.ok)throw Error('Не удалось изменить заявку');
@@ -430,8 +425,24 @@ if($('#wire')){
     const cur=Math.max(0,(parseInt(lc.textContent||'0',10)||0)+(on?1:-1));
     lc.textContent=String(cur);
    }
+   const queue=$('#queue');
+   if(queue){
+    const existing=queue.querySelector('[data-heart="'+id+'"]')?.closest('.request');
+    if(!on&&existing){existing.remove()}
+    else if(on&&!existing){
+     const row=b.closest('.wireitem');
+     const link=row?.querySelector('a');
+     if(link){
+      queue.querySelector('p')?.remove();
+      const req=document.createElement('div');req.className='request';
+      const a=document.createElement('a');a.href=link.href;a.target='_blank';a.rel='noreferrer';a.textContent=link.textContent;
+      const hb=document.createElement('button');hb.className='heart';hb.dataset.heart=id;hb.setAttribute('aria-pressed','true');hb.textContent='♥';
+      req.append(a,hb);queue.prepend(req);
+     }
+    }
+   }
   }catch(err){if(message)message.textContent=err.message}
-  finally{buttons(id).forEach(btn=>btn.disabled=false);pending--}
+  finally{buttons(id).forEach(btn=>btn.disabled=false)}
  });
  $('#refresh-wire')?.addEventListener('click',async e=>{
   e.target.disabled=true;message.textContent='Проверяю источники…';
@@ -440,9 +451,9 @@ if($('#wire')){
  });
 }
 
-// 8. Журнал редакции (/journal) — живой лог, панели и ручной запуск задач
+// 8. Журнал редакции (/journal) — живой лог
 if($('#jn-rows')){
- const rows=$('#jn-rows'),form=$('#jn-filter'),panels=$('#jn-panels');
+ const rows=$('#jn-rows'),form=$('#jn-filter');
  const html=async url=>(await fetch(url)).text();
  const query=after=>'/journal/rows?'+new URLSearchParams({...Object.fromEntries(new FormData(form)),after});
  const reload=async()=>{rows.innerHTML=await html(query(0))};
@@ -454,20 +465,6 @@ if($('#jn-rows')){
   if(next?.classList.contains('jn-detail'))next.remove();
   else tr.insertAdjacentHTML('afterend',await html('/journal/'+tr.dataset.id));
  };
- const refreshPanels=async()=>{
-  if(!panels||document.hidden)return;
-  const scrolls=[...panels.querySelectorAll('.jn-scroll')].map(el=>el.scrollTop);
-  panels.innerHTML=await html('/journal/panels');
-  panels.querySelectorAll('.jn-scroll').forEach((el,i)=>{if(scrolls[i])el.scrollTop=scrolls[i]});
- };
- if(panels){
-  panels.onclick=async e=>{
-   const b=e.target.closest('[data-run]');if(!b)return;
-   b.disabled=true;
-   await fetch('/control/run/'+encodeURIComponent(b.dataset.run),{method:'POST'});
-   refreshPanels();
-  };
- }
  const es=new EventSource('/stream/events');
  es.addEventListener('journal',e=>{
   if(!form.live.checked)return;
@@ -491,7 +488,6 @@ if($('#jn-rows')){
    while(rows.children.length>250)rows.lastElementChild.remove();
   }catch{}
  });
- setInterval(refreshPanels,10000);
 }
 
 // 7b. Living Vertical Intelligence UI (Hero 30s toggle, Feed filters, Liquid depth sync, Reading bar, Entities filter, Copy MD & Story Q&A)

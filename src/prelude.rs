@@ -6,7 +6,6 @@ pub(crate) use crate::profile::{LANG, NAME, PERSONA, TAGLINE, TAGLINE_LINES};
 pub(crate) use crate::store::{
     Article, Block, Correction, Evidence, Perspective, Source, Story, StoryUpdate, archive, cut,
     db, digest, esc, find_article, find_article_by_slug, flush_pageviews, record_pageview,
-    replace_issue,
 };
 pub(crate) use crate::{cms, delivery, i18n, journal, memory, net, og, ops, profile, pulse, voice};
 pub(crate) use anyhow::{Context, Result, bail, ensure};

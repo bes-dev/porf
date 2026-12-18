@@ -145,7 +145,28 @@ pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
     };
     let cur_slug = article.effective_slug();
     let cur_status = cms::normalize_status(&article.status);
+    let cur_fmt = article.effective_format();
+    let cur_sig = cms::normalize_significance(article.significance);
+    let tldr_esc = esc(&article.tldr.join("\n"));
+    let ents_esc = esc(
+        &cms::get_article_entities(id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| e.name)
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    let fmt_opts: String = [("signal", "Сигнал"), ("story", "Живой сюжет"), ("deep", "Глубокий разбор")]
+        .iter()
+        .map(|(k, lbl)| {
+            format!(
+                r#"<option value="{k}"{}>{lbl}</option>"#,
+                if *k == cur_fmt { " selected" } else { "" }
+            )
+        })
+        .collect();
     let preview_url = format!("/preview/{}/{}", esc(id), cms::preview_token(id));
+    let nav = cms_admin::cms_nav_bar("");
     let status_opts: String = cms::VALID_STATUSES
         .iter()
         .map(|st| {
@@ -163,31 +184,34 @@ pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
       <span class="mc-badge is-muted">{cur_status}</span>
     </div>
     <div class="mc-head-actions">
-      <a class="cab-jump" href="/a/{slug_esc}">← К статье (/a/{slug_esc})</a>
+      <a class="cab-jump" href="/a/{slug_esc}">← К сюжету (/a/{slug_esc})</a>
       <a class="cab-jump" href="{preview_url}" target="_blank">Предпросмотр ↗</a>
-      <a class="cab-jump" href="/desk/media" target="_blank">Медиатека</a>
-      <a class="cab-jump" href="/desk/taxonomy" target="_blank">Таксономия</a>
-      <a class="cab-jump" href="/desk">Центр управления</a>
     </div>
   </header>
-  <output id="mc-toast" class="mc-toast" role="status"></output>
+  {nav}
+  <output id="signal" class="mc-toast" role="status"></output>
   <section class="cab-card">
     <form id="edit-article-form" action="/desk/edit/{id_esc}" class="cab-form">
       <label>Заголовок</label>
       <input name="title" required maxlength="240" value="{title_esc}">
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+      <div class="ed-grid-3">
         <div><label>ЧПУ-слаг (/a/slug · авто 301)</label><input name="slug" maxlength="100" value="{slug_esc}"></div>
         <div><label>Статус публикации</label><select name="status">{status_opts}</select></div>
         <div><label>Отложенная публикация</label><input name="publish_at" maxlength="32" value="{pub_at_esc}" placeholder="2026-12-18T09:00"></div>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+      <div class="ed-grid-3">
+        <div><label>Формат</label><select name="format">{fmt_opts}</select></div>
+        <div><label>Значимость (0.0–10.0)</label><input name="significance" type="number" step="0.1" min="0" max="10" value="{cur_sig:.1}"></div>
+        <div><label>Сущности (через запятую)</label><input name="entities_csv" maxlength="240" value="{ents_esc}" placeholder="OpenAI, MCP, vLLM"></div>
+      </div>
+      <div class="ed-grid-3">
         <div><label>Рубрика</label><input name="section" required maxlength="100" value="{sec_esc}"></div>
         <div><label>Серия / спецпроект</label><select name="series_slug">{ser_opts}</select></div>
-        <div><label>Автор / персона</label><select name="author_slug">{au_opts}</select></div>
+        <div><label>Автор / редакция</label><select name="author_slug">{au_opts}</select></div>
       </div>
-      <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px;align-items:end">
+      <div class="ed-grid-2">
         <div><label>Теги (через запятую)</label><input name="tags_csv" maxlength="240" value="{tags_esc}" placeholder="AI Agents, Безопасность, Rust"></div>
-        <label style="display:flex;align-items:center;gap:8px;padding-bottom:8px"><input type="checkbox" name="pinned" value="1"{pinned_chk} style="width:auto"> Закрепить (Pinned)</label>
+        <label class="ed-chk-inline"><input type="checkbox" name="pinned" value="1"{pinned_chk}> Закрепить на главной (Pinned)</label>
       </div>
       <label>Обложка статьи (ID из Медиатеки или /media/ID)</label>
       <input name="hero_media" maxlength="200" value="{hero_esc}" placeholder="Например: a1b2c3d4...">
@@ -197,7 +221,9 @@ pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
       </details>
       <label>Лид</label>
       <textarea name="lead" rows="2" required maxlength="600">{lead_esc}</textarea>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <label>Тезисы «30 секунд» (по одному тезису на строку)</label>
+      <textarea name="tldr_lines" rows="3" maxlength="1600" placeholder="Главный факт №1&#10;Главный факт №2&#10;Инженерный вывод">{tldr_esc}</textarea>
+      <div class="ed-grid-2">
         <div><label>SEO Title</label><input name="seo_title" maxlength="240" value="{seo_t_esc}"></div>
         <div><label>SEO Description</label><input name="seo_description" maxlength="320" value="{seo_d_esc}"></div>
       </div>
@@ -205,15 +231,15 @@ pub(super) fn edit_article_page(id: &str) -> Result<Html<String>> {
         <label>Секции сюжета (визуальный редактор — правки обучают стиль редакции)</label>
         <button type="button" class="btn-sm" id="add-block-btn">+ Добавить секцию</button>
       </div>
-      <div style="display:grid;grid-template-columns:1.15fr 0.85fr;gap:14px;align-items:start">
+      <div class="ed-split">
         <div>
           <div id="visual-blocks" class="block-editor-list"></div>
           <details style="margin-top:10px">
             <summary style="cursor:pointer;font-size:12.5px;color:var(--muted)">Расширенный режим (сырой JSON блоков)</summary>
-            <textarea id="blocks-ta" name="blocks_json" class="code-ta" rows="16" spellcheck="false" required style="margin-top:6px">{blocks_esc}</textarea>
+            <textarea id="blocks-ta" name="blocks_json" class="code-ta" rows="16" spellcheck="false" style="margin-top:6px">{blocks_esc}</textarea>
           </details>
         </div>
-        <div id="live-preview" class="box" style="margin:0;max-height:560px;overflow:auto;font-size:14px"></div>
+        <div id="live-preview" class="box" style="margin:0;max-height:580px;overflow:auto;font-size:14px"></div>
       </div>
       <label>Пометка об исправлении (необязательно — будет видна читателям как прозрачный changelog)</label>
       <input name="correction" maxlength="400" placeholder="Например: Уточнена формулировка в абзаце 3 по данным первоисточника">
@@ -266,9 +292,21 @@ const EDIT_PREVIEW_JS: &str = r###"<script>
     ['update','Обновление (update)'],
     ['text','Текст (text)'],
     ['quote','Цитата (quote)'],
+    ['info','Справка (info)'],
+    ['warning','Внимание (warning)'],
+    ['tldr','Коротко (tldr)'],
     ['code','Код (code)'],
-    ['image','Картинка (image)']
+    ['image','Картинка (image)'],
+    ['table','Таблица (table)'],
+    ['chart','График (chart)']
   ];
+  const SF_LABELS = {
+    news:['ЧТО ПРОИЗОШЛО · ФАКТЫ','sf-news'],
+    view:['АНАЛИЗ РЕДАКЦИИ','sf-view'],
+    opposite:['ДРУГОЙ РАКУРС','sf-opposite'],
+    doubt:['ЗОНА СОМНЕНИЙ','sf-doubt'],
+    update:['ОБНОВЛЕНИЕ СЮЖЕТА','sf-update']
+  };
   let blocks = [];
   try { blocks = JSON.parse(ta.value); } catch { blocks = []; }
   function syncToTextarea(){
@@ -284,17 +322,32 @@ const EDIT_PREVIEW_JS: &str = r###"<script>
       const bar = document.createElement('div');
       bar.className = 'block-editor-bar';
       const sel = document.createElement('select');
+      const curK = b.kind || 'text';
+      let matched = false;
       for(const [k, lbl] of KINDS){
         const o = document.createElement('option');
         o.value = k; o.textContent = lbl;
-        if((b.kind||'text') === k) o.selected = true;
+        if(curK === k){ o.selected = true; matched = true; }
+        sel.appendChild(o);
+      }
+      if(!matched){
+        const o = document.createElement('option');
+        o.value = curK; o.textContent = curK; o.selected = true;
         sel.appendChild(o);
       }
       sel.onchange = () => { b.kind = sel.value; syncToTextarea(); };
       const hd = document.createElement('input');
-      hd.placeholder = 'Подзаголовок секции (необязательно)';
+      hd.placeholder = 'Подзаголовок секции';
       hd.value = b.heading || '';
       hd.oninput = () => { b.heading = hd.value; syncToTextarea(); };
+      const rf = document.createElement('input');
+      rf.placeholder = 'Сноски (1, 2)';
+      rf.style.maxWidth = '115px';
+      rf.value = (b.refs || []).join(', ');
+      rf.oninput = () => {
+        b.refs = rf.value.split(/[,\s]+/).map(x=>parseInt(x,10)).filter(n=>n>0);
+        syncToTextarea();
+      };
       const up = document.createElement('button');
       up.type = 'button'; up.className = 'btn-sm'; up.textContent = '↑';
       up.disabled = idx === 0;
@@ -307,7 +360,7 @@ const EDIT_PREVIEW_JS: &str = r###"<script>
       rm.type = 'button'; rm.className = 'btn-sm'; rm.textContent = '×';
       rm.disabled = blocks.length <= 1;
       rm.onclick = () => { blocks.splice(idx, 1); syncToTextarea(); renderVisual(); };
-      bar.append(sel, hd, up, dn, rm);
+      bar.append(sel, hd, rf, up, dn, rm);
       const txt = document.createElement('textarea');
       txt.rows = Math.max(3, Math.min(10, Math.ceil((b.text||'').length / 72)));
       txt.value = b.text || '';
@@ -329,14 +382,19 @@ const EDIT_PREVIEW_JS: &str = r###"<script>
       const l = document.querySelector('[name=lead]').value;
       let h = '<h3 style="margin-top:0">' + esc(t) + '</h3><p><em>' + esc(l) + '</em></p>';
       for (const b of parsed) {
+        const refs = (b.refs||[]).map(n => ' <sup style="color:var(--accent)">['+n+']</sup>').join('');
         if (b.heading) h += '<h4>' + esc(b.heading) + '</h4>';
-        if (b.kind === 'image') h += '<figure><img src="' + esc(b.text) + '" style="max-width:100%;border-radius:4px"/></figure>';
+        if (SF_LABELS[b.kind]) {
+          const [lbl, cls] = SF_LABELS[b.kind];
+          h += '<div class="semaform-box '+cls+'"><div class="sf-head"><label>'+lbl+'</label></div><p>' + esc(b.text).replace(/\n/g,'<br>') + refs + '</p></div>';
+        } else if (b.kind === 'image') h += '<figure><img src="' + esc(b.text) + '" style="max-width:100%;border-radius:4px"/></figure>';
+        else if (b.kind === 'quote') h += '<blockquote><p>' + esc(b.text).replace(/\n/g,'<br>') + refs + '</p></blockquote>';
         else if (b.kind === 'code') h += '<pre><code>' + esc(b.text) + '</code></pre>';
-        else h += '<p>' + esc(b.text).replace(/\n/g,'<br>') + '</p>';
+        else h += '<p>' + esc(b.text).replace(/\n/g,'<br>') + refs + '</p>';
       }
       pv.innerHTML = h;
     } catch(e) {
-      pv.innerHTML = '<div style="color:#b91c1c">Ошибка JSON: ' + esc(e.message) + '</div>';
+      pv.innerHTML = '<div style="color:var(--live)">Ошибка JSON: ' + esc(e.message) + '</div>';
     }
   }
   window.insertMediaBlock = function(id, alt){
@@ -362,6 +420,14 @@ pub(super) struct EditArticleForm {
     slug: String,
     #[serde(default)]
     status: String,
+    #[serde(default)]
+    format: String,
+    #[serde(default)]
+    significance: String,
+    #[serde(default)]
+    tldr_lines: String,
+    #[serde(default)]
+    entities_csv: String,
     #[serde(default)]
     publish_at: String,
     #[serde(default)]
@@ -416,13 +482,10 @@ pub(super) async fn save_article_edit(
         )
             .into_response();
     }
-    let Ok(Some((num, mut issue, prev_art))) = find_article(&id) else {
+    let Ok(Some((num, issue, mut a))) = find_article(&id) else {
         return (StatusCode::NOT_FOUND, "Статья не найдена").into_response();
     };
-    let Ok(old_raw) = serde_json::to_string(&issue) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let old_slug = prev_art.effective_slug();
+    let old_slug = a.effective_slug();
     let new_slug = if f.slug.trim().is_empty() {
         cms::slugify(title)
     } else {
@@ -430,9 +493,9 @@ pub(super) async fn save_article_edit(
     };
     let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
     if let Ok(d) = db() {
-        let _ = cms::save_revision(&d, num, &prev_art, f.correction.trim());
+        let _ = cms::save_revision(&d, num, &a, f.correction.trim());
     }
-    let prev_body_text = prev_art
+    let prev_body_text = a
         .story
         .blocks
         .iter()
@@ -444,29 +507,43 @@ pub(super) async fn save_article_edit(
         .map(|b| b.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
-    let prev_title = prev_art.story.title.clone();
-    if let Some(a) = issue.articles.iter_mut().find(|a| a.id == id) {
-        a.story.title = title.to_owned();
-        a.story.lead = lead.to_owned();
-        a.section = section.to_owned();
-        a.slug = new_slug.clone();
-        a.status = cms::normalize_status(&f.status).to_owned();
-        a.publish_at = f.publish_at.trim().to_owned();
-        a.hero_media = f.hero_media.trim().to_owned();
-        a.seo_title = f.seo_title.trim().to_owned();
-        a.seo_description = f.seo_description.trim().to_owned();
-        a.story.blocks = blocks;
-        a.updated_at = now_str.clone();
-        let note = f.correction.trim();
-        if !note.is_empty() {
-            a.corrections.push(Correction {
-                at: now_str,
-                note: note.to_owned(),
-            });
-        }
+    let prev_title = a.story.title.clone();
+    a.story.title = title.to_owned();
+    a.story.lead = lead.to_owned();
+    a.section = section.to_owned();
+    a.slug = new_slug.clone();
+    a.status = cms::normalize_status(&f.status).to_owned();
+    if !f.format.trim().is_empty() {
+        a.format = cms::normalize_format(&f.format, !a.updates.is_empty()).to_owned();
     }
-    match replace_issue(num, &old_raw, &issue) {
-        Ok(()) => {
+    if let Ok(sig) = f.significance.trim().parse::<f64>() {
+        a.significance = cms::normalize_significance(sig);
+    }
+    let tldr: Vec<String> = f
+        .tldr_lines
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if !tldr.is_empty() || !f.tldr_lines.is_empty() {
+        a.tldr = tldr;
+    }
+    a.publish_at = f.publish_at.trim().to_owned();
+    a.hero_media = f.hero_media.trim().to_owned();
+    a.seo_title = f.seo_title.trim().to_owned();
+    a.seo_description = f.seo_description.trim().to_owned();
+    a.story.blocks = blocks;
+    a.updated_at = now_str.clone();
+    let note = f.correction.trim();
+    if !note.is_empty() {
+        a.corrections.push(Correction {
+            at: now_str,
+            note: note.to_owned(),
+        });
+    }
+    match crate::store::save_single_article(&issue.date, &a) {
+        Ok(_) => {
             let before_snap = format!("{prev_title}\n\n{prev_body_text}");
             let after_snap = format!("{title}\n\n{new_body_text}");
             let _ = cms::record_taste_diff(&id, &before_snap, &after_snap, "");
@@ -477,6 +554,16 @@ pub(super) async fn save_article_edit(
                 !f.pinned.is_empty(),
                 &f.tags_csv,
             );
+            let ents: Vec<String> = f
+                .entities_csv
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if !ents.is_empty() {
+                let _ = cms::link_article_entities(&id, &ents);
+            }
             if !old_slug.is_empty() && old_slug != new_slug {
                 let _ = cms::add_redirect(
                     &format!("/a/{old_slug}"),
@@ -485,7 +572,7 @@ pub(super) async fn save_article_edit(
                     "Авторедирект при смене слага",
                 );
             }
-            info!("desk", "Отредактирована статья {id} в выпуске №{num}");
+            info!("desk", "Отредактирован сюжет {id}");
             "Правки сохранены, таксономия и ревизия записаны, поиск обновлён".into_response()
         }
         Err(e) => (

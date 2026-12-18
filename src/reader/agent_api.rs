@@ -58,7 +58,7 @@ pub(super) async fn api_v1_openapi() -> Response {
         "info": {
             "title": format!("{} · PorfCMS Agent Publishing API", profile::get().name),
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "Agent-Native Publishing API (mirroring the 31-tool Publishing MCP at POST /mcp/publish). Authenticate with Authorization: Bearer <scoped_token>."
+            "description": "Agent-Native Publishing API (mirroring the 39-tool Publishing MCP at POST /mcp/publish). Authenticate with Authorization: Bearer <scoped_token>."
         },
         "servers": [{ "url": base }],
         "components": {
@@ -72,7 +72,7 @@ pub(super) async fn api_v1_openapi() -> Response {
             "/llms-full.txt": { "get": { "summary": "AI-readable full text of recent published articles" } },
             "/a/{slug}.md": { "get": { "summary": "Pure Markdown story with YAML frontmatter and verbatim sources (alias /s/{slug}.md)" } },
             "/mcp/read": { "post": { "summary": "Public read-only Reader MCP (JSON-RPC 2.0) for external AI citation of verified Claims & Stories" } },
-            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (38 tools, RBAC & Epistemic Gatekeeper enforced)" } },
+            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (39 tools, RBAC & Epistemic Gatekeeper enforced)" } },
             "/api/v1/charter": { "get": { "summary": "Machine-readable vertical Domain Charter, autonomy policy & Taste Loop lessons" } },
             "/api/v1/claims": {
                 "get": { "summary": "Query the verified Claim Graph (?status=&entity=&q=&limit=30)" },
@@ -305,8 +305,17 @@ pub(super) struct V1PatchBlockBody {
 
 pub(super) async fn api_v1_patch_block(
     Route(id): Route<String>,
+    headers: axum::http::HeaderMap,
     axum::Json(body): axum::Json<V1PatchBlockBody>,
 ) -> Response {
+    let role = caller_role(&headers);
+    if !cms::role_can_publish(&role) {
+        return (
+            StatusCode::FORBIDDEN,
+            format!("Роль '{role}' не может изменять блоки существующей статьи"),
+        )
+            .into_response();
+    }
     match tokio::task::spawn_blocking(move || {
         cms::patch_article_block(
             &id,
@@ -341,9 +350,29 @@ pub(super) async fn api_v1_lint(axum::Json(article): axum::Json<Article>) -> Res
     }
 }
 
-pub(super) async fn api_v1_list_webhooks() -> Response {
+pub(super) async fn api_v1_list_webhooks(headers: axum::http::HeaderMap) -> Response {
+    let role = caller_role(&headers);
+    if role != "admin" {
+        return (StatusCode::FORBIDDEN, "Управление webhooks доступно только роли admin").into_response();
+    }
     match tokio::task::spawn_blocking(cms::list_webhooks).await {
-        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Ok(v)) => {
+            let redacted: Vec<serde_json::Value> = v
+                .into_iter()
+                .map(|w| {
+                    json!({
+                        "id": w.id,
+                        "label": w.label,
+                        "url": w.url,
+                        "events": w.events,
+                        "has_secret": !w.secret.trim().is_empty(),
+                        "active": w.active,
+                        "created_at": w.created_at
+                    })
+                })
+                .collect();
+            axum::Json(redacted).into_response()
+        }
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -357,13 +386,32 @@ pub(super) struct V1WebhookBody {
     secret: String,
 }
 
-pub(super) async fn api_v1_upsert_webhook(axum::Json(b): axum::Json<V1WebhookBody>) -> Response {
+pub(super) async fn api_v1_upsert_webhook(
+    headers: axum::http::HeaderMap,
+    axum::Json(b): axum::Json<V1WebhookBody>,
+) -> Response {
+    let role = caller_role(&headers);
+    if role != "admin" {
+        return (StatusCode::FORBIDDEN, "Управление webhooks доступно только роли admin").into_response();
+    }
     match tokio::task::spawn_blocking(move || {
         cms::upsert_webhook(&b.label, &b.url, &b.events, &b.secret)
     })
     .await
     {
-        Ok(Ok(v)) => (StatusCode::CREATED, axum::Json(v)).into_response(),
+        Ok(Ok(v)) => (
+            StatusCode::CREATED,
+            axum::Json(json!({
+                "id": v.id,
+                "label": v.label,
+                "url": v.url,
+                "events": v.events,
+                "has_secret": !v.secret.trim().is_empty(),
+                "active": v.active,
+                "created_at": v.created_at
+            })),
+        )
+            .into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -377,7 +425,18 @@ pub(super) struct V1BreakingBody {
     active: Option<bool>,
 }
 
-pub(super) async fn api_v1_set_breaking(axum::Json(b): axum::Json<V1BreakingBody>) -> Response {
+pub(super) async fn api_v1_set_breaking(
+    headers: axum::http::HeaderMap,
+    axum::Json(b): axum::Json<V1BreakingBody>,
+) -> Response {
+    let role = caller_role(&headers);
+    if role != "seismograph" && !cms::role_can_publish(&role) {
+        return (
+            StatusCode::FORBIDDEN,
+            format!("Роль '{role}' не может управлять баннером СРОЧНО"),
+        )
+            .into_response();
+    }
     let active = b.active.unwrap_or(!b.text.trim().is_empty());
     match tokio::task::spawn_blocking(move || cms::set_breaking_banner(&b.text, &b.url, active))
         .await
@@ -401,8 +460,17 @@ pub(super) struct V1StoryUpdateBody {
 
 pub(super) async fn api_v1_append_update(
     Route(id): Route<String>,
+    headers: axum::http::HeaderMap,
     axum::Json(b): axum::Json<V1StoryUpdateBody>,
 ) -> Response {
+    let role = caller_role(&headers);
+    if !cms::role_can_publish(&role) {
+        return (
+            StatusCode::FORBIDDEN,
+            format!("Роль '{role}' не может публиковать обновления Живого Сюжета"),
+        )
+            .into_response();
+    }
     match tokio::task::spawn_blocking(move || {
         cms::append_story_update(
             &id,

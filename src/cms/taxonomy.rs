@@ -77,7 +77,7 @@ pub fn ensure_ext_schema(d: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS articles_series ON articles(series_slug)",
         "CREATE INDEX IF NOT EXISTS articles_author ON articles(author_slug)",
         "ALTER TABLE subscribers ADD COLUMN topics TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE subscribers ADD COLUMN cadence TEXT NOT NULL DEFAULT 'issue'",
+        "ALTER TABLE subscribers ADD COLUMN cadence TEXT NOT NULL DEFAULT 'daily'",
     ] {
         let _ = d.execute(sql, []);
     }

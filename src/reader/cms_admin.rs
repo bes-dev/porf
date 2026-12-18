@@ -6,7 +6,7 @@
 
 use super::*;
 
-fn cms_nav_bar(active: &str) -> String {
+pub(super) fn cms_nav_bar(active: &str) -> String {
     let links = [
         ("/desk", "Центр"),
         ("/desk/frontpage", "Главная"),
@@ -15,8 +15,9 @@ fn cms_nav_bar(active: &str) -> String {
         ("/desk/pages", "Страницы"),
         ("/desk/redirects", "Редиректы"),
         ("/desk/newsletters", "Рассылки"),
-        ("/desk/webhooks", "Webhooks"),
+        ("/desk/webhooks", "Вебхуки"),
         ("/desk/access", "Доступ и аудит"),
+        ("/journal", "Логи"),
     ];
     let items: String = links
         .iter()
@@ -29,7 +30,7 @@ fn cms_nav_bar(active: &str) -> String {
             format!(r#"<a class="{cls}" href="{href}">{label}</a>"#)
         })
         .collect();
-    format!(r#"<div class="mc-head-actions" style="flex-wrap:wrap">{items}</div>"#)
+    format!(r#"<nav class="mc-head-actions cms-subnav" aria-label="Разделы кабинета">{items}</nav>"#)
 }
 
 // =============================== /desk/frontpage ===============================
@@ -48,9 +49,14 @@ pub(super) fn frontpage_page() -> Result<Html<String>> {
             } else {
                 ""
             };
+            let st_tag = if a.is_public() {
+                ""
+            } else {
+                " [черновик]"
+            };
             let _ = write!(
                 art_opts,
-                r#"<option value="{}"{sel}>{} · {} — {}</option>"#,
+                r#"<option value="{}"{sel}>{} · {} — {}{st_tag}</option>"#,
                 esc(&a.id),
                 esc(&iss.date),
                 esc(&a.section),
@@ -411,7 +417,7 @@ pub(super) fn newsletters_page() -> Result<Html<String>> {
     let mut active_cnt = 0usize;
     let mut pending_cnt = 0usize;
     if let Ok(mut st) = d.prepare(
-        "SELECT email,status,COALESCE(topics,''),COALESCE(cadence,'issue'),created_at
+        "SELECT email,status,COALESCE(topics,''),COALESCE(cadence,'daily'),created_at
          FROM subscribers ORDER BY created_at DESC LIMIT 100",
     ) {
         let rows = st.query_map([], |r| {
@@ -458,6 +464,12 @@ pub(super) fn newsletters_page() -> Result<Html<String>> {
     } else {
         "<p class=\"muted-sm\">Собранных брифингов пока нет — они формируются автоматически из опубликованных материалов.</p>".into()
     };
+    let can_send = !digests.is_empty() && active_cnt > 0;
+    let send_btn = if can_send {
+        r#"<form method="post" action="/desk/newsletters/send" style="display:inline" onsubmit="return confirm('Отправить брифинг всем активным подписчикам?')"><button class="btn-primary btn-sm">Отправить брифинг подписчикам</button></form>"#
+    } else {
+        r#"<button class="btn-sm" disabled title="Нужен хотя бы 1 брифинг и 1 активный подписчик">Отправить брифинг подписчикам</button>"#
+    };
     let nav = cms_nav_bar("/desk/newsletters");
     let body = format!(
         r###"<div class="cabinet">
@@ -468,7 +480,7 @@ pub(super) fn newsletters_page() -> Result<Html<String>> {
   <section class="cab-card">
     <div class="cab-card-head">
       <h3>Предпросмотр свежего брифинга</h3>
-      <form method="post" action="/desk/newsletters/send" style="display:inline"><button class="btn-primary btn-sm">Отправить брифинг подписчикам</button></form>
+      {send_btn}
     </div>
     {preview}
   </section>

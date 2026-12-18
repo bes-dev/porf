@@ -3,7 +3,6 @@
 #![recursion_limit = "256"]
 
 use anyhow::{Context, Result, bail};
-use std::fs;
 
 #[macro_use]
 mod journal;
@@ -31,7 +30,7 @@ mod voice;
 pub use config::{AlertsConfig, ServerConfig};
 pub(crate) use config::{Config, config};
 pub(crate) use store::{
-    Article, Block, Evidence, Issue, Story, archive, cut, db, digest, replace_issue,
+    Article, Block, Evidence, Issue, Story, archive, cut, db, digest,
 };
 pub use store::{esc, flush_pageviews};
 
@@ -67,21 +66,28 @@ async fn main() -> Result<()> {
             .unwrap_or("general");
         return presets::init(preset, force);
     }
-    fs::create_dir_all("var/jobs")?;
+    let cmd = args.first().map(String::as_str).unwrap_or("serve");
+    if matches!(cmd, "mcp-publish" | "acp")
+        && let Some(home) = args.get(1).filter(|a| !a.starts_with('-'))
+    {
+        std::env::set_current_dir(home)
+            .with_context(|| format!("Не удалось перейти в каталог {home}"))?;
+    }
     db()?;
     std::panic::set_hook(Box::new(|p| error!("panic", "{p}")));
 
-    match args.first().map(String::as_str).unwrap_or("serve") {
+    match cmd {
         "mcp-publish" => {
-            if let Some(home) = args.get(1) {
-                std::env::set_current_dir(home)?;
-            }
-            mcp::serve_publish_stdio().await?;
+            let role = args
+                .windows(2)
+                .find(|w| w[0] == "--role")
+                .map(|w| w[1].clone())
+                .or_else(|| std::env::var("PORF_MCP_ROLE").ok())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "editor".into());
+            mcp::serve_publish_stdio_as(&role).await?;
         }
         "acp" => {
-            if let Some(home) = args.get(1) {
-                std::env::set_current_dir(home)?;
-            }
             mcp::serve_acp_stdio().await?;
         }
         "backup" => {

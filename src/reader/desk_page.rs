@@ -167,10 +167,27 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
 
     let (voice_md, examples_md) = voice::style_files();
     let feedback_rows = memory::list_feedback(20).unwrap_or_default();
+    let taste_diffs = cms::list_taste_diffs(12).unwrap_or_default();
     let mut fb_html = String::new();
-    if feedback_rows.is_empty() {
+    if !taste_diffs.is_empty() {
+        fb_html.push_str(r#"<div class="taste-rules">"#);
+        for td in &taste_diffs {
+            let text = if !td.extracted_rule.trim().is_empty() {
+                format!("Правило: {}", td.extracted_rule)
+            } else {
+                format!("Правка сюжета {} ({})", td.story_id, pulse::datetime(td.created_at))
+            };
+            let _ = write!(
+                fb_html,
+                r#"<div class="fb-row"><div><span class="fb-tag">Taste Diff</span><p>{}</p></div></div>"#,
+                esc(&text),
+            );
+        }
+        fb_html.push_str("</div>");
+    }
+    if feedback_rows.is_empty() && taste_diffs.is_empty() {
         fb_html.push_str(
-            r#"<p class="muted-sm">Пока нет записей. На странице любой статьи нажимайте «✦ В эталоны стиля» или «⚑ Урок по стилю» — агенты получают их через <code>porf_editorial_context</code>.</p>"#,
+            r#"<p class="muted-sm">Пока нет записей. Редактируйте сюжеты в визуальном редакторе или нажимайте «В эталоны стиля» на статье — агенты получают эти уроки автоматически.</p>"#,
         );
     } else {
         for item in feedback_rows {
@@ -251,6 +268,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     let examples_esc = esc(&examples_md);
     let config_esc = esc(&fs::read_to_string("magazine.toml").unwrap_or_default());
     let queue_total = review_cnt + draft_cnt + sched_cnt;
+    let nav = cms_admin::cms_nav_bar("/desk");
 
     let body = format!(
         r#"<div class="cabinet mc-root" data-scheduled="{scheduled}" data-paused="{paused}">
@@ -263,15 +281,9 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
       <button type="button" class="btn-primary" id="mc-open-inv">+ Заказать материал</button>
       <button type="button" class="btn-ghost" id="mc-build-btn">Собрать дайджест</button>
       <button type="button" class="btn-ghost" data-control="{toggle_action}">{toggle_label}</button>
-      <a class="cab-jump" href="/desk/frontpage">Главная</a>
-      <a class="cab-jump" href="/desk/taxonomy">Таксономия</a>
-      <a class="cab-jump" href="/desk/media">Медиа</a>
-      <a class="cab-jump" href="/desk/newsletters">Рассылки</a>
-      <a class="cab-jump" href="/desk/webhooks">Вебхуки</a>
-      <a class="cab-jump" href="/desk/access">Доступ</a>
-      <a class="cab-jump" href="/journal">Логи ↗</a>
     </div>
   </header>
+  {nav}
 
   <output id="signal" class="mc-toast" role="status"></output>
 
@@ -316,13 +328,11 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
     </div>
   </section>
 
-  <nav class="cab-tabs mc-tabs" role="tablist">
+  <nav class="cab-tabs mc-tabs" role="group" aria-label="Вкладки центра управления">
     <button class="cab-tab" data-cab="overview" aria-pressed="true">Очередь и процессы</button>
     <button class="cab-tab" data-cab="sources" aria-pressed="false">Наблюдаемость и API</button>
     <button class="cab-tab" data-cab="editorial" aria-pressed="false">Стиль и редакция</button>
     <button class="cab-tab" data-cab="config" aria-pressed="false">Конфигурация</button>
-    <a class="cab-tab" href="/desk/pages" style="text-decoration:none">Страницы ↗</a>
-    <a class="cab-tab" href="/desk/redirects" style="text-decoration:none">Редиректы ↗</a>
   </nav>
 
   <div class="cab-main">
@@ -340,7 +350,7 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
           <div class="cab-card" style="margin-top:16px">
             <div class="cab-card-head">
               <h3>Редакция Millwright (живые заказы и запуски)</h3>
-              <a class="btn-sm" href="http://127.0.0.1:7420" target="_blank" rel="noreferrer">Mission Control ↗</a>
+              <a class="btn-sm" id="mc-mw-link" href="/desk/webhooks">Mission Control ↗</a>
             </div>
             <div id="mc-millwright-box" class="muted-sm">Подключаемся к Millwright…</div>
           </div>
@@ -483,7 +493,6 @@ pub(super) async fn approve_article(Route(id): Route<String>) -> Response {
 #[serde(default)]
 pub(super) struct StyleFilesForm {
     voice: String,
-    porfiry: String,
     examples: String,
 }
 
@@ -557,11 +566,7 @@ fn confined_path(rel: &str) -> Result<std::path::PathBuf> {
 }
 
 pub(super) async fn save_style_files(Form(f): Form<StyleFilesForm>) -> Response {
-    let voice_text = if !f.voice.trim().is_empty() {
-        &f.voice
-    } else {
-        &f.porfiry
-    };
+    let voice_text = &f.voice;
     if voice_text.trim().is_empty() || f.examples.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "Файлы стиля не могут быть пустыми").into_response();
     }

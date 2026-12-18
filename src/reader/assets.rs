@@ -187,7 +187,7 @@ pub(super) async fn subscribe_email(Form(f): Form<SubscribeForm>) -> Response {
 
 pub(super) async fn confirm_subscribe(Route(token): Route<String>) -> Response {
     let msg = match delivery::confirm_subscription(&token) {
-        Ok(true) => "Подписка подтверждена! Вы будете получать новые выпуски.",
+        Ok(true) => "Подписка подтверждена! Вы будете получать утренние брифинги.",
         Ok(false) => "Ссылка подтверждения уже использована или недействительна.",
         Err(_) => "Не удалось подтвердить подписку.",
     };
@@ -204,7 +204,7 @@ pub(super) async fn unsubscribe_confirm_page(Route(token): Route<String>) -> Res
     shell(
         "Отписка",
         format!(
-            r#"<div class="cabinet"><section class="cab-card"><h3>Отписка от рассылки {NAME}</h3><p style="margin:10px 0">Нажмите кнопку ниже, чтобы подтвердить отписку от почтовых выпусков.</p><form method="post" action="/unsubscribe/{}"><button class="btn-primary">Подтвердить отписку</button></form></section></div>"#,
+            r#"<div class="cabinet"><section class="cab-card"><h3>Отписка от рассылки {NAME}</h3><p style="margin:10px 0">Нажмите кнопку ниже, чтобы подтвердить отписку от рассылки брифингов.</p><form method="post" action="/unsubscribe/{}"><button class="btn-primary">Подтвердить отписку</button></form></section></div>"#,
             esc(&token)
         ),
     )
@@ -213,7 +213,7 @@ pub(super) async fn unsubscribe_confirm_page(Route(token): Route<String>) -> Res
 
 pub(super) async fn unsubscribe_email_post(Route(token): Route<String>) -> Response {
     let msg = match delivery::unsubscribe(&token) {
-        Ok(true) => "Вы успешно отписались от почтовых выпусков.",
+        Ok(true) => "Вы успешно отписались от рассылки брифингов.",
         Ok(false) => "Подписка уже отменена или ссылка недействительна.",
         Err(_) => "Не удалось обработать запрос отписки.",
     };

@@ -227,7 +227,7 @@ pub(super) fn entities_index_page() -> Result<Html<String>> {
     } else {
         s.push_str(
             r#"<div class="ent-directory-bar">
-  <div class="feed-tabs" id="ent-kind-tabs">
+  <div class="feed-tabs" id="ent-kind-tabs" role="group" aria-label="Фильтр типа сущностей">
     <button type="button" class="feed-tab" data-ent-kind="all" aria-pressed="true">Все</button>
     <button type="button" class="feed-tab" data-ent-kind="company" aria-pressed="false">Компании</button>
     <button type="button" class="feed-tab" data-ent-kind="model" aria-pressed="false">Модели</button>
@@ -241,14 +241,18 @@ pub(super) fn entities_index_page() -> Result<Html<String>> {
 <div class="ent-grid" id="ent-grid">"#,
         );
         for e in &entities {
+            let cnt_label = if e.count == 0 {
+                "Под наблюдением".to_owned()
+            } else {
+                i18n::plural(e.count, ["сюжет", "сюжета", "сюжетов"])
+            };
             let _ = write!(
                 s,
-                r#"<a class="ent-card" data-kind="{}" data-name="{}" href="/entity/{}"><div class="ent-card-head"><span class="fmt-pill fmt-deep">{}</span><span>{}</span></div><h3>{}</h3><p>{}</p></a>"#,
+                r#"<a class="ent-card" data-kind="{}" data-name="{}" href="/entity/{}"><div class="ent-card-head"><span class="fmt-pill fmt-deep">{}</span><span>{cnt_label}</span></div><h3>{}</h3><p>{}</p></a>"#,
                 esc(&e.kind),
                 esc(&e.name.to_lowercase()),
                 esc(&e.slug),
                 entity_kind_ru(&e.kind),
-                i18n::plural(e.count, ["сюжет", "сюжета", "сюжетов"]),
                 esc(&e.name),
                 esc(&cut(&e.summary, 130)),
             );
@@ -267,7 +271,13 @@ pub(super) fn entity_page(slug: &str) -> Result<Html<String>> {
         .unwrap_or_default()
         .into_iter()
         .filter(|w| {
-            w.title.to_lowercase().contains(&name_low) || w.text.to_lowercase().contains(&name_low)
+            let hay = format!("{} {}", w.title, w.text).to_lowercase();
+            if name_low.len() <= 4 {
+                hay.split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word == name_low)
+            } else {
+                hay.contains(&name_low)
+            }
         })
         .take(12)
         .collect();
@@ -430,13 +440,14 @@ pub(super) fn digest_page(slug: &str) -> Result<Html<String>> {
 fn source_type_ru(kind: &str) -> &'static str {
     match kind {
         "official_blog" => "Официальный блог",
-        "github_release" | "repo" => "Релиз GitHub",
+        "release" | "github_release" | "repo" => "Релиз",
         "paper" | "arxiv" => "Научная статья",
         "docs" => "Документация",
         "postmortem" => "Постмортем",
+        "filing" => "Документ / Регулятор",
         "advisory" | "security" => "Бюллетень безопасности",
         "benchmark" => "Бенчмарк",
-        "news" => "Публикация СМИ",
+        "media" | "news" => "Публикация СМИ",
         _ => "Первоисточник",
     }
 }
@@ -606,7 +617,7 @@ pub(super) fn charter_page() -> Result<Html<String>> {
     <div class="box"><label>ЧТО МЫ СОЗНАТЕЛЬНО ИГНОРИРУЕМ</label><ul>{scope_li}</ul></div>
   </div>
   <section style="margin-top:24px"><h3>Ключевые сущности под наблюдением</h3><div class="entity-index">{ent_links}</div></section>
-  <p class="muted-sm" style="margin-top:28px;border-top:1px solid var(--hair);padding-top:12px">Открытые машиночитаемые интерфейсы издания: <a href="/llms.txt">/llms.txt</a> · <a href="/feed.xml">RSS</a> · <a href="/feed.json">JSON Feed</a> · <a href="/api/v1/charter">JSON Charter</a>.</p>
+  <p class="muted-sm" style="margin-top:28px;border-top:1px solid var(--line);padding-top:12px">Открытые машиночитаемые интерфейсы издания: <a href="/llms.txt">/llms.txt</a> · <a href="/feed.xml">RSS</a> · <a href="/feed.json">JSON Feed</a> · <a href="/api/v1/charter">JSON Charter</a>.</p>
 </article>"#,
         esc(&prof.name),
         esc(&niche),

@@ -121,6 +121,11 @@ pub fn cleanup() {
             }
         }
     }
+    // Wire retention policy: keep latest 30 days so /pulse and DB stay fast.
+    if let Ok(d) = db() {
+        let cutoff = Local::now().timestamp() - 30 * 86400;
+        let _ = d.execute("DELETE FROM wire WHERE at < ?", [cutoff]);
+    }
 }
 pub fn lock(name: &str) -> Result<fs::File> {
     let f = fs::File::create(format!("var/{name}.lock"))?;
