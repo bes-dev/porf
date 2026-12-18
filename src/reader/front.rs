@@ -1,5 +1,5 @@
 use super::*;
-use pulse::{Item, datetime};
+use pulse::datetime;
 
 fn clean_excerpt(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -46,168 +46,28 @@ fn relative_time(at: i64, now: i64) -> String {
     }
 }
 
-fn source_dot(source: &str, kind: &str) -> &'static str {
-    let lower = source.to_lowercase();
-    if kind == "note" {
-        "dot-me"
-    } else if kind == "essay" {
-        "dot-essay"
-    } else if lower.contains("hacker news") {
-        "dot-hn"
-    } else if lower.contains("lobste") {
-        "dot-lob"
-    } else if kind == "release" || lower.contains('/') {
-        "dot-gh"
-    } else if kind == "paper" || lower.contains("arxiv") || lower.contains("huggingface") {
-        "dot-paper"
-    } else if lower.contains("openai") || lower.contains("deepmind") || lower.contains("anthropic")
-    {
-        "dot-lab"
-    } else {
-        "dot-news"
-    }
-}
-
 fn kind_label(kind: &str) -> &'static str {
     match kind {
         "release" => "Релиз",
         "paper" => "Наука",
         "note" => "Заметка",
-        "essay" => "Эссе",
+        "seismo" => "Seismograph",
         _ => "Новость",
     }
 }
 
-/// Deduplicates noisy CI/nightly releases (e.g. llama.cpp b13390..b13380) to at most 1 per repo.
-fn curate_wire(items: Vec<Item>) -> Vec<Item> {
-    let mut seen_repos = HashSet::new();
-    let mut out = Vec::new();
-    for i in items {
-        if i.kind == "release" && !seen_repos.insert(i.source.clone()) {
-            continue;
-        }
-        out.push(i);
-    }
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_pulse_rail_item(
-    i: &Item,
-    sources_count: usize,
-    blindspot: Option<&str>,
-    now: i64,
-    tag_ids: &str,
-    liked: bool,
-    published_id: Option<&str>,
-    starred: bool,
-) -> String {
-    let dot = source_dot(&i.source, &i.kind);
-    let rel = relative_time(i.at, now);
-    let multi = if sources_count > 1 {
-        format!(r#"<span class="pr-multi">{sources_count} ист.</span>"#)
-    } else {
-        String::new()
-    };
-    let bs = blindspot
-        .map(|b| format!(r#"<span class="bs-tag">{}</span>"#, esc(b)))
-        .unwrap_or_default();
-
-    let headline = if i.url.is_empty() {
-        format!(r#"<span class="pr-title">{}</span>"#, esc(&i.title))
-    } else if i.url.starts_with('/') {
-        format!(
-            r#"<a class="pr-title" href="{}">{}</a>"#,
-            esc(&i.url),
-            esc(&i.title)
-        )
-    } else {
-        format!(
-            r#"<a class="pr-title" href="{}" target="_blank" rel="noreferrer">{}</a>"#,
-            esc(&i.url),
-            esc(&i.title)
-        )
-    };
-
-    let heart = if let Some(art_id) = published_id {
-        format!(r#"<a class="ss-act ss-pub" href="/read/{art_id}" title="В номере">✓</a>"#)
-    } else if i.kind != "essay" {
-        format!(
-            r#"<button class="ss-act" data-heart="{}" aria-pressed="{liked}" title="В еженедельный номер">{}</button>"#,
-            i.id,
-            if liked { "♥" } else { "♡" }
-        )
-    } else {
-        String::new()
-    };
-
-    let save = format!(
-        r#"<button class="ss-act" data-save="{}" aria-pressed="{starred}" title="На полку">{}</button>"#,
-        i.id,
-        if starred { "★" } else { "☆" }
-    );
-
-    let dig = if i.kind != "essay" {
-        format!(
-            r#"<button class="ss-act ss-dig" data-dig="{}" title="Отправить в редакцию">→</button>"#,
-            i.id
-        )
-    } else {
-        String::new()
-    };
-
-    let del = if i.kind == "note" {
-        format!(
-            r#"<button class="ss-act ss-del" data-del-note="{}" title="Удалить заметку">×</button>"#,
-            i.id
-        )
-    } else {
-        String::new()
-    };
-
-    format!(
-        r#"<div class="ss-entry pr-item" data-id="{}" data-kind="{}" data-tags="{tag_ids}" data-liked="{liked}" data-stamp="{}">
-  <div class="pr-top">
-    <span class="pr-src"><time title="{}">{rel}</time><span class="dot {dot}"></span><b>{}</b>{multi}{bs}</span>
-    <span class="ss-actions">{heart}{save}{dig}{del}</span>
-  </div>
-  {headline}
-</div>"#,
-        i.id,
-        esc(&i.kind),
-        i.at,
-        datetime(i.at),
-        esc(&i.source)
-    )
-}
-
 pub(super) fn home() -> Result<Html<String>> {
-    let d = db()?;
     let c = config()?;
     let now = pulse::now();
     let today = Local::now().date_naive().to_string();
-    let likes = pulse::likes().unwrap_or_default();
-    let raw_wire = pulse::unique(pulse::items(now - 14 * 86400, now + 60).unwrap_or_default());
-    let wire_items: Vec<(Item, usize, Option<String>)> = curate_wire(raw_wire)
-        .into_iter()
-        .map(|i| (i, 1, None))
-        .collect();
-    let latest_stamp = wire_items.first().map(|(i, _, _)| i.at).unwrap_or(0);
-
-    let starred_ids: HashSet<String> = d
-        .prepare("SELECT id FROM marks WHERE star=1")?
-        .query_map([], |r| r.get(0))?
-        .filter_map(|r| r.ok())
-        .collect();
-
-    let topic_keys: Vec<String> = c
-        .pulse
-        .as_ref()
-        .map(|p| p.topics.keys().cloned().collect())
-        .unwrap_or_default();
+    let wire_count = pulse::items(now - 14 * 86400, now + 60)
+        .unwrap_or_default()
+        .len();
+    let seismo_signals = pulse::recent_signals(5, false).unwrap_or_default();
 
     let stream = cms::list_public_stream(36).unwrap_or_default();
     let all_entities = cms::list_entities(12).unwrap_or_default();
+    let latest_digest = cms::list_digests(1).ok().and_then(|mut v| v.pop());
     let niche_label = if !c.domain.niche.trim().is_empty() {
         c.domain.niche.trim().to_owned()
     } else {
@@ -220,14 +80,14 @@ pub(super) fn home() -> Result<Html<String>> {
   <span class="dr-niche">{}</span>
   <div class="dr-stats"><span><b>{}</b> {}</span><span>·</span><span><b>{}</b> в Пульсе</span><span>·</span><span>{}</span></div>
 </div>
-<div class="front-stage" data-latest="{latest_stamp}">"#,
+<div class="front-stage">"#,
         esc(&niche_label),
         stream.len(),
         i18n::plural(stream.len(), ["сюжет", "сюжета", "сюжетов"])
             .split_whitespace()
             .last()
             .unwrap_or("сюжетов"),
-        wire_items.len(),
+        wire_count,
         day(&today),
     );
 
@@ -248,7 +108,6 @@ pub(super) fn home() -> Result<Html<String>> {
         )?;
     }
 
-    let mut hero_ids: HashSet<String> = HashSet::new();
     let curated_hero: Option<&cms::StreamEntry> = if !fp.hero_article_id.trim().is_empty() {
         stream
             .iter()
@@ -469,173 +328,87 @@ pub(super) fn home() -> Result<Html<String>> {
             }
             s.push_str("</div></section>");
         }
-    } else if !wire_items.is_empty() {
-        let lead = wire_items
-            .iter()
-            .find(|(i, _, _)| i.kind == "news" && i.text.chars().count() > 140)
-            .or_else(|| wire_items.first())
-            .map(|(i, _, _)| i)
-            .unwrap();
-        hero_ids.insert(lead.id.clone());
-
-        write!(
-            s,
-            r#"<a class="lead-split" href="{}" target="_blank" rel="noreferrer"><div class="lead-copy"><label>Из Пульса · {} · {}</label><h1>{}</h1><p>{}</p></div><div class="lead-art">{}</div></a>"#,
-            esc(&lead.url),
-            esc(&lead.source),
-            relative_time(lead.at, now),
-            esc(&lead.title),
-            snippet(&lead.text, 230),
-            art(0, &lead.id),
-        )?;
-
-        s.push_str(r#"<div class="sec-row">"#);
-        for want_kind in ["paper", "release", "news"] {
-            if let Some((item, _, _)) = wire_items
-                .iter()
-                .find(|(i, _, _)| i.kind == want_kind && !hero_ids.contains(&i.id))
-            {
-                hero_ids.insert(item.id.clone());
-                let ex = snippet(&item.text, 105);
-                let ex_html = if ex.is_empty() {
-                    String::new()
-                } else {
-                    format!("<p>{ex}</p>")
-                };
-                write!(
-                    s,
-                    r#"<a class="sec-card" href="{}" target="_blank" rel="noreferrer"><label>{} · {}</label><h3>{}</h3>{ex_html}</a>"#,
-                    esc(&item.url),
-                    kind_label(&item.kind),
-                    esc(&item.source),
-                    esc(&item.title),
-                )?;
-            }
-        }
-        s.push_str("</div>");
+    } else {
+        s.push_str(
+            r#"<section class="ed-empty-lead">
+  <label>Редакция на чистом листе</label>
+  <h1>Лента сюжетов готова к первым публикациям</h1>
+  <p>На главной полосе выходят только проверенные редакционные материалы: живые сюжеты, Semafor-разборы и подтверждённые сигналы по первоисточникам — без сырого потока RSS-ссылок.</p>
+  <div class="ed-empty-acts">
+    <a class="ed-read-link" href="/desk">Заказать первый сюжет в Кабинете →</a>
+    <a class="ed-text-btn" href="/pulse">Открыть радар Пульса</a>
+  </div>
+</section>"#,
+        );
     }
     s.push_str("</div>");
 
-    // ===== RIGHT ZONE: UNIFIED «ПУЛЬС» LIVE RAIL =====
-    s.push_str(r#"<aside class="pulse-rail" id="tweetstream">"#);
-    s.push_str(
-        r#"<div class="pr-head">
-  <a class="pr-brand" href="/pulse"><span class="ss-live"></span><span>Пульс</span><em id="wire-count"></em></a>
-  <div class="pr-tools">
-    <button id="toggle-composer" class="pr-icon" type="button" title="Добавить заметку">+</button>
-    <button id="home-refresh" class="pr-icon" type="button" title="Обновить Пульс">↻</button>
-  </div>
-</div>"#,
-    );
+    // ===== RIGHT ZONE: EDITORIAL SIDEBAR (Digest + High-Signal Radar + Domain Entities) =====
+    s.push_str(r#"<aside class="ed-sidebar" aria-label="Сводка редакции">"#);
 
-    for x in pulse::recent_signals(3, false)
-        .unwrap_or_default()
-        .iter()
-        .filter(|x| now - x.at < 2 * 86400)
-    {
-        write!(
+    // 1. Latest Morning / Weekly Digest
+    s.push_str(r#"<section class="sb-block"><div class="ed-kicker"><label>Дайджест</label><a href="/digests">Все ↗</a></div>"#);
+    if let Some(dig) = &latest_digest {
+        let _ = write!(
             s,
-            r#"<a class="pr-brief pr-signal" href="/pulse#headlines"><label>Seismograph</label><b>{}</b><p>{}</p></a>"#,
-            esc(&x.title),
-            esc(&x.detail)
-        )?;
+            r#"<a class="sb-digest" href="/digest/{}"><h3>{}</h3><p>{}</p><span>{} · Открыть →</span></a>"#,
+            esc(&dig.slug),
+            esc(&dig.title),
+            esc(&cut(&dig.intro, 150)),
+            i18n::plural(dig.article_ids.len(), ["сюжет", "сюжета", "сюжетов"]),
+        );
+    } else {
+        s.push_str(r#"<p class="sb-note">Утренний брифинг и срез недели собираются автоматически из опубликованных сюжетов без затрат LLM.</p>"#);
     }
+    s.push_str("</section>");
 
-    s.push_str(
-        r#"<form id="composer" class="pr-composer" action="/stream/post" hidden>
-  <textarea name="text" required maxlength="2000" placeholder="Ссылка, тезис или вопрос в Пульс…"></textarea>
-  <div class="ed-composer-bar">
-    <button type="submit" value="note">В ленту</button>
-    <button type="submit" value="like" class="ss-soft">♥ В номер</button>
-    <button type="submit" value="investigate" class="ss-primary">Разобрать</button>
-    <output id="composer-out"></output>
-  </div>
-</form>"#,
+    // 2. High-Signal Seismograph Radar (max 5 curated anomalies, full wire lives on /pulse)
+    let _ = write!(
+        s,
+        r#"<section class="sb-block"><div class="ed-kicker"><label>Радар Seismograph</label><a href="/pulse">Весь Пульс ({wire_count}) ↗</a></div>"#
     );
-
-    let mut feed_entries: Vec<(i64, Item, usize, Option<String>)> = wire_items
-        .iter()
-        .filter(|(i, _, _)| !hero_ids.contains(&i.id))
-        .take(100)
-        .cloned()
-        .map(|(i, cnt, bs)| (i.at, i, cnt, bs))
-        .collect();
-    feed_entries.sort_by_key(|a| std::cmp::Reverse(a.0));
-
-    // Unified Pulse Controls: Type Tabs + Topic Radar Chips (exact counts over rendered feed!) + Inline Search
-    s.push_str(
-        r#"<div class="pr-controls">
-  <div class="stream-tabs" role="tablist">
-    <button data-tab="all" aria-pressed="true">Всё</button>
-    <button data-tab="news" aria-pressed="false">Новости</button>
-    <button data-tab="release" aria-pressed="false">Релизы</button>
-    <button data-tab="paper" aria-pressed="false">Наука</button>
-    <button data-tab="mine" aria-pressed="false">♥</button>
-  </div>"#,
-    );
-
-    if let Some(p) = &c.pulse {
-        let mut ranked = Vec::new();
-        for (idx, name) in p.topics.keys().enumerate() {
-            let count = feed_entries
-                .iter()
-                .filter(|(_, i, _, _)| pulse::tags(i, p).contains(&name.as_str()))
-                .count();
-            if count > 0 {
-                ranked.push((count, idx, name));
-            }
-        }
-        ranked.sort_by_key(|x| std::cmp::Reverse(x.0));
-        if !ranked.is_empty() {
-            s.push_str(r#"<div class="pr-topics" aria-label="Темы Пульса">"#);
-            for (cnt, idx, name) in ranked.into_iter().take(6) {
-                write!(
-                    s,
-                    r#"<button class="pr-chip" data-topic-filter="{idx}" aria-pressed="false">{} <span>{cnt}</span></button>"#,
-                    esc(name)
-                )?;
-            }
-            s.push_str("</div>");
+    if seismo_signals.is_empty() {
+        s.push_str(r#"<p class="sb-note">Критичных аномалий за последние сутки не зафиксировано. Полная лента источников доступна в Пульсе.</p>"#);
+    } else {
+        for x in &seismo_signals {
+            let href = if x.url.trim().is_empty() {
+                "/pulse#headlines"
+            } else {
+                x.url.trim()
+            };
+            let target = if href.starts_with("http") {
+                r#" target="_blank" rel="noreferrer""#
+            } else {
+                ""
+            };
+            let _ = write!(
+                s,
+                r#"<a class="sb-sig-item" href="{}"{target}><time>{}</time><b>{}</b><small>{}</small></a>"#,
+                esc(href),
+                relative_time(x.at, now),
+                esc(&x.title),
+                esc(&cut(&x.detail, 110)),
+            );
         }
     }
+    s.push_str("</section>");
 
-    s.push_str(
-        r#"<input id="stream-q" class="pr-search" type="search" placeholder="Поиск по Пульсу…" aria-label="Фильтр Пульса">
-</div>
-<button id="new-tweets" class="new-tweets-pill" hidden>↑ Новые публикации — обновить</button>
-<div class="pr-scroll"><div id="tweets" class="pr-list">"#,
-    );
-
-    for (_, item, sources_count, blindspot) in &feed_entries {
-        let tags = c
-            .pulse
-            .as_ref()
-            .map(|p| pulse::tags(item, p))
-            .unwrap_or_default();
-        let tag_ids = topic_keys
-            .iter()
-            .enumerate()
-            .filter(|(_, name)| tags.contains(&name.as_str()))
-            .map(|(i, _)| i.to_string())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let (liked, pub_id) = match likes.get(&item.id) {
-            Some((_, link)) => (true, link.as_deref()),
-            None => (false, None),
-        };
-        let starred = starred_ids.contains(&item.id);
-        s.push_str(&render_pulse_rail_item(
-            item,
-            *sources_count,
-            blindspot.as_deref(),
-            now,
-            &tag_ids,
-            liked,
-            pub_id,
-            starred,
-        ));
+    // 3. Domain Entities Index
+    if !all_entities.is_empty() {
+        s.push_str(r#"<section class="sb-block"><div class="ed-kicker"><label>Сущности домена</label><a href="/entities">Все ↗</a></div><div class="entity-index">"#);
+        for ent in all_entities.iter().take(12) {
+            let _ = write!(
+                s,
+                r#"<a class="entity-link" href="/entity/{}">{} <span>({})</span></a>"#,
+                esc(&ent.slug),
+                esc(&ent.name),
+                ent.count
+            );
+        }
+        s.push_str("</div></section>");
     }
-    s.push_str(r#"</div></div><div class="pr-foot"><span>♡ в план · ☆ полка · → разбор</span><a href="/pulse">Все события ↗</a></div></aside></div>"#);
+
+    s.push_str("</aside></div>");
 
     Ok(shell("Главная", s))
 }

@@ -620,6 +620,27 @@ a.sc-ent:hover{color:var(--accent);border-bottom-color:var(--accent)}
 .entity-link:hover{color:var(--accent);border-bottom-color:var(--accent)}
 .entity-link span{font:500 11.5px/1 var(--mono);color:var(--muted)}
 
+/* Clean Editorial Empty Frontpage & Classic Newspaper Right Sidebar */
+.ed-empty-lead{padding:28px 0 32px;border-bottom:2px solid var(--line-strong)}
+.ed-empty-lead label{display:block;color:var(--accent);margin-bottom:10px}
+.ed-empty-lead h1{font:750 clamp(28px,3vw,40px)/1.12 var(--serif);letter-spacing:-.025em;color:var(--ink);margin-bottom:14px;max-width:22ch}
+.ed-empty-lead p{font:18px/1.56 var(--serif);color:var(--ink-2);max-width:58ch;margin-bottom:20px}
+.ed-empty-acts{display:flex;align-items:center;gap:22px;flex-wrap:wrap}
+.ed-sidebar{border-left:1px solid var(--line);padding-left:26px;display:flex;flex-direction:column;gap:24px;min-width:0}
+.sb-block{display:flex;flex-direction:column;gap:8px}
+.sb-note{font:14px/1.5 var(--sans);color:var(--muted)}
+.sb-digest{display:flex;flex-direction:column;gap:6px;padding:4px 0}
+.sb-digest h3{font:700 19px/1.25 var(--serif);color:var(--ink)}
+.sb-digest:hover h3{color:var(--accent)}
+.sb-digest p{font:14px/1.48 var(--sans);color:var(--ink-2)}
+.sb-digest span{font:600 12px/1 var(--mono);color:var(--muted)}
+.sb-sig-item{display:flex;flex-direction:column;gap:3px;padding:10px 0;border-bottom:1px solid var(--line)}
+.sb-sig-item:last-child{border-bottom:0}
+.sb-sig-item time{font:600 11px/1 var(--mono);color:var(--muted)}
+.sb-sig-item b{font:650 15.5px/1.3 var(--serif);color:var(--ink)}
+.sb-sig-item:hover b{color:var(--accent)}
+.sb-sig-item small{font:13px/1.42 var(--sans);color:var(--muted)}
+
 /* 2-Column Editorial Story Reading Layout (Main Column + Hairline Margin Rail) */
 .story-shell{display:grid;grid-template-columns:minmax(0,720px) 270px;justify-content:center;gap:42px;align-items:start;margin:18px auto 32px}
 .story-main{min-width:0}
