@@ -69,7 +69,13 @@ pub(super) fn api() -> Result<serde_json::Value> {
     }))
 }
 
-pub(super) fn page(is_admin: bool) -> Result<Html<String>> {
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct RadarQuery {
+    pub msg: String,
+}
+
+pub(super) fn page(is_admin: bool, msg: &str) -> Result<Html<String>> {
     let p = config()?.pulse.unwrap_or_default();
     let stamp = pulse::now();
     let likes = pulse::likes()?;
@@ -97,15 +103,22 @@ pub(super) fn page(is_admin: bool) -> Result<Html<String>> {
     };
 
     let nav = cms_admin::cms_nav_bar("/desk/radar");
+    let notice = match msg {
+        "hunt" => r#"<div class="mc-toast show" style="margin-bottom:12px">Разведка источников запущена в Millwright (seismo-source-hunter) — новые проверенные каналы появятся в Seismograph через 1–2 минуты.</div>"#,
+        "deleted" => r#"<div class="mc-toast show" style="margin-bottom:12px">Динамическая станция удалена из радара Seismograph.</div>"#,
+        _ => "",
+    };
     let mut s = format!(
         r##"<div class="mc-page">
   <header class="mc-head">
     <div><span class="mc-kicker">ВНУТРЕННИЙ РАДАР · СЫРОЙ ПОТОК (НЕ ПУБЛИКУЕТСЯ НА САЙТЕ)</span><h1>Радар источников</h1></div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <form method="post" action="/desk/radar/hunt" style="margin:0"><button class="btn-ghost">Найти новые источники</button></form>
       <form method="post" action="/desk/pitches/run" style="margin:0"><button class="btn-primary">Провести планёрку</button></form>
     </div>
   </header>
   {nav}
+  {notice}
 <div class="pulsebar">
   <a href="/desk/radar"><b>Сырой радар</b></a>
   {admin_bar}
@@ -300,5 +313,19 @@ pub(super) async fn signal_status(Form(f): Form<SignalAction>) -> Response {
         Ok(true) => StatusCode::OK.into_response(),
         Ok(false) => (StatusCode::NOT_FOUND, "Сигнал не найден").into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn hunt_sources() -> Response {
+    match cms::trigger_source_hunter("manual").await {
+        Ok(_) => axum::response::Redirect::to("/desk/radar?msg=hunt").into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("Ошибка запуска разведки: {e:#}")).into_response(),
+    }
+}
+
+pub(super) async fn delete_station(Route(id): Route<String>) -> Response {
+    match cms::radar_delete_station(&id).await {
+        Ok(_) => axum::response::Redirect::to("/desk/radar?msg=deleted").into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("Ошибка удаления станции: {e:#}")).into_response(),
     }
 }

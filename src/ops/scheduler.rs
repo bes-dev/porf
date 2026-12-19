@@ -77,6 +77,11 @@ async fn run(c: &Config, kind: &str, date: &str) -> Result<()> {
                 info!("cms", "Запущена плановая Редакционная планёрка: {oid}");
                 Ok(())
             }
+            "Разведка" => {
+                let oid = cms::trigger_source_hunter("scheduled").await?;
+                info!("cms", "Запущена плановая разведка источников радара: {oid}");
+                Ok(())
+            }
             "Отложенные" => {
                 let n = cms::publish_due_scheduled()?;
                 if n > 0 {
@@ -147,8 +152,11 @@ pub fn plan(c: &Config) -> Result<Vec<(&'static str, String)>> {
     if cms::resolve_millwright_url().is_some() {
         let bucket = (now.hour() / 3) * 3;
         jobs.push(("Планёрка", format!("desk-{today}-{bucket:02}")));
+        if now.hour() >= 11 {
+            jobs.push(("Разведка", format!("hunt-{today}")));
+        }
     }
-    if now.hour() >= 8 {
+    if now.hour() >= 10 {
         jobs.push(("Брифинг", format!("daily-{today}")));
     }
     if now.weekday() == chrono::Weekday::Sun && now.hour() >= 20 {
@@ -160,7 +168,40 @@ pub fn plan(c: &Config) -> Result<Vec<(&'static str, String)>> {
     Ok(jobs)
 }
 
-pub const MANUAL: [&str; 5] = ["Планёрка", "Пульс", "Брифинг", "Отложенные", "Копия"];
+/// Пересобирает сегодняшний ежедневный дайджест (`daily-YYYY-MM-DD`) после публикации нового материала,
+/// чтобы утренний брифинг никогда не устаревал при выходе новых колонок или эссе в течение дня.
+pub fn refresh_today_briefing_if_needed() {
+    if cms::list_public_stream(1).map(|v| v.is_empty()).unwrap_or(true) {
+        return;
+    }
+    let base = config()
+        .ok()
+        .map(|c| {
+            let u = c.server.public_url.trim().trim_end_matches('/');
+            if u.is_empty() {
+                format!("http://{}", c.server.bind)
+            } else {
+                u.to_owned()
+            }
+        })
+        .unwrap_or_default();
+    if let Ok(d) = cms::build_digest("daily", 24, 0.0, "", "", &base) {
+        info!(
+            "cms",
+            "Автообновлён дневной брифинг после публикации: /digest/{}",
+            d.slug
+        );
+    }
+}
+
+pub const MANUAL: [&str; 6] = [
+    "Планёрка",
+    "Разведка",
+    "Пульс",
+    "Брифинг",
+    "Отложенные",
+    "Копия",
+];
 
 /// Ручной запуск задачи CMS в обход паузы и отсрочки после ошибок.
 pub async fn run_now(name: &str) -> Result<()> {

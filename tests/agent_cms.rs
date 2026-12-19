@@ -232,7 +232,7 @@ async fn agent_cms_rbac_lifecycle_and_hmac_webhooks() {
         .await
         .unwrap();
     let tools = tools_v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 44, "expected 44 AI-Native CMS MCP tools");
+    assert_eq!(tools.len(), 47, "expected 47 AI-Native CMS MCP tools");
 
     // 4. draft_agent CAN create idempotent Living Story draft with Semaform/TLDR/Entities, CANNOT publish
     let create_body = json!({

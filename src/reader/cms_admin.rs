@@ -293,7 +293,7 @@ pub(super) fn settings_page() -> Result<Html<String>> {
   <details class="cab-card" style="margin-top:12px">
     <summary style="cursor:pointer;font-weight:600">API, MCP и внешние шлюзы</summary>
     <dl class="sys-dl" style="margin-top:10px">
-      <dt>Publishing MCP</dt><dd><code>POST /mcp/publish</code> (44 инструмента, RBAC + Epistemic Gatekeeper)</dd>
+      <dt>Publishing MCP</dt><dd><code>POST /mcp/publish</code> (47 инструментов, RBAC + Epistemic Gatekeeper + Радар)</dd>
       <dt>Reader MCP</dt><dd><code>POST /mcp/read</code> (5 read-only инструментов для внешних ИИ)</dd>
       <dt>Seismograph</dt><dd>{seismo_status}</dd>
       <dt>OpenAPI и индексы</dt><dd><a href="/api/v1/openapi.json">OpenAPI ↗</a> · <a href="/llms.txt">llms.txt ↗</a> · <a href="/feed.xml">RSS ↗</a> · <a href="/sitemap.xml">Sitemap ↗</a></dd>

@@ -651,7 +651,7 @@ pub async fn dispatch_pitch_to_millwright(pitch: &PitchRecord) -> Result<String>
     let payload = json!({
         "graph_id": graph_id,
         "title": format!("[Pitch M{:.1}] {}", pitch.significance, cut(&pitch.title, 110)),
-        "idempotency_key": format!("pitch:{}", pitch.id),
+        "idempotency_key": format!("pitch:{}:{}", pitch.id, Local::now().timestamp()),
         "priority": priority,
         "inputs": {
             "outlet": outlet,
@@ -692,11 +692,47 @@ pub async fn dispatch_pitch_to_millwright(pitch: &PitchRecord) -> Result<String>
     Ok(order_id)
 }
 
+async fn find_active_millwright_order(
+    client: &reqwest::Client,
+    mw_url: &str,
+    graph_id: &str,
+) -> Option<String> {
+    let mut req = client.get(format!("{mw_url}/api/orders"));
+    if let Ok(tok) = std::env::var("MILLWRIGHT_API_TOKEN")
+        && !tok.trim().is_empty()
+    {
+        req = req.bearer_auth(tok.trim());
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let orders: Vec<serde_json::Value> = resp.json().await.ok()?;
+    orders.into_iter().find_map(|o| {
+        if o["graph_id"].as_str() == Some(graph_id)
+            && matches!(o["status"].as_str(), Some("running" | "queued"))
+        {
+            o["id"].as_str().map(str::to_owned)
+        } else {
+            None
+        }
+    })
+}
+
 /// Запускает сессию Редакционной планёрки (`porf-editorial-desk`) в Millwright.
+/// Если планёрка уже выполняется или стоит в очереди, возвращает существующий order_id.
 pub async fn trigger_editorial_desk(mode: &str, trigger_topic: &str) -> Result<String> {
     let cfg = config()?;
     let mw_url = resolve_millwright_url()
         .context("URL Millwright не настроен (укажите MILLWRIGHT_URL или webhook на /desk/webhooks)")?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()?;
+    if let Some(existing_id) =
+        find_active_millwright_order(&client, &mw_url, "porf-editorial-desk").await
+    {
+        return Ok(existing_id);
+    }
     let outlet = if !cfg.server.public_url.trim().is_empty() {
         cfg.server.public_url.trim().trim_end_matches('/').to_owned()
     } else {
@@ -721,9 +757,6 @@ pub async fn trigger_editorial_desk(mode: &str, trigger_topic: &str) -> Result<S
             "window_hours": 48,
         }
     });
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()?;
     let mut req = client.post(format!("{mw_url}/api/orders")).json(&payload);
     if let Ok(tok) = std::env::var("MILLWRIGHT_API_TOKEN")
         && !tok.trim().is_empty()
@@ -742,4 +775,177 @@ pub async fn trigger_editorial_desk(mode: &str, trigger_topic: &str) -> Result<S
         .or_else(|| body["order"]["id"].as_str())
         .unwrap_or("queued")
         .to_owned())
+}
+
+/// Запускает фабрику разведки и чистки источников (`seismo-source-hunter`) в Millwright.
+pub async fn trigger_source_hunter(mode: &str) -> Result<String> {
+    let cfg = config()?;
+    let mw_url = resolve_millwright_url()
+        .context("URL Millwright не настроен (укажите MILLWRIGHT_URL или webhook на /desk/webhooks)")?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()?;
+    if let Some(existing_id) =
+        find_active_millwright_order(&client, &mw_url, "seismo-source-hunter").await
+    {
+        return Ok(existing_id);
+    }
+    let outlet = if !cfg.server.public_url.trim().is_empty() {
+        cfg.server.public_url.trim().trim_end_matches('/').to_owned()
+    } else {
+        format!("http://{}", cfg.server.bind)
+    };
+    let now = Local::now().timestamp();
+    let slot = now / 900;
+    let payload = json!({
+        "graph_id": "seismo-source-hunter",
+        "title": format!("Разведка источников радара ({mode})"),
+        "idempotency_key": format!("hunt:{mode}:{slot}"),
+        "priority": 40,
+        "inputs": {
+            "outlet": outlet,
+            "mode": mode,
+            "max_additions": 5,
+        }
+    });
+    let mut req = client.post(format!("{mw_url}/api/orders")).json(&payload);
+    if let Ok(tok) = std::env::var("MILLWRIGHT_API_TOKEN")
+        && !tok.trim().is_empty()
+    {
+        req = req.bearer_auth(tok.trim());
+    }
+    let resp = req.send().await.context("Нет связи с Millwright")?;
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("Millwright вернул HTTP {code}: {}", cut(&body, 200));
+    }
+    let body: serde_json::Value = resp.json().await.unwrap_or_default();
+    Ok(body["id"]
+        .as_str()
+        .or_else(|| body["order"]["id"].as_str())
+        .unwrap_or("queued")
+        .to_owned())
+}
+
+fn resolve_seismograph_url() -> Result<String> {
+    let url = config()?
+        .pulse
+        .map(|p| p.seismograph_url.trim().trim_end_matches('/').to_owned())
+        .unwrap_or_default();
+    ensure!(
+        !url.is_empty(),
+        "Seismograph не настроен в [pulse].seismograph_url"
+    );
+    Ok(url)
+}
+
+fn seismo_auth(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    if let Ok(tok) = std::env::var("SEISMOGRAPH_API_TOKEN")
+        && !tok.trim().is_empty()
+    {
+        req.bearer_auth(tok.trim())
+    } else {
+        req
+    }
+}
+
+/// Возвращает список текущих станций Seismograph (здоровье + динамически добавленные `managed_stations`).
+pub async fn radar_list_stations() -> Result<serde_json::Value> {
+    let base = resolve_seismograph_url()?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()?;
+    let (h_res, m_res) = tokio::join!(
+        seismo_auth(client.get(format!("{base}/api/stations"))).send(),
+        seismo_auth(client.get(format!("{base}/api/managed-stations"))).send()
+    );
+    let health: serde_json::Value = match h_res {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_else(|_| json!([])),
+        Ok(r) => bail!("Seismograph /api/stations вернул HTTP {}", r.status()),
+        Err(e) => bail!("Нет связи с Seismograph: {e}"),
+    };
+    let managed: serde_json::Value = match m_res {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_else(|_| json!([])),
+        _ => json!([]),
+    };
+    Ok(json!({
+        "seismograph_url": base,
+        "station_health": health,
+        "managed_stations": managed,
+        "supported_kinds": ["rss", "reddit", "bluesky", "telegram", "github_releases", "arxiv", "openalex", "hackernews", "json_api", "page_diff"]
+    }))
+}
+
+/// Живая проверка источника-кандидата через Seismograph (`POST /api/stations/probe`).
+pub async fn radar_probe_station(body: &serde_json::Value) -> Result<serde_json::Value> {
+    let base = resolve_seismograph_url()?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(25))
+        .build()?;
+    let resp = seismo_auth(client.post(format!("{base}/api/stations/probe")).json(body))
+        .send()
+        .await
+        .context("Нет связи с Seismograph")?;
+    let status = resp.status();
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .unwrap_or_else(|_| json!({ "ok": false, "error": format!("HTTP {status}") }));
+    Ok(val)
+}
+
+/// Добавляет проверенную станцию в `managed_stations` Seismograph (`POST /api/stations`).
+pub async fn radar_add_station(body: &serde_json::Value) -> Result<serde_json::Value> {
+    let base = resolve_seismograph_url()?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(25))
+        .build()?;
+    let resp = seismo_auth(client.post(format!("{base}/api/stations")).json(body))
+        .send()
+        .await
+        .context("Нет связи с Seismograph")?;
+    let status = resp.status();
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .unwrap_or_else(|_| json!({ "ok": false, "error": format!("HTTP {status}") }));
+    if !status.is_success() {
+        let err = val["error"]
+            .as_str()
+            .unwrap_or("Ошибка добавления станции в Seismograph");
+        bail!("{err} (HTTP {status})");
+    }
+    record_audit(
+        "radar",
+        "editor",
+        "station_added",
+        val["station"]["id"].as_str().unwrap_or(""),
+        val["station"]["target"].as_str().unwrap_or(""),
+    );
+    Ok(val)
+}
+
+/// Удаляет динамическую станцию из Seismograph (`DELETE /api/stations/{id}`).
+pub async fn radar_delete_station(id: &str) -> Result<serde_json::Value> {
+    let sid = id.trim();
+    ensure!(!sid.is_empty(), "Укажите id станции");
+    let base = resolve_seismograph_url()?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()?;
+    let resp = seismo_auth(client.delete(format!("{base}/api/stations/{sid}")))
+        .send()
+        .await
+        .context("Нет связи с Seismograph")?;
+    let status = resp.status();
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .unwrap_or_else(|_| json!({ "id": sid, "deleted": false }));
+    if !status.is_success() {
+        bail!("Seismograph DELETE /api/stations/{sid} вернул HTTP {status}");
+    }
+    record_audit("radar", "editor", "station_deleted", sid, "");
+    Ok(val)
 }

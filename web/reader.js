@@ -308,11 +308,12 @@ if($('.cabinet')||$('.mc-page')){
   const box=$('#mc-millwright-box');
   if(!box)return;
   const escHtml=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-  const stageRu={
+   const stageRu={
    ingest:'Подготовка',
    assignment_meeting:'Планёрка (отбор тем)',
    domain_triage:'Проверка первоисточника',
    triage_gate:'Фильтр качества',
+   deep_research:'Глубокое исследование и триангуляция',
    publish_or_update:'Написание и публикация колонки',
    field_report:'Сбор досье и цитат',
    opposite_sides:'Дистилляция тезиса',
@@ -321,6 +322,7 @@ if($('.cabinet')||$('.mc-page')){
    revise_draft:'Доработка текста',
    editor_signoff:'Ждёт утверждения редактора',
    publish:'Публикация',
+   hunt_sources:'Разведка и проверка источников',
    done:'Завершено'
   };
   const statusRu={running:'В работе',in_progress:'В работе',queued:'В очереди',done:'Готово',completed:'Готово',error:'Ошибка',failed:'Ошибка',waiting:'Ждёт решения'};

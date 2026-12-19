@@ -241,14 +241,16 @@ pub(super) fn page(scheduled: bool) -> Result<Html<String>> {
 /// Утвердить и опубликовать черновик / ревью в 1 клик из очереди `/desk`.
 pub(super) async fn approve_article(Route(id): Route<String>) -> Response {
     let res = tokio::task::spawn_blocking(move || {
-        cms::update_article_versioned(
+        let r = cms::update_article_versioned(
             &id,
             cms::UpdateArticlePatch {
                 status: Some("published".into()),
                 note: "Утверждено в Центре управления".into(),
                 ..Default::default()
             },
-        )
+        )?;
+        ops::refresh_today_briefing_if_needed();
+        Ok::<_, anyhow::Error>(r)
     })
     .await;
     match res {

@@ -110,7 +110,14 @@ pub async fn serve(scheduled: bool) -> Result<()> {
         .route("/desk/pitches/{id}/reject", post(cms_admin::pitch_reject_now))
         .route(
             "/desk/radar",
-            get(|| async move { blocking_render(|| pulse_page::page(true)).await }),
+            get(|Query(q): Query<pulse_page::RadarQuery>| async move {
+                blocking_render(move || pulse_page::page(true, &q.msg)).await
+            }),
+        )
+        .route("/desk/radar/hunt", post(pulse_page::hunt_sources))
+        .route(
+            "/desk/radar/station/{id}/delete",
+            post(pulse_page::delete_station),
         )
         .route(
             "/desk/edit/{id}",

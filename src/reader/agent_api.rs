@@ -58,7 +58,7 @@ pub(super) async fn api_v1_openapi() -> Response {
         "info": {
             "title": format!("{} · PorfCMS Agent Publishing API", profile::get().name),
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "Agent-Native Publishing API (mirroring the 44-tool Publishing MCP at POST /mcp/publish). Authenticate with Authorization: Bearer <scoped_token>."
+            "description": "Agent-Native Publishing API (mirroring the 47-tool Publishing MCP at POST /mcp/publish). Authenticate with Authorization: Bearer <scoped_token>."
         },
         "servers": [{ "url": base }],
         "components": {
@@ -72,7 +72,7 @@ pub(super) async fn api_v1_openapi() -> Response {
             "/llms-full.txt": { "get": { "summary": "AI-readable full text of recent published articles" } },
             "/a/{slug}.md": { "get": { "summary": "Pure Markdown story with YAML frontmatter and verbatim sources (alias /s/{slug}.md)" } },
             "/mcp/read": { "post": { "summary": "Public read-only Reader MCP (JSON-RPC 2.0) for external AI citation of verified Claims & Stories" } },
-            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (44 tools, RBAC, Assignment Desk, Media Importer & Epistemic Gatekeeper enforced)" } },
+            "/mcp/publish": { "post": { "summary": "JSON-RPC 2.0 Publishing MCP endpoint (47 tools, RBAC, Assignment Desk, Radar Source Management, Media Importer & Epistemic Gatekeeper enforced)" } },
             "/api/v1/charter": { "get": { "summary": "Machine-readable vertical Domain Charter, autonomy policy & Taste Loop lessons" } },
             "/api/v1/claims": {
                 "get": { "summary": "Query the verified Claim Graph (?status=&entity=&q=&limit=30)" },

@@ -521,6 +521,54 @@ fn pitch_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "porf_radar_list_stations",
+            "description": "Получить список всех активных станций радара Seismograph (здоровье, ошибки, число наблюдений) и динамически добавленных станций (managed_stations).",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "porf_radar_probe_station",
+            "description": "Живая проверка источника-кандидата через Seismograph без сохранения: проверяет доступность и число записей для rss, reddit (r/Subreddit), bluesky (@handle), telegram (@channel), github_releases (owner/repo), arxiv, openalex, json_api или page_diff.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["kind", "target"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["rss", "reddit", "bluesky", "telegram", "github_releases", "arxiv", "openalex", "hackernews", "json_api", "page_diff"] },
+                    "target": { "type": "string", "description": "URL фида, r/Subreddit, @handle.bsky.social, @telegram_channel или owner/repo" },
+                    "name": { "type": "string" },
+                    "domain": { "type": "string", "default": "tech" },
+                    "tier": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 },
+                    "selector": { "type": "string" },
+                    "title_field": { "type": "string" },
+                    "url_field": { "type": "string" },
+                    "summary_field": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "porf_radar_manage_station",
+            "description": "Добавить проверенную станцию в радар Seismograph (action='add', с обязательной живой проверкой) или удалить сломанную/шумную динамическую станцию (action='remove').",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["add", "remove"] },
+                    "id": { "type": "string", "description": "ID станции (обязателен для remove, опционален для add)" },
+                    "name": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["rss", "reddit", "bluesky", "telegram", "github_releases", "arxiv", "openalex", "hackernews", "json_api", "page_diff"] },
+                    "target": { "type": "string" },
+                    "domain": { "type": "string", "default": "tech" },
+                    "tier": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 },
+                    "region": { "type": "string", "default": "GLOBAL" },
+                    "language": { "type": "string", "default": "en" },
+                    "selector": { "type": "string" },
+                    "title_field": { "type": "string" },
+                    "url_field": { "type": "string" },
+                    "summary_field": { "type": "string" },
+                    "note": { "type": "string", "description": "Зачем этот источник нужен изданию" }
+                }
+            }
+        }),
     ]
 }
 
@@ -646,7 +694,8 @@ fn check_mcp_rbac(role: &str, name: &str, args: &Value) -> Result<()> {
             | "porf_crosspost"
             | "porf_build_digest"
             | "porf_upsert_page"
-            | "porf_record_pitch" => {
+            | "porf_record_pitch"
+            | "porf_radar_manage_station" => {
                 anyhow::bail!(
                     "Роль '{role}' не имеет прав на инструмент '{name}' (требуется editor/admin)"
                 );
@@ -774,6 +823,9 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
                     let _ = crate::cms::link_story_claims(&res.article_id, &ids, "fact");
                 }
             }
+            if res.status == "published" {
+                crate::ops::refresh_today_briefing_if_needed();
+            }
             let mut out = serde_json::to_value(res)?;
             if let Some(reason) = hold_reason {
                 out["held_for_review"] = json!(true);
@@ -874,6 +926,9 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
                     301,
                     "MCP авторедирект при смене слага",
                 );
+            }
+            if effective_status == "published" {
+                crate::ops::refresh_today_briefing_if_needed();
             }
             let preview_path = format!("/preview/{id}/{}", crate::cms::preview_token(id));
             let mut out = json!({
@@ -1004,6 +1059,9 @@ fn dispatch_publish_tool(name: &str, args: &Value, role: &str) -> Result<Value> 
             let res = crate::cms::create_article_idempotent(input)?;
             if !claim_ids.is_empty() {
                 let _ = crate::cms::link_story_claims(&res.article_id, &claim_ids, "fact");
+            }
+            if res.status == "published" {
+                crate::ops::refresh_today_briefing_if_needed();
             }
             let mut out = serde_json::to_value(res)?;
             if let Some(reason) = hold_reason {
@@ -1450,6 +1508,18 @@ pub async fn handle_publish_rpc_as(msg: &Value, caller_role: &str) -> Option<Val
                                 }
                             }
                         }
+                    }
+                }
+                "porf_radar_list_stations" => crate::cms::radar_list_stations().await,
+                "porf_radar_probe_station" => crate::cms::radar_probe_station(&args).await,
+                "porf_radar_manage_station" => {
+                    let action = args["action"].as_str().unwrap_or("add");
+                    match action {
+                        "remove" | "delete" => {
+                            let sid = args["id"].as_str().unwrap_or_default();
+                            crate::cms::radar_delete_station(sid).await
+                        }
+                        _ => crate::cms::radar_add_station(&args).await,
                     }
                 }
                 "porf_import_media_from_url" => {
